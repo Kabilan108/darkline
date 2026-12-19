@@ -8,6 +8,7 @@ mod failed_pages;
 mod figures;
 mod footnotes;
 mod furniture;
+mod page_marks;
 mod security_bounds;
 mod tables;
 // Replace's own tests need the `edit` feature (the app's, the phones' and the agents' builds).
