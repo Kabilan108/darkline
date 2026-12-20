@@ -28,7 +28,7 @@ use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection};
 use hayro_syntax::object::Name;
 use hayro_syntax::object::dict::keys::SUBTYPE;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Dict, Stream};
+use hayro_syntax::object::{Dict, ObjectIdentifier, Stream};
 use kurbo::{Affine, BezPath, Vec2};
 use outline::OutlineFont;
 use program::FontProgram;
@@ -211,7 +211,11 @@ impl<'a> Font<'a> {
             // PDFBOX-5463: PDF viewers seem to accept OpenType as well.
             TRUE_TYPE | OPEN_TYPE => FontType::TrueType(Rc::new(TrueTypeFont::new(dict, loader)?)),
             TYPE0 => FontType::Type0(Rc::new(Type0Font::new(dict, loader)?)),
-            TYPE3 => FontType::Type3(Rc::new(Type3Font::new(dict, loader.cmap_resolver)?)),
+            TYPE3 => FontType::Type3(Rc::new(Type3Font::new(
+                dict,
+                loader.cmap_resolver,
+                dict.cache_key(),
+            )?)),
             _ => return None,
         };
 
@@ -249,11 +253,26 @@ impl<'a> FontCache<'a> {
             return font.clone();
         }
 
-        let loader = FontLoader {
-            programs: self.program_loader(font_resolver),
-            cmap_resolver,
+        let font = if dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(TYPE3) {
+            let canonical_key = Type3Font::canonical_cache_key(dict, &self.0.to_unicode_hashes);
+            let t3 = if let Some(cached) = self.0.type3_fonts.borrow().get(&canonical_key) {
+                cached.clone()
+            } else {
+                let created = Type3Font::new(dict, cmap_resolver, canonical_key).map(Rc::new);
+                self.0
+                    .type3_fonts
+                    .borrow_mut()
+                    .insert(canonical_key, created.clone());
+                created
+            };
+            t3.map(|f| Font(FontType::Type3(f)))
+        } else {
+            let loader = FontLoader {
+                programs: self.program_loader(font_resolver),
+                cmap_resolver,
+            };
+            Font::new(dict, &loader)
         };
-        let font = Font::new(dict, &loader);
         self.0.fonts.borrow_mut().insert(key, font.clone());
 
         font
@@ -605,6 +624,8 @@ impl FontStretch {
 #[derive(Default)]
 struct FontCacheInner<'a> {
     fonts: RefCell<FxHashMap<u128, Option<Font<'a>>>>,
+    type3_fonts: RefCell<FxHashMap<u128, Option<Rc<Type3Font<'a>>>>>,
+    to_unicode_hashes: RefCell<FxHashMap<ObjectIdentifier, u128>>,
     programs: ProgramMap,
 }
 

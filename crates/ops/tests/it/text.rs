@@ -520,3 +520,22 @@ fn plugin_query_large_cover_is_bounded() {
     let (_, content) = doc.styled_page(0).unwrap();
     assert!(content.glyphs.iter().any(|g| g.text == "A" && g.covered));
 }
+
+#[test]
+fn standard_font_aliases_draw_with_the_same_widths() {
+    use reader_core::{CancelToken, Document, RenderRequest};
+    let render = |names: &str| {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 50] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 {names}] >> >>").into_bytes(),
+            stream("", b"BT /F 24 Tf 10 12 Td (ABCDEFGHI) Tj ET"),
+        ]);
+        Document::from_bytes(bytes, None).unwrap().render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap().data
+    };
+    let expected = render("/bar /macron /mu /periodcentered /hyphen /space /space /hyphen");
+    let actual = render("/verticalbar /overscore /mu1 /middot /softhyphen /nonbreakingspace /nbspace /sfthyphen");
+    assert!(expected.as_chunks::<4>().0.iter().any(|p| p != &expected[..4]));
+    assert!(actual == expected, "aliases changed the rendered glyphs or their spacing");
+}

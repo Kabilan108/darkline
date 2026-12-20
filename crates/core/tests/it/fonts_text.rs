@@ -245,3 +245,54 @@ fn a_vertical_column_is_one_line() {
     let b = tp.chars[0].quad.bbox();
     assert!([b.x0 - 88.0, b.y0 - 20.0, b.x1 - 112.0, b.y1 - 44.0].iter().all(|d| d.abs() < 0.1), "{b:?}");
 }
+
+#[test]
+fn type3_fonts_with_distinct_tounicode_keep_their_text_and_equivalent_dicts_render_identically() {
+    let glyph = stream("", b"700 0 0 0 500 700 d1 0 0 500 700 re f");
+    let widths = obj("[700]");
+    let cmap = |hex: &str| {
+        let body = format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+             /CMapName /Test-Unicode def /CMapType 2 def\n\
+             1 begincodespacerange <00> <FF> endcodespacerange\n\
+             1 beginbfchar <00> <{hex}> endbfchar\n\
+             endcmap CMapName currentdict /CMap defineresource pop end end"
+        );
+        stream("", body.as_bytes())
+    };
+    let make_doc = |f2_dict: &str| {
+        // Objects: 1=Catalog, 2=Pages, 3=Page, 4=glyph, 5=widths, 6=cmapA1, 7=cmapA2, 8=cmapB,
+        // 9=F1, 10=F2, 11=F3, 12=Contents.
+        let content = "BT /F1 18 Tf 20 100 Td <00> Tj /F2 18 Tf 20 0 Td <00> Tj /F3 18 Tf 20 0 Td <00> Tj ET";
+        let objs = vec![
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 9 0 R /F2 10 0 R /F3 11 0 R >> >> /Contents 12 0 R >>"),
+            glyph.clone(),
+            widths.clone(),
+            cmap("0041"),
+            cmap("0041"),
+            cmap("0042"),
+            obj("<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 0 /LastChar 0 /Widths 5 0 R /Encoding << /Type /Encoding /Differences [0 /C0] >> /CharProcs << /C0 4 0 R >> /Resources << >> /ToUnicode 6 0 R >>"),
+            obj(f2_dict),
+            obj("<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 0 /LastChar 0 /Widths 5 0 R /Encoding << /Type /Encoding /Differences [0 /C0] >> /CharProcs << /C0 4 0 R >> /Resources << >> /ToUnicode 8 0 R >>"),
+            stream("", content.as_bytes()),
+        ];
+        pdf(&objs)
+    };
+
+    let shared = make_doc("<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 0 /LastChar 0 /Widths 5 0 R /Encoding << /Type /Encoding /Differences [0 /C0] >> /CharProcs << /C0 4 0 R >> /Resources << >> /ToUnicode 6 0 R >>");
+    let tabs_and_dup_cmap = make_doc("<<\t/Type\t/Font\t/Subtype\t/Type3\t/FontMatrix\t[0.001\t0\t0\t0.001\t0\t0]\t/FirstChar\t0\t/LastChar\t0\t/Widths\t5\t0\tR\t/Encoding\t<<\t/Type\t/Encoding\t/Differences\t[0\t/C0]\t>>\t/CharProcs\t<<\t/C0\t4\t0\tR\t>>\t/Resources\t<<\t>>\t/ToUnicode\t7\t0\tR\t>>");
+
+    let bmp_shared = render(shared.clone());
+    let bmp_equiv = render(tabs_and_dup_cmap.clone());
+    assert!(inked(&bmp_shared));
+    assert_eq!(bmp_shared.data, bmp_equiv.data);
+
+    let tp_shared = text_page(shared);
+    let tp_equiv = text_page(tabs_and_dup_cmap);
+    // F1 ('A'), F2 ('A', equivalent dict with tabs + duplicate CMap), F3 ('B', distinct CMap).
+    assert_eq!(tp_shared.text().replace(' ', ""), "AAB");
+    assert_eq!(tp_equiv.text().replace(' ', ""), "AAB");
+}

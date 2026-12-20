@@ -51,6 +51,20 @@ pub enum StandardFont {
 #[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
 static EXTERNAL: std::sync::OnceLock<[crate::FontData; 14]> = std::sync::OnceLock::new();
 
+// A Differences array can name the same character differently from the bundled
+// font and its metrics. Keep the original name for text extraction.
+fn standard_name(name: &str) -> &str {
+    match name {
+        "verticalbar" => "bar",
+        "overscore" => "macron",
+        "mu1" => "mu",
+        "middot" => "periodcentered",
+        "nonbreakingspace" => "space",
+        "softhyphen" => "hyphen",
+        _ => normalized_glyph_name(name),
+    }
+}
+
 impl StandardFont {
     /// Its place in `assets/`'s packed order (`install_standard_fonts`).
     #[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
@@ -216,7 +230,7 @@ impl StandardFont {
             return Some(250.0);
         }
 
-        name = normalized_glyph_name(name);
+        name = standard_name(name);
 
         match self {
             Self::Helvetica => metrics::HELVETICA.get(name).copied(),
@@ -346,11 +360,15 @@ impl StandardKind {
     fn lookup_glyph(&self, code: u8) -> GlyphId {
         self.code_to_ps_name(code)
             .and_then(|c| {
-                self.program.glyph_by_name(c).or_else(|| {
-                    // If the font doesn't have a POST table, try to map via unicode instead.
-                    glyph_names::get(c)
-                        .and_then(|c| c.chars().next())
-                        .and_then(|c| self.program.cmap_glyph(c))
+                let lookup = |name: &str| {
+                    self.program.glyph_by_name(name).or_else(|| {
+                        let ch = glyph_names::get(name)?.chars().next()?;
+                        self.program.cmap_glyph(ch)
+                    })
+                };
+                lookup(c).or_else(|| {
+                    let alias = standard_name(c);
+                    if alias == c { None } else { lookup(alias) }
                 })
             })
             .unwrap_or(GlyphId::NOTDEF)
