@@ -140,6 +140,7 @@ zune-jpeg = { path = "vendor/zune-jpeg" }
 # into the window's frame. Work buffers sized per frame by the caller, with
 # the GPU's use read back (upstream sizes them once, by hand: a USGS map overflows and draws
 # blank), and a binning room that doesn't underflow on scenes with a lot of draw-object info.
+# Keep the image atlas across frames of solid paths so images survive scrolling past text-only pages.
 vello = { path = "vendor/vello" }
 # vello_shaders: the fine stage bounded (a bounded command count, no backward jumps, no reads
 # past the segments buffer), so too-small buffers or corrupt data end a frame wrong in

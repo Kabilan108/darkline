@@ -160,8 +160,12 @@ impl Render {
                 data,
             ))
         };
-        let atlas_width = images.width.max(1);
-        let atlas_height = images.height.max(1);
+        // For solid paths alone the resolver reports 0x0 but keeps its image cache.
+        // Keep the texture too, or it will skip the uploads when those images return.
+        let (atlas_width, atlas_height) = match persistent_image_atlas {
+            Some(proxy) if images.width == 0 && images.height == 0 => (proxy.width, proxy.height),
+            _ => (images.width.max(1), images.height.max(1)),
+        };
         let (image_atlas, atlas_proxy_action) = match persistent_image_atlas {
             Some(proxy) if proxy.width == atlas_width && proxy.height == atlas_height => {
                 (*proxy, AtlasProxyAction::Reused)
