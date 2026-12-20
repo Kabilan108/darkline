@@ -69,9 +69,12 @@ impl Renderer<'_> {
                             paint_transform = path_transform.inverse() * transform;
                             PaintType::Image(Image {
                                 image: ImageSource::Pixmap(Arc::new(pixmap)),
+                                // Padded, here and for the sampled texture below: the texture covers
+                                // the area painted, and repeated, a pixel on its edge was blended with
+                                // the opposite edge (black to white left a grey line down its white end).
                                 sampler: ImageSampler {
-                                    x_extend: peniko::Extend::Repeat,
-                                    y_extend: peniko::Extend::Repeat,
+                                    x_extend: peniko::Extend::Pad,
+                                    y_extend: peniko::Extend::Pad,
                                     quality: ImageQuality::Medium,
                                     alpha: 1.0,
                                 },
@@ -140,8 +143,8 @@ impl Renderer<'_> {
                             let image = Image {
                                 image: ImageSource::Pixmap(Arc::new(pixmap)),
                                 sampler: ImageSampler {
-                                    x_extend: peniko::Extend::Repeat,
-                                    y_extend: peniko::Extend::Repeat,
+                                    x_extend: peniko::Extend::Pad,
+                                    y_extend: peniko::Extend::Pad,
                                     quality: ImageQuality::Medium,
                                     alpha: 1.0,
                                 },
