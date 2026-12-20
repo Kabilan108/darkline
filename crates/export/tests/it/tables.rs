@@ -34,9 +34,13 @@ fn page_pdf(content: &str) -> Vec<u8> {
     ])
 }
 
-fn text_at(out: &mut String, x: f32, y: f32, s: &str) {
+fn text_at_size(out: &mut String, size: f32, x: f32, y: f32, s: &str) {
     let escaped = s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
-    *out += &format!("BT /F1 12 Tf {x} {y} Td ({escaped}) Tj ET\n");
+    *out += &format!("BT /F1 {size} Tf {x} {y} Td ({escaped}) Tj ET\n");
+}
+
+fn text_at(out: &mut String, x: f32, y: f32, s: &str) {
+    text_at_size(out, 12.0, x, y, s);
 }
 
 fn row3(out: &mut String, y: f32, a: &str, b: &str, c: &str) {
@@ -217,5 +221,217 @@ fn prose_between_borderless_tables_does_not_merge_them() {
         assert_eq!(report.tables.len(), 2, "xlsx should keep the two tables separate: {report:?}");
     }
 
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn horizontal_divider_rule_ends_stream_table() {
+    // Exact #455 primary reproduction: Company A's 2-row ratio table separated by a horizontal
+    // divider rule from Company B's heading + 4% portfolio weight and following paragraph.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 750.0, "Company A");
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "PE Ratio");
+    text_at_size(&mut c, 10.0, 205.0, 700.0, "PB Ratio");
+    text_at_size(&mut c, 10.0, 370.0, 700.0, "Dividend yield");
+    text_at_size(&mut c, 10.0, 40.0, 682.0, "42.50");
+    text_at_size(&mut c, 10.0, 205.0, 682.0, "5.20");
+    text_at_size(&mut c, 10.0, 370.0, 682.0, "0.50%");
+    c += "0.7 G 40 662 m 435 662 l S 0 G\n";
+    text_at_size(&mut c, 10.0, 40.0, 640.0, "Company B");
+    text_at_size(&mut c, 10.0, 408.0, 640.0, "4%");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+
+    let (doc, path) = open_temp("divider-455", &page_pdf(&c));
+    let cancel = CancelToken::new();
+
+    for mode in [Tables::Auto, Tables::Stream] {
+        let opts = Options { format: Format::Markdown, tables: mode, ..Default::default() };
+        let mut buf = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert_eq!(report.tables.len(), 1, "markdown ({mode:?}) should emit one table:\n{md}");
+        assert!(md.contains("| PE Ratio | PB Ratio | Dividend yield |"), "missing header ({mode:?}):\n{md}");
+        assert!(md.contains("| 42.50 | 5.20 | 0.50% |"), "missing ratio row ({mode:?}):\n{md}");
+        assert!(!md.contains("| Company B |"), "Company B was absorbed into the table ({mode:?}):\n{md}");
+        assert!(md.contains("Company B"), "Company B should remain in the document ({mode:?}):\n{md}");
+        assert!(md.contains("4%"), "4% should remain in the document ({mode:?}):\n{md}");
+    }
+
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1, "xlsx should emit one table: {report:?}");
+        let (sheet, strings) = xlsx_parts(&xlsx);
+        assert!(sheet.contains("dimension ref=\"A1:C2\""), "expected A1:C2 for header + ratio row: {sheet}");
+        assert!(!strings.contains("<t>Company B</t>"), "Company B leaked into xlsx table: {strings}");
+    }
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn large_vertical_gap_separates_chart_axis_from_stream_table() {
+    // Exact #455 related reproduction: four chart year ticks 75pt above a 3-row table with 22pt
+    // row spacing must stay outside the table.
+    let mut c = String::new();
+    c += "40 730 m 170 780 l 300 760 l 430 805 l S 40 820 m 40 720 l 450 720 l S\n";
+    for (x, s) in [(40.0, "2020"), (170.0, "2021"), (300.0, "2022"), (430.0, "2023")] {
+        text_at_size(&mut c, 10.0, x, 700.0, s);
+    }
+    for (x, s) in [(40.0, "North"), (170.0, "South"), (300.0, "East"), (430.0, "West")] {
+        text_at_size(&mut c, 10.0, x, 625.0, s);
+    }
+    for (x, s) in [(40.0, "Sales"), (170.0, "Sales"), (300.0, "Sales"), (430.0, "Sales")] {
+        text_at_size(&mut c, 10.0, x, 603.0, s);
+    }
+    for (x, s) in [(40.0, "100"), (170.0, "200"), (300.0, "300"), (430.0, "400")] {
+        text_at_size(&mut c, 10.0, x, 581.0, s);
+    }
+
+    let (doc, path) = open_temp("axis-455", &page_pdf(&c));
+    let cancel = CancelToken::new();
+
+    for mode in [Tables::Auto, Tables::Stream] {
+        let opts = Options { format: Format::Markdown, tables: mode, ..Default::default() };
+        let mut buf = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert_eq!(report.tables.len(), 1, "markdown ({mode:?}) should emit one table:\n{md}");
+        assert!(md.contains("| North | South | East | West |"), "header should be North..West ({mode:?}):\n{md}");
+        assert!(!md.contains("| 2020 |"), "chart ticks were absorbed into the table ({mode:?}):\n{md}");
+    }
+
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1, "xlsx should emit one table: {report:?}");
+        let (sheet, strings) = xlsx_parts(&xlsx);
+        assert!(sheet.contains("dimension ref=\"A1:D3\""), "expected A1:D3 without chart years: {sheet}");
+        assert!(!strings.contains("<t>2020</t>"), "chart ticks leaked into xlsx table: {strings}");
+    }
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn irregular_row_spacing_keeps_borderless_table_intact() {
+    // Ordinary borderless table with an extra blank line between sections must stay one table.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 740.0, "Region");
+    text_at_size(&mut c, 10.0, 200.0, 740.0, "Q1");
+    text_at_size(&mut c, 10.0, 340.0, 740.0, "Q2");
+    text_at_size(&mut c, 10.0, 40.0, 722.0, "North");
+    text_at_size(&mut c, 10.0, 200.0, 722.0, "120");
+    text_at_size(&mut c, 10.0, 340.0, 722.0, "135");
+    // Extra section gap (32pt pitch vs 18pt normal pitch, no divider rule).
+    text_at_size(&mut c, 10.0, 40.0, 690.0, "South");
+    text_at_size(&mut c, 10.0, 200.0, 690.0, "98");
+    text_at_size(&mut c, 10.0, 340.0, 690.0, "110");
+    text_at_size(&mut c, 10.0, 40.0, 672.0, "East");
+    text_at_size(&mut c, 10.0, 200.0, 672.0, "84");
+    text_at_size(&mut c, 10.0, 340.0, 672.0, "91");
+
+    let (doc, path) = open_temp("irregular-455", &page_pdf(&c));
+    let cancel = CancelToken::new();
+
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "irregular spacing should keep the table intact: {tables:?}");
+    assert_eq!(tables[0].len(), 4, "expected all 4 rows: {:?}", tables[0]);
+
+    let _ = std::fs::remove_file(&path);
+}
+#[test]
+fn underlined_year_header_keeps_header_row() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "Metric");
+    text_at_size(&mut c, 10.0, 205.0, 700.0, "2022");
+    text_at_size(&mut c, 10.0, 370.0, 700.0, "2023");
+    c += "40 693 m 435 693 l S\n";
+    text_at_size(&mut c, 10.0, 40.0, 678.0, "Revenue");
+    text_at_size(&mut c, 10.0, 205.0, 678.0, "120");
+    text_at_size(&mut c, 10.0, 370.0, 678.0, "145");
+    text_at_size(&mut c, 10.0, 40.0, 660.0, "Expenses");
+    text_at_size(&mut c, 10.0, 205.0, 660.0, "80");
+    text_at_size(&mut c, 10.0, 370.0, 660.0, "95");
+    text_at_size(&mut c, 10.0, 40.0, 642.0, "Profit");
+    text_at_size(&mut c, 10.0, 205.0, 642.0, "40");
+    text_at_size(&mut c, 10.0, 370.0, 642.0, "50");
+
+    let (doc, path) = open_temp("year-header-457", &page_pdf(&c));
+    let cancel = CancelToken::new();
+    for mode in [Tables::Auto, Tables::Stream] {
+        let opts = Options { format: Format::Markdown, tables: mode, ..Default::default() };
+        let mut buf = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert_eq!(report.tables.len(), 1, "expected 1 table ({mode:?}):\n{md}");
+        assert!(md.contains("| Metric | 2022 | 2023 |"), "year header dropped ({mode:?}):\n{md}");
+    }
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1);
+        let (sheet, strings) = xlsx_parts(&xlsx);
+        assert!(sheet.contains("dimension ref=\"A1:C4\""), "expected A1:C4: {sheet}");
+        assert!(strings.contains("<t>Metric</t>"), "Metric header missing from xlsx: {strings}");
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn single_rule_total_row_stays_in_stream_table() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 728.0, "Product");
+    text_at_size(&mut c, 10.0, 240.0, 728.0, "Units");
+    text_at_size(&mut c, 10.0, 430.0, 728.0, "Cost");
+    text_at_size(&mut c, 10.0, 40.0, 710.0, "Blue pencil");
+    text_at_size(&mut c, 10.0, 240.0, 710.0, "42");
+    text_at_size(&mut c, 10.0, 430.0, 710.0, "$97");
+    text_at_size(&mut c, 10.0, 40.0, 692.0, "Red pen");
+    text_at_size(&mut c, 10.0, 240.0, 692.0, "17");
+    text_at_size(&mut c, 10.0, 430.0, 692.0, "$23");
+    text_at_size(&mut c, 10.0, 40.0, 674.0, "Green eraser");
+    text_at_size(&mut c, 10.0, 240.0, 674.0, "85");
+    text_at_size(&mut c, 10.0, 430.0, 674.0, "$51");
+    c += "40 667 m 470 667 l S\n";
+    text_at_size(&mut c, 10.0, 40.0, 652.0, "Total");
+    text_at_size(&mut c, 10.0, 240.0, 652.0, "144");
+    text_at_size(&mut c, 10.0, 430.0, 652.0, "$171");
+
+    let (doc, path) = open_temp("total-rule-457", &page_pdf(&c));
+    let cancel = CancelToken::new();
+    for mode in [Tables::Auto, Tables::Stream] {
+        let opts = Options { format: Format::Markdown, tables: mode, ..Default::default() };
+        let mut buf = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert_eq!(report.tables.len(), 1, "expected 1 table ({mode:?}):\n{md}");
+        assert!(md.contains("| Total | 144 | $171 |"), "Total row split out ({mode:?}):\n{md}");
+    }
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1);
+        let (sheet, strings) = xlsx_parts(&xlsx);
+        assert!(sheet.contains("dimension ref=\"A1:C5\""), "expected A1:C5: {sheet}");
+        assert!(strings.contains("<t>Total</t>"), "Total missing from xlsx: {strings}");
+    }
     let _ = std::fs::remove_file(&path);
 }
