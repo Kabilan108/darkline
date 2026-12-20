@@ -180,10 +180,10 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     if !crate::running::under(&roots).is_empty() {
         step(Step::Closing);
         let t = Instant::now();
-        if !crate::running::close(&roots, GRACE) {
+        if !crate::running::close(&roots, GRACE, Some(&root.join(app_exe()))) {
             return Err(Failure::StillRunning);
         }
-        log(&format!("closed the running copies in {} ms", t.elapsed().as_millis()));
+        log(&format!("checked the running copies in {} ms", t.elapsed().as_millis()));
     }
     let fail = |e: String| Failure::Install(e);
     let parent = root.parent().ok_or_else(|| fail("the install folder has no parent folder".into()))?;
@@ -200,7 +200,19 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
             step(Step::Copying(percent as f32 / 100.0));
         }
     });
-    let unpacked = unpacked.and_then(|()| {
+    // Said of the install folder, not the hidden one beside it, and without Windows' error number.
+    let plain = |e: String| {
+        let e = e.replace(&staging.display().to_string(), &root.display().to_string());
+        fail(e.split(" (os error").next().unwrap_or(&e).to_string())
+    };
+    let unpacked = unpacked.map_err(plain).and_then(|()| {
+        let pids = crate::running::under(&roots);
+        if !pids.is_empty() {
+            if !crate::running::windowless(&pids, &root.join(app_exe())) {
+                return Err(Failure::StillRunning);
+            }
+            return swap_programs(root, &staging).map_err(|e| plain(format!("{}: {e}", root.display())));
+        }
         // Text recognition's models, which the app downloads into its folder, move with it.
         let models = root.join("ocr-models");
         let staged_models = staging.join("ocr-models");
@@ -213,17 +225,12 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
                 if moved_models && staged_models.is_dir() && root.is_dir() && !models.exists() {
                     let _ = rename(&staged_models, &models);
                 }
-                Err(e)
+                Err(plain(e))
             }
         }
     });
     let _ = std::fs::remove_dir_all(&staging);
-    // Said of the install folder, not the hidden one beside it, and without Windows' error number.
-    let plain = |e: String| {
-        let e = e.replace(&staging.display().to_string(), &root.display().to_string());
-        e.split(" (os error").next().unwrap_or(&e).to_string()
-    };
-    unpacked.map_err(|e| fail(plain(e)))?;
+    unpacked?;
     let copied = started.elapsed();
     step(Step::Finishing);
     let flushed = flush(root);
@@ -239,7 +246,7 @@ pub fn uninstall(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     let roots = [root.to_path_buf()];
     if !crate::running::under(&roots).is_empty() {
         step(Step::Closing);
-        if !crate::running::close(&roots, GRACE) {
+        if !crate::running::close(&roots, GRACE, None) {
             return Err(Failure::StillRunning);
         }
     }
@@ -302,6 +309,43 @@ fn removal(root: &Path) -> Command {
     let mut c = Command::new(system.join("cmd.exe"));
     c.args(["/d", "/v:on", "/c"]).raw_arg(r#"ping -n 3 127.0.0.1 >nul & rmdir /s /q "!READER_SETUP_REMOVE!""#).env("READER_SETUP_REMOVE", root);
     c
+}
+
+/// A stdio bridge can hold the install folder as its working directory. Windows still lets
+/// us rename the running executable. Replace the staged entries only, leaving OCR models
+/// in place. A still-mapped image stays in its backup until a later install can remove it.
+fn swap_programs(root: &Path, staging: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(root)?.flatten() {
+        if crate::running::backup(&entry.path()) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_file(entry.path().join(app_exe()));
+            let _ = std::fs::remove_dir(entry.path());
+        }
+    }
+    let old = root.join(format!(".old-{}", std::process::id()));
+    std::fs::create_dir(&old)?;
+    let mut moved = Vec::new();
+    let mut move_one = |from: PathBuf, to: PathBuf| {
+        rename(&from, &to)?;
+        moved.push((from, to));
+        Ok::<_, std::io::Error>(())
+    };
+    let result = std::fs::read_dir(staging)?.try_for_each(|entry| {
+        let entry = entry?;
+        let dest = root.join(entry.file_name());
+        if dest.exists() {
+            move_one(dest.clone(), old.join(entry.file_name()))?;
+        }
+        move_one(entry.path(), dest)
+    });
+    if let Err(e) = result {
+        for (from, to) in moved.into_iter().rev() {
+            rename(&to, &from)?;
+        }
+        let _ = std::fs::remove_dir(&old);
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(old);
+    Ok(())
 }
 
 /// Puts `app` at `root` with renames on one volume; an installed version goes aside first and

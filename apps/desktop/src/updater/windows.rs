@@ -7,7 +7,7 @@
 //! offered version's. When the app quits (Restart to update, or any quit), a hidden PowerShell
 //! waits for it to exit and runs the setup silently over the install (`--silent --dir`: it puts
 //! the new files in place and registers the new version), then with Restart to update opens the
-//! app again, updated or, if the setup failed, as it was. Administrators turn checks off with the
+//! updated app again. If setup fails the watcher shows why instead. Administrators turn checks off with the
 //! `DisableUpdates` policy value.
 
 use std::os::windows::process::CommandExt;
@@ -143,11 +143,14 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("System32");
+    let title = reader_i18n::t::setup_title(crate::brand::NAME);
     let mut c = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
     c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &watcher(std::process::id())])
         .env("READER_UPDATE_SETUP", &staged.setup)
         .env("READER_UPDATE_DIR", &staged.root)
         .env("READER_UPDATE_LOG", staged.setup.with_file_name("setup.log"))
+        .env("READER_UPDATE_TITLE", &title)
+        .env("READER_UPDATE_BUSY", reader_i18n::t::setup_still_running(crate::brand::NAME))
         .env_remove("READER_UPDATE_OPEN")
         // A PowerShell 7 parent's module path breaks Windows PowerShell's own modules (Hex).
         .env_remove("PSModulePath")
@@ -163,7 +166,14 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
     // (Windows 11 26100). Out of any job the app runs in, so the job's end doesn't take the watcher
     // with it; a job that forbids breaking away keeps it.
     let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
-    c.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| c.creation_flags(flags).spawn()).map(drop).map_err(|e| format!("can't start the update's setup: {e}"))
+    c.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| c.creation_flags(flags).spawn()).map(drop).map_err(|e| {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        use windows::core::HSTRING;
+        // SAFETY: both strings live through the synchronous dialog; the app window is closing.
+        #[allow(unsafe_code)]
+        unsafe { MessageBoxW(None, &HSTRING::from(reader_i18n::t::setup_failed(e.to_string())), &HSTRING::from(title), MB_ICONERROR) };
+        e.to_string()
+    })
 }
 
 /// Waits on its own handle to the app's process, never looking its id up again after (Hex's
@@ -171,10 +181,20 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
 /// minutes; then runs the setup, and opens the app in the home folder as its shortcut would.
 fn watcher(pid: u32) -> String {
     format!(
-        "$old = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
-         if ($old -and -not $old.WaitForExit(300000)) {{ exit 1 }}; \
+        "try {{ \
+         $old = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
+         if ($old -and -not $old.WaitForExit(300000)) {{ throw $env:READER_UPDATE_BUSY }}; \
          $quote = {{ param($p) '\"' + $p.TrimEnd('\\') + '\"' }}; \
-         $setup = Start-Process -FilePath $env:READER_UPDATE_SETUP -ArgumentList '--silent', '--dir', (& $quote $env:READER_UPDATE_DIR), '--log', (& $quote $env:READER_UPDATE_LOG) -Wait -PassThru; \
+         $setup = Start-Process -FilePath $env:READER_UPDATE_SETUP -ArgumentList '--silent', '--dir', (& $quote $env:READER_UPDATE_DIR), '--log', (& $quote $env:READER_UPDATE_LOG) -Wait -PassThru -ErrorAction Stop; \
+         if ($setup.ExitCode -ne 0) {{ \
+           $line = Get-Content -LiteralPath $env:READER_UPDATE_LOG -Encoding UTF8 -Tail 1 -ErrorAction SilentlyContinue; \
+           if ($line -and $line.StartsWith('[setup ' + $setup.Id + '] ')) {{ throw $line.Split(']', 2)[1].Trim() }}; \
+           throw $env:READER_UPDATE_LOG }} \
+         }} catch {{ \
+           $message = $_.Exception.Message; \
+           Add-Type -AssemblyName System.Windows.Forms; \
+           [void][System.Windows.Forms.MessageBox]::Show($message, $env:READER_UPDATE_TITLE, 'OK', 'Error'); \
+           exit 1 }}; \
          if ($env:READER_UPDATE_OPEN) {{ \
            $cwd = if ($env:USERPROFILE) {{ $env:USERPROFILE }} else {{ $env:READER_UPDATE_DIR }}; \
            Start-Process -FilePath $env:READER_UPDATE_OPEN -WorkingDirectory $cwd }}; \

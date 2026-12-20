@@ -262,9 +262,42 @@ fn offer_primary(s: &App, tx: &mut rune::Tx) {
     tx.offer_primary_selection(move |_: &App| doc.selection_text(&sel).unwrap_or_default());
 }
 
-/// Hold Space and drag, or drag with the middle button: the pages follow the hand, as in
+/// The page canvas has its own camera, so Rune's viewport autoscroll doesn't reach it.
+/// Use the same dead zone and speed curve, stepping on held frames even at a still pointer.
+#[cfg(windows)]
+fn autoscroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    // Drag scratch is f32. Keep fractional seconds separate even after days of uptime.
+    let now = tx.clock();
+    let [seconds, fraction] = d.data_xy();
+    let dt = (now - f64::from(seconds) - f64::from(fraction)).clamp(0.0, 0.05) as f32;
+    d.set_data_xy([now.trunc() as f32, now.fract() as f32]);
+    if d.phase != Phase::Move {
+        tx.set_cursor((d.phase == Phase::Down).then_some(Cursor::AllScroll));
+        return;
+    }
+    let speed = |x: f32| if x.abs() <= 15.0 { 0.0 } else { x.signum() * (0.04 * x.abs().powf(2.2)).min(100_000.0) };
+    let (vx, vy) = (speed(d.dx), speed(d.dy));
+    if vx == 0.0 && vy == 0.0 {
+        tx.live_only();
+        return;
+    }
+    let before = s.tab().map(|t| t.view.scroll);
+    if dt == 0.0 || !s.pan(vx * dt, vy * dt) {
+        tx.live_only();
+    }
+    if dt == 0.0 || before != s.tab().map(|t| t.view.scroll) {
+        tx.drag_repeat_next_frame();
+    }
+}
+
+/// Hold Space and drag, or drag with the middle button off Windows: the pages follow the hand, as in
 /// PDF editors and design tools. A markup drawing tool keeps Space-drag for drawing.
-fn pan_drag(s: &mut App, d: &Drag, button: PointerButton, tx: &mut rune::Tx) -> bool {
+fn pan_drag(s: &mut App, d: &mut Drag, button: PointerButton, tx: &mut rune::Tx) -> bool {
+    #[cfg(windows)]
+    if button == PointerButton::Middle {
+        autoscroll(s, d, tx);
+        return true;
+    }
     if d.phase == Phase::Down {
         let space = s.space.is_some() && crate::edit::markup::cursor(s).is_none() && !s.edit.cr.on && !s.snapshot.on;
         if button != PointerButton::Middle && !space {
@@ -1005,6 +1038,32 @@ mod tests {
 
     fn view(s: &App) -> &View {
         &s.tab().expect("a tab").view
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn middle_hold_scrolls_toward_the_pointer_until_release() {
+        let mut rt = rune::Runtime::new(app([400.0, 400.0]), |s: &App, _: &mut rune::Cx<App>| rune::col().w_full().h_full().child(pane(s, crate::chrome::kit(false), false, None)), (400.0, 400.0), rune::Env::new(false, 1.0));
+        let step = |rt: &mut rune::Runtime<App>| rt.frame(1.0 / 60.0);
+        rt.frame(0.0);
+        rt.button_down(200.0, 200.0, PointerButton::Middle);
+        step(&mut rt);
+        rt.pointer_move(280.0, 280.0);
+        step(&mut rt);
+        step(&mut rt);
+        let first = view(&rt.state).scroll;
+        step(&mut rt);
+        let held = view(&rt.state).scroll;
+        assert!(first[0] > 0.0 && first[1] > 0.0 && held[0] > first[0] && held[1] > first[1]);
+        rt.pointer_move(200.0, 120.0);
+        step(&mut rt);
+        step(&mut rt);
+        assert!(view(&rt.state).scroll[1] < held[1]);
+        rt.button_up(200.0, 120.0, PointerButton::Middle);
+        step(&mut rt);
+        let released = view(&rt.state).scroll;
+        step(&mut rt);
+        assert_eq!(view(&rt.state).scroll, released);
     }
 
     /// Launch users found the browser build's scroll bar couldn't be seen with the pointer over

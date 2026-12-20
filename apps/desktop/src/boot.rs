@@ -114,6 +114,38 @@ pub fn file_args(extra: &[String]) -> Vec<&str> {
     files
 }
 
+/// Only ordinary window launches share a session. Rune tools and scripts run independently;
+/// Explorer passes `--` before the path, so a file named like an option is still a file.
+#[cfg(windows)]
+pub fn primary() -> bool {
+    if rune::is_headless() || std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a.as_encoded_bytes().starts_with(b"--")) {
+        return true;
+    }
+    let id = crate::brand::BUNDLE_ID;
+    // Portable copies and isolated profiles keep their own tabs.
+    if let Some(root) = std::env::var_os(rune::dirs::ROOT_ENV) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        root.hash(&mut hash);
+        return rune::single_instance(&format!("{id}.{:016x}", hash.finish()));
+    }
+    rune::single_instance(id)
+}
+
+#[cfg(windows)]
+pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs, tx: &mut rune::Tx) {
+    let cwd = launch.cwd.unwrap_or_default();
+    let mut files = false;
+    for arg in launch.args {
+        if !files && arg == "--" {
+            files = true;
+        } else if files || !arg.as_encoded_bytes().starts_with(b"--") {
+            app.open_path(cwd.join(arg));
+        }
+    }
+    tx.focus_window("main");
+}
+
 /// Called first thing in `main` (not for headless runs, which open synchronously).
 pub fn start(session_on: bool) {
     let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
