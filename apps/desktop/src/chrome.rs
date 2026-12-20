@@ -1040,9 +1040,10 @@ pub fn inline_error(key: &str, words: String, k: &Kit) -> El {
         .key(key.to_string())
         .role("alert")
         .gap(6.0)
+        // Center the 14 pt icon on the first 12 pt line, even when the message wraps.
         .items_start()
-        .child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg).mt(1.0))
-        .child(text(words).font(k.ty.small).color(c.danger.fg).wrap().shrink().min_w(0.0))
+        .child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg))
+        .child(text(words).font(k.ty.small).color(c.danger.fg).wrap().shrink().min_w(0.0).mt(1.0))
 }
 
 /// The last edit that failed atop a sidebar panel (Pages, Outline): the error's words and sign
