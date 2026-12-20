@@ -183,7 +183,7 @@ fn main(
                     var idx = countOneBits(out_mask & (my_mask - 1u));
                     if my_slice > 0u {
                         let count_ix = my_slice - 1u;
-                        let count_packed = sh_count[count_ix / 2u][sh_bin_ix];
+                        let count_packed: u32 = sh_count[count_ix / 2u][sh_bin_ix];
                         idx += (count_packed >> (16u * (count_ix & 1u))) & 0xffffu;
                     }
                     let offset = config.bin_data_start + sh_chunk_offset[sh_bin_ix];

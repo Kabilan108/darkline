@@ -466,7 +466,14 @@ mod imp {
         }
 
         pub fn take_landed(&self) -> bool {
-            self.landed.swap(false, Ordering::AcqRel)
+            let landed = self.landed.swap(false, Ordering::AcqRel);
+            // Device loss is reported without the host state. Replan each active view
+            // once on its next poll, even if its CPU tiles were already discarded.
+            if FAILED.load(Ordering::Relaxed) && self.active() {
+                self.ready.store(CPU_FOR_NOW, Ordering::Release);
+                return true;
+            }
+            landed
         }
 
         pub fn want_themed(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, theme: PageTheme) {
@@ -960,8 +967,7 @@ mod imp {
         config: GpuConfig,
         key: Option<rune::compose::DeviceKey>,
         eng: Option<Engine>,
-        losses: u32,
-        pending: Option<Compiling>,
+        pending: Option<(wgpu::Device, Compiling)>,
         settle: bool,
         gate: gate::Gate,
         clock: Option<(rune::time::Instant, gate::Clock)>,
@@ -1046,6 +1052,7 @@ mod imp {
                 if ok
                     && (bytes.is_none() || ms > 50.0)
                     && let (Some(cache), Some(file)) = (cache, cache_file)
+                    && !handle.is_lost()
                     && let Some(data) = cache.get_data()
                 {
                     save_cache(&file, &data);
@@ -1173,14 +1180,14 @@ mod imp {
                             {
                                 s.set_ready(CPU_FOR_NOW);
                             }
-                            self.pending = Some(rx);
+                            self.pending = Some((f.device.clone(), rx));
                         }
                     },
                     _ => self.install(gpu(), Err(reader_core::Error::new(reader_core::ErrorKind::Unsupported, "no GPU handle")), host.scenes(&f.rt.state)),
                 }
                 f.restore_device_callbacks();
             }
-            if let Some(rx) = &self.pending
+            if let Some((_, rx)) = &self.pending
                 && let Ok(built) = rx.try_recv()
             {
                 if trace {
@@ -1425,12 +1432,17 @@ mod imp {
         }
 
         pub fn release_gpu(&mut self) {
+            // Rune also releases healthy devices on minimize. Only a real loss should
+            // retire GPU pages: retrying the same scene can trigger another timeout.
+            let lost = self.eng.as_ref().is_some_and(|e| e.gpu.device.is_lost())
+                || self.pending.as_ref().is_some_and(|(device, _)| device.is_lost());
             self.eng = None;
+            self.pending = None;
             self.key = None;
-            self.losses += 1;
-            tracing::warn!("GPU device lost ({} time(s) this session)", self.losses);
-            if self.losses >= 2 {
-                tracing::warn!("GPU device lost again: drawing pages with the CPU");
+            self.settle = false;
+            self.drew = false;
+            if lost {
+                tracing::warn!("GPU device lost: drawing pages with the CPU");
                 FAILED.store(true, Ordering::Relaxed);
             }
         }
