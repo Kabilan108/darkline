@@ -110,11 +110,12 @@ impl HayroBackend {
             }
             return Err(Error::new(ErrorKind::InvalidPdf, "the document has no pages the engine can read"));
         }
-        // A tree whose counts lie (a node listing itself as a kid) is walked in full by the first
-        // lookup that finds out. Validate the last path too, indexing its siblings without
-        // materializing every page. Then freeze numbering: a lie found later, by whichever thread
-        // reads its page first, would renumber the pages the others read after.
-        let _ = pages.get(pages.len() - 1);
+        // Freeze numbering now: a lie in the counts found later, by whichever thread reads its
+        // page first, would renumber the pages the others read after; from here such a page is
+        // blank in its place (as in PDFium and MuPDF). The first page's lookup above and the
+        // root's own check (a root listing itself) find a lie at the top. The last page isn't
+        // looked up to check its path too: in a tree as deep as it has pages (1,000,000 levels in
+        // object streams) that read every node, 1.6-2.6 s and 700 MB at open.
         pages.settle();
         let count = pages.len();
         let js_probe = probe(&pdf);

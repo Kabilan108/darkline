@@ -83,14 +83,11 @@ impl Source {
     }
 
     fn read(pdf: Arc<Pdf>, bytes: Arc<Bytes>, password: Option<&str>, index: u16, check_pages: bool) -> Result<Source> {
-        // The pages as a viewer shows them (as reader-core counts: the lazy lookup, its last page
-        // read so a tree whose counts lie is found out), before the walk below, which reads a page
-        // listed twice once.
+        // The pages as a viewer shows them (as reader-core counts: the lazy lookup, its first page
+        // read so a tree whose counts lie at the top is found out), before the walk below, which
+        // reads a page listed twice once.
         let all = pdf.pages();
         let _ = all.get(0);
-        if check_pages {
-            let _ = all.get(all.len().saturating_sub(1));
-        }
         let view_pages = all.len();
         let pages = OnceLock::new();
         let rid = pdf.xref().root_id();

@@ -9,11 +9,13 @@ use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
+use crate::object::dict::parse_dict_with;
 use crate::object::{MaybeRef, Object};
-use crate::reader::ReaderContext;
+use crate::reader::{Readable, Reader, ReaderContext, ReaderExt};
 use crate::sync::{Arc, FxHashMap, FxHashSet, Mutex, MutexExt, OnceLock, Weak};
 use crate::transform::Transform;
 use crate::util::FloatExt;
+use core::sync::atomic::{AtomicU32, Ordering};
 use crate::xref::XRef;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -49,7 +51,7 @@ pub struct Pages<'a> {
     /// descending the tree along the kids' counts. `None` when the tree was walked up front.
     root: Option<Dict<'a>>,
     /// One slot per page (`/Count` of them), filled on first use.
-    slots: Vec<Slot<'a>>,
+    slots: Slots<'a>,
     /// Every page, from walking the whole tree: up front for a tree whose counts can't be
     /// trusted, or later when a lookup found them contradicted.
     walked: OnceLock<Vec<Page<'a>>>,
@@ -58,16 +60,62 @@ pub struct Pages<'a> {
     branches: Mutex<BTreeMap<usize, (usize, Target<'a>)>>,
     /// Unary paths can be referenced from several positions. Cache only
     /// overrides on the path itself, never the first caller's inherited values.
-    chains: Mutex<FxHashMap<usize, Target<'a>>>,
+    chains: Mutex<FxHashMap<u64, Target<'a>>>,
     /// Set by `settle`: from then on the pages keep their places.
     settled: OnceLock<()>,
+    /// Patched: the page-tree nodes kept in object streams, read in one pass by the first lookup
+    /// that goes deeper than a tree with two kids per node could (`deeper`). `None` inside when
+    /// the pass can't be used; then the nodes are read one by one.
+    index: OnceLock<Option<NodeIndex>>,
 }
 
-#[derive(Default)]
-struct Slot<'a> {
-    target: OnceLock<Target<'a>>,
-    // Reserve space for a pointer, not a full Page, for every page at open.
-    page: OnceLock<Option<Box<Page<'a>>>>,
+/// Patched: per page, where the counts lead (`targets`) and the page read from there (`pages`),
+/// each allocated a chunk at a time when one of its pages is first needed. All at open, a
+/// 1,000,000-page document's slots were 48 MB and 10-40 ms; a descent to its last page sets
+/// every page's target on the way but reads one page.
+struct Slots<'a> {
+    len: usize,
+    targets: Chunked<OnceLock<Target<'a>>>,
+    // A pointer, not a full Page, per page.
+    pages: Chunked<OnceLock<Option<Box<Page<'a>>>>>,
+}
+
+impl Slots<'_> {
+    fn new(len: usize) -> Self {
+        Self { len, targets: Chunked::new(len), pages: Chunked::new(len) }
+    }
+
+    /// Whether every page has been read.
+    fn all_read(&self) -> bool {
+        self.pages.chunks.iter().all(|c| c.get().is_some_and(|c| c.iter().all(|s| s.get().is_some())))
+    }
+}
+
+struct Chunked<T> {
+    len: usize,
+    chunks: Box<[OnceLock<Box<[T]>>]>,
+}
+
+const CHUNK: usize = 1 << 12;
+
+impl<T: Default> Chunked<T> {
+    fn new(len: usize) -> Self {
+        Self { len, chunks: (0..len.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect() }
+    }
+
+    fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len {
+            return None;
+        }
+        let first = index - index % CHUNK;
+        let chunk = self.chunks[index / CHUNK].get_or_init(|| (first..self.len.min(first + CHUNK)).map(|_| T::default()).collect());
+        chunk.get(index - first)
+    }
+
+    /// The element when its chunk is there (without allocating it).
+    fn peek(&self, index: usize) -> Option<&T> {
+        self.chunks.get(index / CHUNK)?.get()?.get(index % CHUNK)
+    }
 }
 
 struct Target<'a> {
@@ -78,10 +126,54 @@ struct Target<'a> {
 #[derive(Clone)]
 enum Kid<'a> {
     Ref(ObjRef),
-    Direct(Dict<'a>),
+    /// A dictionary already read, and the object it is when it's one (not one written in place).
+    Direct(Dict<'a>, Option<ObjRef>),
 }
 
 type Children<'a> = SmallVec<[(Kid<'a>, usize); 4]>;
+
+/// A page-tree node or a page, as a descent meets it: its dictionary (and the object it is,
+/// unless written in place), or what the index says.
+enum Node<'a> {
+    Dict(Dict<'a>, Option<ObjRef>),
+    /// A dictionary that isn't a page-tree node (a page): read when it's the one asked for.
+    Leaf(ObjRef),
+    /// A page-tree node in the index: its place there and its object number.
+    Indexed(u32, u32),
+}
+
+/// The page-tree nodes found in a document's object streams (`Pages::index_nodes`): what a
+/// descent needs of each, without the decoded streams.
+struct NodeIndex {
+    /// By object number, what the pass found in the object stream the table places it in:
+    /// `UNREAD` (read it as usual), `NOT_DICT`, `LEAF`, or `NODE` plus its place in `nodes`.
+    kinds: Vec<AtomicU32>,
+    nodes: Vec<IndexedNode>,
+    kids: Vec<ObjRef>,
+    /// Inherited attributes, for the nodes that set any (`/Resources` excepted: a node with
+    /// them is read as usual).
+    attrs: Vec<(Option<Rect>, Option<Rect>, Option<i32>)>,
+    /// Whether the table was the rebuilt one; a repair after the pass makes it stale.
+    repaired: bool,
+}
+
+const UNREAD: u32 = 0;
+const NOT_DICT: u32 = 1;
+const LEAF: u32 = 2;
+const NODE: u32 = 3;
+
+/// 16 bytes: a tree as deep as it has pages has one per page.
+struct IndexedNode {
+    /// `/Count`; `NONE` without one. Past `u32` a count is as good as none: it exceeds any
+    /// trusted root's (`MAX_LAZY_PAGES`), which a descent rejects alike.
+    count: u32,
+    /// Where its kids are in `NodeIndex::kids`; `NONE` as the length without `/Kids`.
+    kids: (u32, u32),
+    /// Its place in `NodeIndex::attrs`; `NONE` when it sets none.
+    attrs: u32,
+}
+
+const NONE: u32 = u32::MAX;
 
 /// More pages than this in `/Count` is not believed.
 const MAX_LAZY_PAGES: usize = 1 << 24;
@@ -96,18 +188,19 @@ impl<'a> Pages<'a> {
     ) -> Option<Self> {
         if let Some(count) = trusted_count(pages_dict, ctx, xref) {
             let root = Target {
-                kid: Kid::Direct(pages_dict.clone()),
+                kid: Kid::Direct(pages_dict.clone(), pages_dict.obj_id().map(|id| ObjRef::new(id.obj_number, id.gen_number))),
                 inherited: Arc::new(PagesContext::new()),
             };
             return Some(Self {
                 xref,
                 ctx: ctx.clone(),
                 root: Some(pages_dict.clone()),
-                slots: (0..count).map(|_| Slot::default()).collect(),
+                slots: Slots::new(count),
                 walked: OnceLock::new(),
                 branches: Mutex::new(BTreeMap::from([(0, (count, root))])),
                 chains: Mutex::new(FxHashMap::default()),
                 settled: OnceLock::new(),
+                index: OnceLock::new(),
             });
         }
 
@@ -124,7 +217,7 @@ impl<'a> Pages<'a> {
     fn from_walk(pages: Vec<Page<'a>>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Self {
         let walked = OnceLock::new();
         let _ = walked.set(pages);
-        Self { xref, ctx: ctx.clone(), root: None, slots: Vec::new(), walked, branches: Mutex::new(BTreeMap::new()), chains: Mutex::new(FxHashMap::default()), settled: OnceLock::new() }
+        Self { xref, ctx: ctx.clone(), root: None, slots: Slots::new(0), walked, branches: Mutex::new(BTreeMap::new()), chains: Mutex::new(FxHashMap::default()), settled: OnceLock::new(), index: OnceLock::new() }
     }
 
     /// Create a new `Pages` object by bruteforce-searching.
@@ -158,7 +251,7 @@ impl<'a> Pages<'a> {
     /// The number of pages. For a lazily read tree this is its `/Count`; it changes only if a
     /// later lookup finds the tree contradicting its counts (then the whole tree is walked).
     pub fn len(&self) -> usize {
-        self.walked.get().map_or(self.slots.len(), Vec::len)
+        self.walked.get().map_or(self.slots.len, Vec::len)
     }
 
     /// Whether the document has no pages.
@@ -171,8 +264,8 @@ impl<'a> Pages<'a> {
         if let Some(walked) = self.walked.get() {
             return walked.get(index);
         }
-        let slot = self.slots.get(index)?;
-        match slot.page.get_or_init(|| self.lookup(index).map(Box::new)) {
+        let slot = self.slots.pages.get(index)?;
+        match slot.get_or_init(|| self.lookup(index).map(Box::new)) {
             Some(page) => Some(page),
             // The tree contradicts its counts: walk it, as for an untrusted tree.
             None => self.walk().get(index),
@@ -185,7 +278,10 @@ impl<'a> Pages<'a> {
         if self.settled.get().is_none() || self.walked.get().is_some() {
             return self.get(index).map(|p| p.raw().clone());
         }
-        if let Some(page) = self.slots.get(index)?.page.get() {
+        if index >= self.slots.len {
+            return None;
+        }
+        if let Some(page) = self.slots.pages.peek(index).and_then(OnceLock::get) {
             return page.as_ref().map(|p| p.raw().clone());
         }
         // Unreadable settled slots are blank pages.
@@ -214,7 +310,7 @@ impl<'a> Pages<'a> {
 
     /// Whether every page has been read.
     pub fn is_resolved(&self) -> bool {
-        self.walked.get().is_some() || self.slots.iter().all(|s| s.page.get().is_some())
+        self.walked.get().is_some() || self.slots.all_read()
     }
 
     /// Use the same incremental index as individual lookups: a shared page
@@ -223,7 +319,7 @@ impl<'a> Pages<'a> {
         if self.is_resolved() {
             return;
         }
-        for i in 0..self.slots.len() {
+        for i in 0..self.slots.len {
             let _ = self.get(i);
             if self.walked.get().is_some() {
                 break;
@@ -252,29 +348,223 @@ impl<'a> Pages<'a> {
     fn load_kid(&self, kid: &Kid<'a>) -> Option<Dict<'a>> {
         match kid {
             Kid::Ref(id) => self.xref.get_with((*id).into(), &self.ctx),
-            Kid::Direct(dict) => Some(dict.clone()),
+            Kid::Direct(dict, _) => Some(dict.clone()),
         }
+    }
+
+    /// The index, while it describes the table (a repair since makes it stale; a table can be
+    /// repaired once). Nodes already taken from it keep what it said, as a dictionary already
+    /// read keeps its entries.
+    fn index(&self) -> Option<&NodeIndex> {
+        self.index.get()?.as_ref().filter(|index| index.repaired || !self.xref.is_repaired())
+    }
+
+    /// A kid as a descent needs it: from the index when the pass read it, else its dictionary.
+    fn load_node(&self, kid: &Kid<'a>) -> Option<Node<'a>> {
+        if let Kid::Ref(r) = kid
+            && r.gen_number == 0
+            && let Some(index) = self.index()
+        {
+            match index.kinds.get(r.obj_number as usize).map_or(UNREAD, |k| k.load(Ordering::Relaxed)) {
+                UNREAD => {}
+                NOT_DICT => return None,
+                LEAF => return Some(Node::Leaf(*r)),
+                k => return Some(Node::Indexed(k - NODE, r.obj_number)),
+            }
+        }
+        match kid {
+            Kid::Ref(r) => self.load_kid(kid).map(|dict| Node::Dict(dict, Some(*r))),
+            Kid::Direct(dict, r) => Some(Node::Dict(dict.clone(), *r)),
+        }
+    }
+
+    /// A node's own dictionary (read now for one the index describes).
+    fn node_dict(&self, node: &Node<'a>) -> Option<Dict<'a>> {
+        match node {
+            Node::Dict(dict, _) => Some(dict.clone()),
+            Node::Leaf(r) => self.load_kid(&Kid::Ref(*r)),
+            Node::Indexed(_, n) => self.load_kid(&Kid::Ref(ObjRef::new(*n, 0))),
+        }
+    }
+
+    fn indexed(&self, at: u32) -> Option<(&NodeIndex, &IndexedNode)> {
+        let index = self.index.get()?.as_ref()?;
+        Some((index, index.nodes.get(at as usize)?))
+    }
+
+    fn is_pages(&self, node: &Node<'a>) -> bool {
+        match node {
+            Node::Dict(dict, _) => is_pages_node(dict),
+            Node::Leaf(_) => false,
+            Node::Indexed(..) => true,
+        }
+    }
+
+    fn count(&self, node: &Node<'a>) -> Option<usize> {
+        match node {
+            Node::Indexed(at, _) => Some(self.indexed(*at)?.1.count).filter(|&c| c != NONE).map(|c| c as usize),
+            _ => node_count(&self.node_dict(node)?),
+        }
+    }
+
+    fn attributes(&self, node: &Node<'a>) -> PagesContext<'a> {
+        if let Node::Indexed(at, _) = node {
+            let Some((index, node)) = self.indexed(*at) else { return PagesContext::new() };
+            let Some(&(media_box, crop_box, rotate)) = index.attrs.get(node.attrs as usize) else {
+                return PagesContext::new();
+            };
+            return PagesContext { media_box, crop_box, rotate, resources: None };
+        }
+        self.node_dict(node).map_or_else(PagesContext::new, |dict| PagesContext::attributes(&dict))
+    }
+
+    /// A node's identity, for chains: the object it is, the same whether read from its
+    /// dictionary or from the index (which may arrive in the middle of a chain); where its bytes
+    /// are for one written in place.
+    fn node_id(node: &Node<'a>) -> u64 {
+        let object = |r: ObjRef| (1 << 63) | (u64::from(r.gen_number as u32) << 32) | u64::from(r.obj_number);
+        match node {
+            Node::Dict(_, Some(r)) | Node::Leaf(r) => object(*r),
+            Node::Dict(dict, None) => dict.data().as_ptr() as usize as u64,
+            Node::Indexed(_, n) => object(ObjRef::new(*n, 0)),
+        }
+    }
+
+    /// A node as a kid that leads back to it, holding its dictionary when it is a page-tree node:
+    /// what a chain ends on must stay what it was when the chain was taken, also should the table
+    /// be repaired since (then the same reference may read another object).
+    fn as_kid(&self, node: Node<'a>) -> Option<Kid<'a>> {
+        match node {
+            Node::Dict(dict, r) => Some(Kid::Direct(dict, r)),
+            Node::Leaf(r) => Some(Kid::Ref(r)),
+            Node::Indexed(_, n) => {
+                let r = ObjRef::new(n, 0);
+                Some(Kid::Direct(self.load_kid(&Kid::Ref(r))?, Some(r)))
+            }
+        }
+    }
+
+    /// A level more of one lookup's descent. Past the depth a tree with two kids per node has
+    /// for this many pages (that tree's bit length and 8 more), the tree is too deep to read one
+    /// node at a time: read every page-tree node in the object streams in one pass. The last page
+    /// of 1,000,000 a level apart (2,228 object streams, 500 MB decoded) took 1.6-2.6 s and kept
+    /// 700 MB read node by node (every object stream decoded and cached); 190 ms on 10 cores and
+    /// 64 MB in one pass, then 100 ms down the index.
+    fn deeper(&self, depth: &mut usize) {
+        *depth += 1;
+        if *depth == (usize::BITS - self.slots.len.leading_zeros()) as usize + 8 {
+            let _ = self.index.get_or_init(|| self.index_nodes());
+        }
+    }
+
+    /// Read every page-tree node in the document's object streams (`XRef::each_in_object_streams`),
+    /// keeping what a descent needs of each. A node whose kids, count or inherited attributes
+    /// need another object (a reference, `/Resources`, a kid written in place) is left to be
+    /// read as usual. `None` when object numbers are too sparse for a slot each, or when reading
+    /// repaired the table.
+    fn index_nodes(&self) -> Option<NodeIndex> {
+        // A slot per object number, 4 bytes each: up to twice the objects there are, or 4 MB.
+        let top = self.xref.max_object_number()? as usize;
+        if top > self.xref.len().saturating_mul(2).max(1 << 20) {
+            return None;
+        }
+        // All of it within what one decoded stream may take; past that, read nodes as usual.
+        let budget = crate::max_decoded_len();
+        let held = core::sync::atomic::AtomicUsize::new(top.saturating_add(1).saturating_mul(size_of::<AtomicU32>()));
+        if held.load(Ordering::Relaxed) > budget {
+            return None;
+        }
+        let kinds: Vec<AtomicU32> = (0..=top).map(|_| AtomicU32::new(UNREAD)).collect();
+        let found = Mutex::new((Vec::new(), Vec::new(), Vec::new()));
+        let repaired = self.xref.is_repaired();
+        let complete = self.xref.each_in_object_streams(&|members, data, ctx| {
+            let mut nodes = Vec::new();
+            for &(n, offset) in members {
+                let mut r = Reader::new(data);
+                r.jump(offset);
+                // A dictionary cut short reads as none: a stream that may have been cut at the
+                // decode limit isn't handed over (`each_in_object_streams`).
+                let kind = match classify(&mut r, ctx) {
+                    None => NOT_DICT,
+                    Some(Class::Leaf) => LEAF,
+                    Some(Class::Read) => continue,
+                    Some(Class::Node(node)) => {
+                        nodes.push((n, node));
+                        continue;
+                    }
+                };
+                if let Some(k) = kinds.get(n as usize) {
+                    k.store(kind, Ordering::Relaxed);
+                }
+            }
+            if nodes.is_empty() {
+                return true;
+            }
+            let size: usize = nodes.iter().map(|(_, node)| size_of::<IndexedNode>() + size_of::<ObjRef>() * node.kids.as_ref().map_or(0, Vec::len) + node.attrs.map_or(0, |_| size_of::<(Option<Rect>, Option<Rect>, Option<i32>)>())).sum();
+            if held.fetch_add(size, Ordering::Relaxed).saturating_add(size) > budget {
+                return false;
+            }
+            let mut found = found.get();
+            let (all, kids, attrs) = &mut *found;
+            for (n, node) in nodes {
+                let Some(kind) = u32::try_from(all.len()).ok().and_then(|at| at.checked_add(NODE)) else { return false };
+                let (Ok(from), Ok(len)) = (u32::try_from(kids.len()), u32::try_from(node.kids.as_ref().map_or(0, Vec::len))) else { return false };
+                let span = (from, if node.kids.is_some() { len.min(NONE - 1) } else { NONE });
+                kids.extend(node.kids.into_iter().flatten());
+                let a = match node.attrs {
+                    Some(a) => {
+                        attrs.push(a);
+                        u32::try_from(attrs.len() - 1).unwrap_or(NONE)
+                    }
+                    None => NONE,
+                };
+                let count = node.count.map_or(NONE, |c| u32::try_from(c).unwrap_or(NONE));
+                all.push(IndexedNode { count, kids: span, attrs: a });
+                if let Some(k) = kinds.get(n as usize) {
+                    k.store(kind, Ordering::Relaxed);
+                }
+            }
+            true
+        });
+        if !complete || repaired != self.xref.is_repaired() {
+            return None;
+        }
+        #[cfg(feature = "std")]
+        let (nodes, kids, attrs) = found.into_inner().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(feature = "std"))]
+        let (nodes, kids, attrs) = found.into_inner();
+        Some(NodeIndex { kinds, nodes, kids, attrs, repaired })
     }
 
     /// Partition a node's range before publishing any of it. For a flat node
     /// defer reading the children themselves (a /Pages kid may also span one page).
-    fn children(&self, dict: &Dict<'a>, count: usize, index: usize) -> Option<Children<'a>> {
-        let mut kids: Children<'a> = dict.get::<Array<'a>>(KIDS)?.raw_iter().map(|item| {
-            let kid = match item {
-                MaybeRef::Ref(r) => Kid::Ref(r),
-                MaybeRef::NotRef(o) => Kid::Direct(o.into_dict().unwrap_or_default()),
-            };
-            (kid, 1)
-        }).collect();
+    fn children(&self, node: &Node<'a>, count: usize, index: usize) -> Option<Children<'a>> {
+        let mut kids: Children<'a> = match node {
+            Node::Indexed(at, _) => {
+                let (all, node) = self.indexed(*at)?;
+                let (from, len) = node.kids;
+                if len == NONE {
+                    return None;
+                }
+                all.kids.get(from as usize..(from as usize + len as usize))?.iter().map(|r| (Kid::Ref(*r), 1)).collect()
+            }
+            _ => self.node_dict(node)?.get::<Array<'a>>(KIDS)?.raw_iter().map(|item| {
+                let kid = match item {
+                    MaybeRef::Ref(r) => Kid::Ref(r),
+                    MaybeRef::NotRef(o) => Kid::Direct(o.into_dict().unwrap_or_default(), None),
+                };
+                (kid, 1)
+            }).collect(),
+        };
         if kids.len() != count {
             let mut end = 0usize;
             for (kid, len) in &mut kids {
-                let Some(d) = self.load_kid(kid) else {
+                let Some(d) = self.load_node(kid) else {
                     *len = 0;
                     continue;
                 };
-                if is_pages_node(&d) {
-                    *len = node_count(&d)?;
+                if self.is_pages(&d) {
+                    *len = self.count(&d)?;
                 }
                 let start = end;
                 end = end.checked_add(*len)?;
@@ -282,8 +572,10 @@ impl<'a> Pages<'a> {
                     return None;
                 }
                 // Carry the selected dictionary down; don't parse it twice.
-                if (start..end).contains(&index) {
-                    *kid = Kid::Direct(d);
+                if (start..end).contains(&index)
+                    && let Node::Dict(d, r) = d
+                {
+                    *kid = Kid::Direct(d, r);
                 }
             }
             if end != count {
@@ -297,41 +589,67 @@ impl<'a> Pages<'a> {
     /// ancestors as we go, sharing inherited values until an override. Unrelated
     /// lookups can read already indexed leaves without waiting for this descent.
     fn target(&self, index: usize) -> Result<&Target<'a>, Arc<PagesContext<'a>>> {
-        let slot = &self.slots[index].target;
+        let Some(slot) = self.slots.targets.get(index) else { return Err(Arc::new(PagesContext::new())) };
         if let Some(target) = slot.get() {
             return Ok(target);
         }
         let mut branches = self.branches.get();
+        if let Some(target) = slot.get() {
+            return Ok(target);
+        }
+        // Every slot not yet assigned belongs to exactly one pending range. Hold the one this
+        // page is in while splitting it (rather than putting each piece back and finding it
+        // again, a million times down a tree that deep), and return what's left of it should the
+        // descent stop.
+        let Some(&start) = branches.range(..=index).next_back().map(|(start, _)| start) else {
+            return Err(Arc::new(PagesContext::new()));
+        };
+        let Some((count, target)) = branches.remove(&start) else { return Err(Arc::new(PagesContext::new())) };
+        let mut range = (start, count, target);
+        let mut depth = 0;
         loop {
-            if let Some(target) = slot.get() {
-                return Ok(target);
-            }
-            // Every slot not yet assigned belongs to exactly one pending range.
-            let (&start, (count, target)) = branches.range(..=index).next_back().unwrap();
-            let count = *count;
-            let Some(dict) = self.load_kid(&target.kid) else { return Err(target.inherited.clone()) };
-            let ctx = inherit(&dict, &target.inherited);
-            let Some(kids) = self.children(&dict, count, index - start) else { return Err(ctx) };
+            let (start, count, target) = range;
+            self.deeper(&mut depth);
+            let stop = |branches: &mut BTreeMap<_, _>, target: Target<'a>, ctx| {
+                branches.insert(start, (count, target));
+                Err(ctx)
+            };
+            let Some(node) = self.load_node(&target.kid) else {
+                let ctx = target.inherited.clone();
+                return stop(&mut branches, target, ctx);
+            };
+            let ctx = self.attributes(&node).over(&target.inherited);
+            let Some(kids) = self.children(&node, count, index - start) else { return stop(&mut branches, target, ctx) };
             // Strictly smaller ranges cannot cycle. Collapse equal-range
             // edges with the same cycle check as single-page subtrees.
             if count > 1 && kids.iter().any(|(_, len)| *len == count) {
-                let jump = self.chain(dict, count, &target.inherited)?;
-                branches.insert(start, (count, jump));
+                match self.chain(node, count, &target.inherited, &mut depth) {
+                    Ok(jump) => range = (start, count, jump),
+                    Err(ctx) => return stop(&mut branches, target, ctx),
+                }
                 continue;
             }
-            branches.remove(&start);
             let mut first = start;
+            let mut next = None;
             for (kid, len) in kids {
                 if len == 0 {
                     continue;
                 }
                 let child = Target { kid, inherited: ctx.clone() };
                 if len == 1 {
-                    let _ = self.slots[first].target.set(child);
+                    if let Some(s) = self.slots.targets.get(first) {
+                        let _ = s.set(child);
+                    }
+                } else if (first..first + len).contains(&index) {
+                    next = Some((first, len, child));
                 } else {
                     branches.insert(first, (len, child));
                 }
                 first += len;
+            }
+            match next {
+                Some(next) => range = next,
+                None => return slot.get().ok_or(ctx),
             }
         }
     }
@@ -339,37 +657,39 @@ impl<'a> Pages<'a> {
     /// Compress a chain of nodes with the same count to its first branch
     /// or leaf. Memoize every suffix, so a repeated subtree costs one walk
     /// even when reached through different parents.
-    fn chain(&self, mut dict: Dict<'a>, count: usize, parent: &Arc<PagesContext<'a>>) -> Result<Target<'a>, Arc<PagesContext<'a>>> {
+    fn chain(&self, mut node: Node<'a>, count: usize, parent: &Arc<PagesContext<'a>>, depth: &mut usize) -> Result<Target<'a>, Arc<PagesContext<'a>>> {
         let mut chains = self.chains.get();
         let mut seen = FxHashSet::default();
         let mut path = Vec::new();
         let mut ctx = parent.clone();
         let (end, mut overrides) = loop {
-            let id = dict.data().as_ptr() as usize;
+            self.deeper(depth);
+            let id = Self::node_id(&node);
             if let Some(jump) = chains.get(&id) {
                 break (jump.kid.clone(), jump.inherited.clone());
             }
             if !seen.insert(id) {
                 return Err(ctx);
             }
-            let Some(kids) = self.children(&dict, count, 0) else { return Err(inherit(&dict, &ctx)) };
+            let Some(kids) = self.children(&node, count, 0) else { return Err(self.attributes(&node).over(&ctx)) };
             let Some((kid, _)) = kids.into_iter().find(|(_, len)| *len == count) else {
-                break (Kid::Direct(dict), Arc::new(PagesContext::new()));
+                let Some(end) = self.as_kid(node) else { return Err(ctx) };
+                break (end, Arc::new(PagesContext::new()));
             };
-            let attrs = PagesContext::attributes(&dict);
+            let attrs = self.attributes(&node);
             ctx = attrs.over(&ctx);
             path.push((id, (!attrs.is_empty()).then(|| Box::new(attrs))));
-            let Some(child) = self.load_kid(&kid) else { return Err(ctx) };
-            if !is_pages_node(&child) {
+            let Some(child) = self.load_node(&kid) else { return Err(ctx) };
+            if !self.is_pages(&child) {
                 if count != 1 {
                     return Err(ctx);
                 }
                 break (kid, Arc::new(PagesContext::new()));
             }
-            if node_count(&child) != Some(count) {
+            if self.count(&child) != Some(count) {
                 return Err(ctx);
             }
-            dict = child;
+            node = child;
         };
         for (id, attrs) in path.into_iter().rev() {
             if let Some(attrs) = attrs {
@@ -383,17 +703,99 @@ impl<'a> Pages<'a> {
     fn descend(&self, index: usize) -> Result<(Dict<'a>, Arc<PagesContext<'a>>), Arc<PagesContext<'a>>> {
         let target = self.target(index)?;
         let ctx = &target.inherited;
-        let Some(dict) = self.load_kid(&target.kid) else { return Err(ctx.clone()) };
-        if !is_pages_node(&dict) {
-            return Ok((dict, ctx.clone()));
+        let Some(node) = self.load_node(&target.kid) else { return Err(ctx.clone()) };
+        if !self.is_pages(&node) {
+            return self.node_dict(&node).map(|dict| (dict, ctx.clone())).ok_or_else(|| ctx.clone());
         }
-        if node_count(&dict) != Some(1) {
+        if self.count(&node) != Some(1) {
             return Err(ctx.clone());
         }
-        let jump = self.chain(dict, 1, ctx)?;
+        let jump = self.chain(node, 1, ctx, &mut 0)?;
         let Some(leaf) = self.load_kid(&jump.kid) else { return Err(jump.inherited) };
         Ok((leaf, jump.inherited))
     }
+}
+
+/// What the index keeps of an object in an object stream.
+enum Class {
+    /// Not a page-tree node.
+    Leaf,
+    Node(ClassNode),
+    /// A node that needs another object to be read: left to be read as usual.
+    Read,
+}
+
+struct ClassNode {
+    count: Option<usize>,
+    kids: Option<Vec<ObjRef>>,
+    attrs: Option<(Option<Rect>, Option<Rect>, Option<i32>)>,
+}
+
+/// The object at `r` as the index keeps it (`None`: not a dictionary): what `is_pages_node`,
+/// `node_count`, the kids and `PagesContext::attributes` read from it, when it holds them
+/// itself. Parsed as `Dict` parses (`parse_dict_with`), only without a `Dict`'s map: 4,000,000
+/// of those were most of the pass.
+fn classify<'b>(r: &mut Reader<'b>, ctx: &ReaderContext<'b>) -> Option<Class> {
+    // TYPE, COUNT, KIDS, MEDIA_BOX, CROP_BOX, ROTATE, RESOURCES.
+    let mut at = [None; 7];
+    // The last of a repeated key counts, as in `Dict`.
+    let data = parse_dict_with(r, ctx, Some(b"<<"), b">>", |name, offset, _| {
+        let i = match name.as_ref() {
+            b"Type" => 0,
+            b"Count" => 1,
+            b"Kids" => 2,
+            b"MediaBox" => 3,
+            b"CropBox" => 4,
+            b"Rotate" => 5,
+            b"Resources" => 6,
+            _ => return Some(()),
+        };
+        at[i] = Some(offset);
+        Some(())
+    })?;
+    fn raw<'b, T: Readable<'b>>(data: &'b [u8], at: Option<usize>, ctx: &ReaderContext<'b>) -> Option<MaybeRef<T>> {
+        Reader::new(data.get(at?..)?).read_with_context::<MaybeRef<T>>(ctx)
+    }
+    match raw::<Name<'_>>(data, at[0], ctx) {
+        Some(MaybeRef::NotRef(ty)) if ty.as_ref() == PAGES => {}
+        Some(MaybeRef::Ref(_)) => return Some(Class::Read),
+        _ => return Some(Class::Leaf),
+    }
+    fn direct<T>(value: Option<MaybeRef<T>>) -> Result<Option<T>, ()> {
+        match value {
+            None => Ok(None),
+            Some(MaybeRef::NotRef(v)) => Ok(Some(v)),
+            Some(MaybeRef::Ref(_)) => Err(()),
+        }
+    }
+    let read = || -> Result<ClassNode, ()> {
+        if at[6].is_some() {
+            return Err(());
+        }
+        let count = direct(raw::<i64>(data, at[1], ctx))?.and_then(|c| usize::try_from(c).ok());
+        let kids = match direct(raw::<Array<'_>>(data, at[2], ctx))? {
+            Some(kids) => Some(kids.raw_iter().map(|k| match k {
+                MaybeRef::Ref(r) => Ok(r),
+                MaybeRef::NotRef(_) => Err(()),
+            }).collect::<Result<Vec<_>, ()>>()?),
+            None => None,
+        };
+        // A rectangle reads its first four numbers, resolving any reference among them.
+        let rect = |at: Option<usize>| -> Result<Option<Rect>, ()> {
+            if let Some(MaybeRef::NotRef(array)) = raw::<Array<'_>>(data, at, ctx)
+                && array.raw_iter().take(4).any(|item| matches!(item, MaybeRef::Ref(_)))
+            {
+                return Err(());
+            }
+            direct(raw::<Rect>(data, at, ctx))
+        };
+        let media_box = rect(at[3])?;
+        let crop_box = rect(at[4])?;
+        let rotate = direct(raw::<i32>(data, at[5], ctx))?;
+        let attrs = (media_box.is_some() || crop_box.is_some() || rotate.is_some()).then_some((media_box, crop_box, rotate));
+        Ok(ClassNode { count, kids, attrs })
+    };
+    Some(read().map_or(Class::Read, Class::Node))
 }
 
 impl<'a> core::ops::Index<usize> for Pages<'a> {
@@ -443,7 +845,6 @@ fn is_pages_node(dict: &Dict<'_>) -> bool {
 fn node_count(dict: &Dict<'_>) -> Option<usize> {
     usize::try_from(dict.get::<i64>(COUNT)?).ok()
 }
-
 /// The root's `/Count`, when it is believable and its kids' counts add up to it.
 fn trusted_count<'a>(root: &Dict<'a>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<usize> {
     let count = node_count(root)?;
@@ -451,9 +852,11 @@ fn trusted_count<'a>(root: &Dict<'a>, ctx: &ReaderContext<'a>, xref: &'a XRef) -
         return None;
     }
     let kids = root.get::<Array<'a>>(KIDS)?;
-    // A flat tree (every kid a page) is checked page by page as it is read.
+    // A flat tree (every kid a page) is checked page by page as it is read; a root that lists
+    // itself among them isn't (cyclic_page_tree.pdf), wherever it does.
     if kids.raw_iter().count() == count {
-        return Some(count);
+        let me = root.obj_id();
+        return kids.raw_iter().all(|kid| !matches!(kid, MaybeRef::Ref(r) if Some(r.into()) == me)).then_some(count);
     }
     let mut n_kids = 0;
     let mut sum = 0usize;

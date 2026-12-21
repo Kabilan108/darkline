@@ -208,10 +208,10 @@ impl Inspector {
         if pdf.pages().is_empty() {
             return Err(bad_pdf("the document has no pages the engine can read"));
         }
-        // The pages where reader-core's open puts them: the first and last looked up, then kept in
-        // their places (`Pages::settle`), not the full walk's when a page between can't be read.
+        // The pages where reader-core's open puts them: the first looked up, then kept in their
+        // places (`Pages::settle`), not the full walk's when a page after can't be read.
         let pages = pdf.pages();
-        let _ = (pages.get(0), pages.get(pages.len() - 1));
+        let _ = pages.get(0);
         pages.settle();
         let page_ids = pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (id, i))).collect();
         Ok(Self { pdf: Arc::new(pdf), bytes, page_ids, dests: OnceLock::new(), password: password.is_some_and(|p| !p.is_empty()), ocg_visibility: None })

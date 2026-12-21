@@ -40,7 +40,7 @@ pub(crate) enum XRefError {
 
 /// Parse the "root" xref from the PDF.
 pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
-    let mut xref_map = FxHashMap::default();
+    let mut xref_map = Entries::default();
     let xref_pos = find_last_xref_pos(data.as_ref()).ok_or(XRefError::Unknown)?;
     let trailer =
         populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
@@ -68,7 +68,7 @@ pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Result<XRef, XRefError
     let (xref_map, xref_input) = fallback_xref_map(&data, password)?;
 
     if let Some(xref_input) = xref_input {
-        XRef::new(data.clone(), xref_map, xref_input, true, password)
+        XRef::new(data.clone(), Entries::from_map(xref_map), xref_input, true, password)
     } else {
         Err(XRefError::Unknown)
     }
@@ -340,6 +340,8 @@ struct Noted {
     /// 0: no repair, 1: walked, 2: searched.
     page_tree: Mutex<u8>,
     truncated: Mutex<bool>,
+    /// Patched: `MapRepr::repaired`, readable without the map's lock (it only ever turns on).
+    repaired: core::sync::atomic::AtomicBool,
 }
 
 /// An xref table.
@@ -349,7 +351,7 @@ pub struct XRef(Inner);
 impl XRef {
     fn new(
         data: PdfData,
-        xref_map: XrefMap,
+        xref_map: Entries,
         input: XRefInput<'_>,
         repaired: bool,
         password: &[u8],
@@ -362,7 +364,7 @@ impl XRef {
         let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
             data: Arc::new(Data::new(data)),
             map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
-            noted: Arc::new(Noted::default()),
+            noted: Arc::new(Noted { repaired: repaired.into(), ..Noted::default() }),
             decryptor: Arc::new(Decryptor::None),
             permissions: None,
             has_ocgs: false,
@@ -471,10 +473,10 @@ impl XRef {
         let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
             data: Arc::new(Data::new(data)),
             map: Arc::new(RwLock::new(MapRepr {
-                xref_map,
+                xref_map: Entries::from_map(xref_map),
                 repaired: true,
             })),
-            noted: Arc::new(Noted::default()),
+            noted: Arc::new(Noted { repaired: true.into(), ..Noted::default() }),
             decryptor: Arc::new(Decryptor::None),
             permissions: None,
             has_ocgs: false,
@@ -572,6 +574,123 @@ impl XRef {
         }
     }
 
+    /// Patched: whether the table is the one rebuilt by scanning the file.
+    pub(crate) fn is_repaired(&self) -> bool {
+        match &self.0 {
+            Inner::Dummy => false,
+            Inner::Some(r) => r.noted.repaired.load(core::sync::atomic::Ordering::Acquire),
+        }
+    }
+
+    /// Patched: the highest object number in the table.
+    pub(crate) fn max_object_number(&self) -> Option<u32> {
+        match &self.0 {
+            Inner::Dummy => None,
+            Inner::Some(r) => r.map.get().xref_map.max_object_number(),
+        }
+    }
+
+    /// Patched: every object stream the table names decoded once, on as many threads as there
+    /// are cores, and dropped after (none goes in the decoded-stream cache): `f` gets each
+    /// stream's objects that the table places there, as their numbers and where they start in the
+    /// decoded data (with the context to read them in). `false` when reading them repaired the table, so they may not be its
+    /// objects any more. A pass over a whole document's object streams, for a structure that
+    /// can't be read object by object in time (a page tree a million levels deep).
+    pub(crate) fn each_in_object_streams(&self, f: &EachObjectStream<'_>) -> bool {
+        let Inner::Some(repr) = &self.0 else { return false };
+        let overlaid = |id: &ObjectIdentifier| repr.overlay.as_ref().is_some_and(|o| o.map.contains_key(id));
+        let (streams, repaired) = {
+            let map = repr.map.get();
+            let streams: Vec<u32> = map
+                .xref_map
+                .object_streams()
+                .into_iter()
+                .filter(|&s| {
+                    let id = ObjectIdentifier::new(s, 0);
+                    matches!(map.xref_map.get(&id), Some(EntryType::Normal(_))) && !overlaid(&id)
+                })
+                .collect();
+            (streams, map.repaired)
+        };
+        let stop = core::sync::atomic::AtomicBool::new(false);
+        // `cap`: what one stream may decode to. A stream that reaches it may have been cut short
+        // there: left to be read as usual.
+        let read = |s: u32, cap: usize| {
+            let id = ObjectIdentifier::new(s, 0);
+            let mut ctx = ReaderContext::new(self, false);
+            ctx.set_obj_number(id);
+            // Read with no side effect, since this pass reads streams nothing may ever ask for:
+            // a stream not where the table says, or whose dictionary holds a reference (reading
+            // that may read another object, cache its stream, or repair the table), or whose
+            // `/Length` is wrong (a repair to note), is left to be read as usual.
+            let Some(EntryType::Normal(offset)) = repr.map.get().xref_map.get(&id) else { return };
+            let mut r = Reader::new(repr.data.get().as_ref());
+            r.jump(offset);
+            r.skip_white_spaces();
+            if r.read_without_context::<ObjectIdentifier>() != Some(id) {
+                return;
+            }
+            r.skip_white_spaces_and_comments();
+            let Some(dict) = r.read_with_context::<Dict<'_>>(&ctx) else { return };
+            if dict.data().contains(&b'R') {
+                return;
+            }
+            let Some(stream) = object::stream::parse_proper(&mut r, &dict) else { return };
+            let Some(object_stream) = ObjectStream::new(&stream).filter(|o| o.data.len() < cap) else { return };
+            // As `get_with` finds them: where the table says, with the number it names.
+            let members: Vec<(u32, usize)> = {
+                let map = repr.map.get();
+                object_stream
+                    .offsets
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &(n, offset))| {
+                        let id = ObjectIdentifier::new(n, 0);
+                        let placed = map.xref_map.get(&id) == Some(EntryType::ObjStream(s, i as u32));
+                        (n != s && placed && !overlaid(&id)).then_some((n, offset?))
+                    })
+                    .collect()
+            };
+            let mut ctx = ctx;
+            ctx.set_in_object_stream(true);
+            if !f(&members, &object_stream.data, &ctx) {
+                stop.store(true, core::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let done = |stop: &core::sync::atomic::AtomicBool| !stop.load(core::sync::atomic::Ordering::Relaxed) && repr.map.get().repaired == repaired;
+        #[cfg(feature = "std")]
+        {
+            // One per core (none where there are no threads: the browser build), taking streams
+            // in turn, all of them together decoding no more than one stream may.
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(streams.len());
+            if threads > 1 {
+                let next = core::sync::atomic::AtomicUsize::new(0);
+                let cap = (crate::max_decoded_len() / threads).max(1);
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        scope.spawn(|| {
+                            crate::with_max_decoded_len(cap, || {
+                                while !stop.load(core::sync::atomic::Ordering::Relaxed)
+                                    && let Some(&s) = streams.get(next.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
+                                {
+                                    read(s, cap);
+                                }
+                            })
+                        });
+                    }
+                });
+                return done(&stop);
+            }
+        }
+        for &s in &streams {
+            if stop.load(core::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            read(s, crate::max_decoded_len());
+        }
+        done(&stop)
+    }
+
     /// What reading the file has needed repairing so far (`Repair`).
     pub fn repairs(&self) -> Vec<Repair> {
         let Inner::Some(r) = &self.0 else { return Vec::new() };
@@ -645,16 +764,16 @@ impl XRef {
         match &self.0 {
             Inner::Dummy => unimplemented!(),
             Inner::Some(r) => {
-                let locked = r.map.get();
-                let mut elements = locked
-                    .xref_map
+                // Every entry once, the last section's where several name one object.
+                let entries = r.map.get().xref_map.to_map();
+                let mut elements = entries
                     .iter()
                     .map(|(id, e)| {
                         let offset = match e {
                             EntryType::Normal(o) => (*o, 0),
                             EntryType::ObjStream(id, index) => {
                                 if let Some(EntryType::Normal(offset)) =
-                                    locked.xref_map.get(&ObjectIdentifier::new(*id, 0))
+                                    entries.get(&ObjectIdentifier::new(*id, 0))
                                 {
                                     (*offset, *index)
                                 } else {
@@ -700,9 +819,10 @@ impl XRef {
         }
 
         if let Ok((xref_map, _)) = fallback_xref_map(r.data.get(), &r.password) {
-            locked.xref_map = xref_map;
+            locked.xref_map = Entries::from_map(xref_map);
         }
         locked.repaired = true;
+        r.noted.repaired.store(true, core::sync::atomic::Ordering::Release);
     }
 
     #[inline]
@@ -780,7 +900,7 @@ impl XRef {
         let (entry, was_repaired) = {
             let locked = repr.map.get();
             // References to undefined objects are treated as null.
-            (*locked.xref_map.get(&id)?, locked.repaired)
+            (locked.xref_map.get(&id)?, locked.repaired)
         };
 
         let mut r = Reader::new(repr.data.get().as_ref());
@@ -909,10 +1029,244 @@ enum EntryType {
 
 type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
 
+/// What `XRef::each_in_object_streams` hands each object stream's objects to: their numbers and
+/// offsets, the decoded data, the context to read them in. `false` stops the pass.
+#[cfg(feature = "std")]
+pub(crate) type EachObjectStream<'f> = dyn for<'b> Fn(&[(u32, usize)], &'b [u8], &ReaderContext<'b>) -> bool + Sync + 'f;
+#[cfg(not(feature = "std"))]
+pub(crate) type EachObjectStream<'f> = dyn for<'b> Fn(&[(u32, usize)], &'b [u8], &ReaderContext<'b>) -> bool + 'f;
+
+/// Patched: the cross-reference entries, section by section in the order they were read (`/Prev`
+/// first): the last section naming an object wins, as in one map filled in that order. A big
+/// cross-reference stream is read in place (`Rows`) rather than hashed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Entries {
+    layers: Vec<Layer>,
+}
+
+#[derive(Debug, Clone)]
+enum Layer {
+    Map(XrefMap),
+    Rows(Arc<Rows>),
+}
+
+impl Entries {
+    fn from_map(map: XrefMap) -> Self {
+        Self { layers: vec![Layer::Map(map)] }
+    }
+
+    /// Room for a section declaring `size` objects in the map its entries go in: the objects not
+    /// in already, within what one map was reserved before (`MAX_RESERVE`), counting every map's.
+    fn reserve(&mut self, size: usize) {
+        let held: usize = self.layers.iter().map(|layer| match layer {
+            Layer::Map(map) => map.capacity(),
+            Layer::Rows(_) => 0,
+        }).sum();
+        let more = size.saturating_sub(self.len()).min(MAX_RESERVE.saturating_sub(held));
+        self.map().reserve(more);
+    }
+
+    /// The map the next entries go in: a new one after a section read in place.
+    fn map(&mut self) -> &mut XrefMap {
+        if !matches!(self.layers.last(), Some(Layer::Map(_))) {
+            self.layers.push(Layer::Map(XrefMap::default()));
+        }
+        let last = self.layers.len() - 1;
+        match &mut self.layers[last] {
+            Layer::Map(map) => map,
+            Layer::Rows(_) => unreachable!("a map was just pushed"),
+        }
+    }
+
+    fn get(&self, id: &ObjectIdentifier) -> Option<EntryType> {
+        self.layers.iter().rev().find_map(|layer| match layer {
+            Layer::Map(map) => map.get(id).copied(),
+            Layer::Rows(rows) => rows.get(*id),
+        })
+    }
+
+    /// The objects in use; an object several sections name counts once per section.
+    fn len(&self) -> usize {
+        self.layers.iter().map(|layer| match layer {
+            Layer::Map(map) => map.len(),
+            Layer::Rows(rows) => rows.used,
+        }).sum()
+    }
+
+    /// The object streams the entries name (each once).
+    fn object_streams(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut push = |s: u32| {
+            if out.last() != Some(&s) {
+                out.push(s);
+            }
+        };
+        for layer in &self.layers {
+            match layer {
+                Layer::Map(map) => map.values().for_each(|e| {
+                    if let EntryType::ObjStream(s, _) = e {
+                        push(*s);
+                    }
+                }),
+                Layer::Rows(rows) => rows.streams(&mut push),
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The highest object number the entries name.
+    fn max_object_number(&self) -> Option<u32> {
+        self.layers.iter().filter_map(|layer| match layer {
+            Layer::Map(map) => map.keys().map(|id| id.obj_number).max(),
+            Layer::Rows(rows) => rows.subsections.iter().filter(|s| s.1 > 0).map(|s| s.0 + (s.1 - 1)).max(),
+        }).max()
+    }
+
+    /// Every entry in one map (for a pass over all objects).
+    fn to_map(&self) -> XrefMap {
+        let mut out = XrefMap::default();
+        for layer in &self.layers {
+            match layer {
+                Layer::Map(map) => out.extend(map.iter().map(|(k, v)| (*k, *v))),
+                Layer::Rows(rows) => rows.each(|id, e| {
+                    out.insert(id, e);
+                }),
+            }
+        }
+        out
+    }
+}
+
+/// A big cross-reference stream's decoded rows, read where they are: 4,003,257 entries hashed
+/// took 430 ms and about 200 MB to open; their rows are 36 MB, and a lookup decodes one.
+#[derive(Debug)]
+struct Rows {
+    data: Vec<u8>,
+    widths: [u8; 3],
+    /// Bytes per row.
+    width: usize,
+    /// Each subsection's first object number, row count and first row, in `/Index` order.
+    subsections: Vec<(u32, u32, usize)>,
+    /// Whether the subsections ascend without overlapping (a binary search finds the one row).
+    ascending: bool,
+    /// Rows in use (not free).
+    used: usize,
+}
+
+/// A cross-reference stream with at least this many rows is read in place (`Rows`); smaller ones
+/// (incremental updates, mostly) are hashed with the sections around them.
+const ROWS_IN_PLACE: u64 = 1 << 16;
+
+impl Rows {
+    /// The rows of `data`, checked as reading them into a map would: one malformed row makes the
+    /// whole stream unusable.
+    fn new(mut data: Vec<u8>, [f1_len, f2_len, f3_len]: [u8; 3], index: &[(u32, u32)]) -> Option<Self> {
+        let width = usize::from(f1_len != 0) + usize::from(f2_len) + usize::from(f3_len);
+        let mut subsections = Vec::with_capacity(index.len());
+        let mut row = 0usize;
+        for &(start, count) in index {
+            // Every object number must fit.
+            if count > 0 {
+                start.checked_add(count - 1)?;
+            }
+            subsections.push((start, count, row));
+            row = row.checked_add(usize::try_from(count).ok()?)?;
+        }
+        // `xref_stream_row`'s checks, on the bytes directly (a third of the time through a
+        // `Reader`, on 36 MB of rows): a known type, and numbers that fit where they go.
+        let fits = |field: &[u8], bytes: usize| field.len() <= size_of::<u64>() && (field.len() <= bytes || field[..field.len() - bytes].iter().all(|&b| b == 0));
+        let (t, f2) = (usize::from(f1_len != 0), usize::from(f2_len));
+        let check = |rows: &[u8]| -> Option<usize> {
+            let mut used = 0;
+            for r in rows.chunks_exact(width) {
+                let (a, b) = (&r[t..t + f2], &r[t + f2..]);
+                match if t == 0 { 1 } else { r[0] } {
+                    0 => {}
+                    1 if fits(a, size_of::<usize>()) && fits(b, 4) => used += 1,
+                    2 if fits(a, 4) && fits(b, 4) => used += 1,
+                    _ => return None,
+                }
+            }
+            Some(used)
+        };
+        let rows = data.get(..row.checked_mul(width)?)?;
+        // A million rows and more on every core (4,003,257: 10 ms on one).
+        #[cfg(feature = "std")]
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(row >> 18);
+        #[cfg(not(feature = "std"))]
+        let threads = 1;
+        let used = if threads > 1 {
+            #[cfg(feature = "std")]
+            {
+                let part = row.div_ceil(threads) * width;
+                std::thread::scope(|scope| {
+                    let parts: Vec<_> = rows.chunks(part).map(|p| scope.spawn(move || check(p))).collect();
+                    parts.into_iter().map(|p| p.join().ok().flatten()).sum::<Option<usize>>()
+                })?
+            }
+            #[cfg(not(feature = "std"))]
+            check(rows)?
+        } else {
+            check(rows)?
+        };
+        let ascending = subsections.windows(2).all(|w| u64::from(w[0].0) + u64::from(w[0].1) <= u64::from(w[1].0));
+        // A stream decoded as usual may run past its rows: keep only them.
+        data.truncate(row * width);
+        data.shrink_to_fit();
+        Some(Self { data, widths: [f1_len, f2_len, f3_len], width, subsections, ascending, used })
+    }
+
+    fn entry(&self, (start, _, first): (u32, u32, usize), obj_number: u32) -> Option<(ObjectIdentifier, EntryType)> {
+        let at = (first + (obj_number - start) as usize) * self.width;
+        let [f1_len, f2_len, f3_len] = self.widths;
+        xref_stream_row(&mut Reader::new(self.data.get(at..at + self.width)?), obj_number, f1_len, f2_len, f3_len).flatten()
+    }
+
+    fn get(&self, id: ObjectIdentifier) -> Option<EntryType> {
+        let n = id.obj_number;
+        let holds = |&&(start, count, _): &&(u32, u32, usize)| n >= start && u64::from(n - start) < u64::from(count);
+        let hit = |sub: &(u32, u32, usize)| self.entry(*sub, n).filter(|(key, _)| *key == id).map(|(_, e)| e);
+        if self.ascending {
+            let i = self.subsections.partition_point(|&(start, _, _)| start <= n);
+            return self.subsections[..i].last().filter(holds).and_then(hit);
+        }
+        // Overlapping subsections: the last one naming the object wins.
+        self.subsections.iter().rev().filter(holds).find_map(hit)
+    }
+
+    /// The object stream of each compressed object's row, in row order.
+    fn streams(&self, push: &mut impl FnMut(u32)) {
+        let [f1_len, f2_len, _] = self.widths;
+        let t = usize::from(f1_len != 0);
+        if t == 0 {
+            return;
+        }
+        for r in self.data.chunks_exact(self.width) {
+            if r[0] == 2
+                && let Some(s) = xref_stream_num(&r[1..1 + usize::from(f2_len)])
+            {
+                push(s);
+            }
+        }
+    }
+
+    fn each(&self, mut f: impl FnMut(ObjectIdentifier, EntryType)) {
+        for &sub in &self.subsections {
+            for i in 0..sub.1 {
+                if let Some((id, e)) = self.entry(sub, sub.0 + i) {
+                    f(id, e);
+                }
+            }
+        }
+    }
+}
+
 /// Representation of a proper xref table.
 #[derive(Debug)]
 struct MapRepr {
-    xref_map: XrefMap,
+    xref_map: Entries,
     repaired: bool,
 }
 
@@ -994,7 +1348,7 @@ impl XRefEntry {
     }
 }
 
-fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) -> Option<&'a [u8]> {
+fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut Entries) -> Option<&'a [u8]> {
     let mut visited = BTreeSet::new();
     populate_xref_impl_inner(data, pos, xref_map, &mut visited)
 }
@@ -1158,7 +1512,7 @@ const MAX_XREF_CHAIN_DEPTH: usize = 256;
 fn populate_xref_impl_inner<'a>(
     data: &'a [u8],
     pos: usize,
-    xref_map: &mut XrefMap,
+    xref_map: &mut Entries,
     visited: &mut BTreeSet<usize>,
 ) -> Option<&'a [u8]> {
     if pos >= data.len() || !visited.insert(pos) {
@@ -1207,7 +1561,7 @@ impl Readable<'_> for SubsectionHeader {
 fn populate_from_xref_table<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
-    insert_map: &mut XrefMap,
+    insert_map: &mut Entries,
     visited: &mut BTreeSet<usize>,
 ) -> Option<&'a [u8]> {
     let trailer = {
@@ -1234,8 +1588,9 @@ fn populate_from_xref_table<'a>(
 
     // Size the map once for the whole table instead of growing it (-30% on 334k objects).
     if let Some(size) = trailer.get::<u32>(SIZE) {
-        insert_map.reserve((size as usize).saturating_sub(insert_map.len()).min(MAX_RESERVE));
+        insert_map.reserve(size as usize);
     }
+    let insert_map = insert_map.map();
 
     while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
         reader.skip_white_spaces();
@@ -1265,7 +1620,7 @@ fn populate_from_xref_table<'a>(
 fn populate_from_xref_stream<'a>(
     data: &'a [u8],
     reader: &mut Reader<'a>,
-    insert_map: &mut XrefMap,
+    insert_map: &mut Entries,
     visited: &mut BTreeSet<usize>,
 ) -> Option<&'a [u8]> {
     let stream = reader
@@ -1278,7 +1633,6 @@ fn populate_from_xref_stream<'a>(
     }
 
     let size = stream.dict().get::<u32>(SIZE)?;
-    insert_map.reserve((size as usize).saturating_sub(insert_map.len()).min(MAX_RESERVE));
 
     let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
 
@@ -1286,28 +1640,31 @@ fn populate_from_xref_stream<'a>(
         return None;
     }
 
-    let xref_data = stream.decoded_data().ok()?;
+    let index: Vec<(u32, u32)> = match stream.dict().get::<Array<'_>>(INDEX) {
+        Some(arr) => arr.iter::<(u32, u32)>().collect(),
+        None => vec![(0, size)],
+    };
+    let rows = index.iter().try_fold(0u64, |sum, &(_, n)| sum.checked_add(u64::from(n)))?;
+    let width = u64::from(f1_len != 0) + u64::from(f2_len) + u64::from(f3_len);
+    let xref_data = match rows.checked_mul(width).and_then(|n| usize::try_from(n).ok()).and_then(|size| inflate_sized(&stream, size)) {
+        Some(data) => alloc::borrow::Cow::Owned(data),
+        None => stream.decoded_data().ok()?,
+    };
+
+    if rows >= ROWS_IN_PLACE {
+        let rows = Rows::new(xref_data.into_owned(), [f1_len, f2_len, f3_len], &index)?;
+        insert_map.layers.push(Layer::Rows(Arc::new(rows)));
+        return Some(stream.dict().data());
+    }
+
+    insert_map.reserve(size as usize);
+    let insert_map = insert_map.map();
     let mut xref_reader = Reader::new(xref_data.as_ref());
-
-    if let Some(arr) = stream.dict().get::<Array<'_>>(INDEX) {
-        let iter = arr.iter::<(u32, u32)>();
-
-        for (start, num_elements) in iter {
-            xref_stream_subsection(
-                &mut xref_reader,
-                start,
-                num_elements,
-                f1_len,
-                f2_len,
-                f3_len,
-                insert_map,
-            )?;
-        }
-    } else {
+    for (start, num_elements) in index {
         xref_stream_subsection(
             &mut xref_reader,
-            0,
-            size,
+            start,
+            num_elements,
             f1_len,
             f2_len,
             f3_len,
@@ -1316,6 +1673,37 @@ fn populate_from_xref_stream<'a>(
     }
 
     Some(stream.dict().data())
+}
+
+/// Patched: a plain Flate stream inflated straight into a buffer of the size its rows take, rather
+/// than one doubled as it fills (36 MB of rows: 55 ms to 40 ms on an M4). `None`, to decode it as
+/// usual, for any other stream or one that doesn't end exactly there.
+fn inflate_sized(stream: &Stream<'_>, size: usize) -> Option<Vec<u8>> {
+    #[cfg(feature = "unsafe")]
+    {
+        use crate::object::dict::keys::{DECODE_PARMS, DP, F};
+        let dict = stream.dict();
+        let raw = stream.raw_data();
+        // Deflate expands at most 1032 times (258 bytes per 2 bits): a size no input could
+        // reach isn't reserved.
+        if stream.filters().as_slice() != [crate::filter::Filter::FlateDecode]
+            || [DECODE_PARMS, DP, F].iter().any(|k| dict.contains_key(k))
+            || size > crate::max_decoded_len()
+            || size > raw.len().saturating_mul(258 * 4)
+        {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(size).ok()?;
+        let mut inflate = flate2::Decompress::new(true);
+        let status = inflate.decompress_vec(&raw, &mut out, flate2::FlushDecompress::Finish).ok()?;
+        (status == flate2::Status::StreamEnd).then_some(out)
+    }
+    #[cfg(not(feature = "unsafe"))]
+    {
+        let _ = (stream, size);
+        None
+    }
 }
 
 // The second field is a file offset for an ordinary object but an object
@@ -1341,61 +1729,67 @@ fn xref_stream_subsection<'a>(
     insert_map: &mut XrefMap,
 ) -> Option<()> {
     for i in 0..num_elements {
-        let f_type = if f1_len == 0 {
-            1
-        } else {
-            // We assume a length of 1.
-            xref_reader.read_bytes(1)?[0]
-        };
-
         let obj_number = start.checked_add(i)?;
-
-        match f_type {
-            // We don't care about free objects.
-            0 => {
-                xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
-            }
-            1 => {
-                let field = xref_reader.read_bytes(f2_len as usize)?;
-                let offset = usize::try_from(xref_stream_uint(field)?).ok()?;
-
-                let gen_number = if f3_len > 0 {
-                    let data = xref_reader.read_bytes(f3_len as usize)?;
-                    xref_stream_num(data)?
-                } else {
-                    0
-                };
-
-                insert_map.insert(
-                    ObjectIdentifier::new(obj_number, gen_number as i32),
-                    EntryType::Normal(offset),
-                );
-            }
-            2 => {
-                let obj_stream_number = {
-                    let data = xref_reader.read_bytes(f2_len as usize)?;
-                    xref_stream_num(data)?
-                };
-                let gen_number = 0;
-                let index = if f3_len > 0 {
-                    let data = xref_reader.read_bytes(f3_len as usize)?;
-                    xref_stream_num(data)?
-                } else {
-                    0
-                };
-
-                insert_map.insert(
-                    ObjectIdentifier::new(obj_number, gen_number),
-                    EntryType::ObjStream(obj_stream_number, index),
-                );
-            }
-            _ => {
-                return None;
-            }
+        if let Some((id, entry)) = xref_stream_row(xref_reader, obj_number, f1_len, f2_len, f3_len)? {
+            insert_map.insert(id, entry);
         }
     }
 
     Some(())
+}
+
+/// One row of a cross-reference stream: `None` when it's malformed (the whole stream is then
+/// unusable), `Some(None)` for a free object.
+#[inline]
+fn xref_stream_row(
+    xref_reader: &mut Reader<'_>,
+    obj_number: u32,
+    f1_len: u8,
+    f2_len: u8,
+    f3_len: u8,
+) -> Option<Option<(ObjectIdentifier, EntryType)>> {
+    let f_type = if f1_len == 0 {
+        1
+    } else {
+        // We assume a length of 1.
+        xref_reader.read_bytes(1)?[0]
+    };
+
+    match f_type {
+        // We don't care about free objects.
+        0 => {
+            xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
+            Some(None)
+        }
+        1 => {
+            let field = xref_reader.read_bytes(f2_len as usize)?;
+            let offset = usize::try_from(xref_stream_uint(field)?).ok()?;
+
+            let gen_number = if f3_len > 0 {
+                let data = xref_reader.read_bytes(f3_len as usize)?;
+                xref_stream_num(data)?
+            } else {
+                0
+            };
+
+            Some(Some((ObjectIdentifier::new(obj_number, gen_number as i32), EntryType::Normal(offset))))
+        }
+        2 => {
+            let obj_stream_number = {
+                let data = xref_reader.read_bytes(f2_len as usize)?;
+                xref_stream_num(data)?
+            };
+            let index = if f3_len > 0 {
+                let data = xref_reader.read_bytes(f3_len as usize)?;
+                xref_stream_num(data)?
+            } else {
+                0
+            };
+
+            Some(Some((ObjectIdentifier::new(obj_number, 0), EntryType::ObjStream(obj_stream_number, index))))
+        }
+        _ => None,
+    }
 }
 
 fn read_xref_table_trailer<'a>(
@@ -1573,7 +1967,7 @@ mod tests {
             .as_bytes(),
         );
 
-        let mut xref_map = FxHashMap::default();
+        let mut xref_map = Entries::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
         let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map);
     }

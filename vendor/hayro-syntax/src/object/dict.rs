@@ -281,7 +281,7 @@ pub(crate) fn probe_dict<'a>(
     })
 }
 
-fn parse_dict_with<'a, F>(
+pub(crate) fn parse_dict_with<'a, F>(
     r: &mut Reader<'a>,
     ctx: &ReaderContext<'a>,
     start_tag: Option<&[u8]>,
