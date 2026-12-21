@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Features — Darkline free open source PDF editor</title>
-<meta name="description" content="Explore every feature in Darkline: fast GPU PDF rendering, in-place text editing, annotations, forms, permanent redaction, offline OCR, export, compare, 3D models, CLI and MCP.">
-<meta name="theme-color" content="#f3eee4">
+<title>Darkline features: read, edit, sign and redact PDFs</title>
+<meta name="description" content="What Darkline does: read and mark up PDFs, edit text and pages, fill and sign forms, redact, recognise text in scans, export to Word and Excel, and do all of it from a CLI or an MCP server.">
+<meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/features/" />
 <link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
@@ -17,8 +18,8 @@
 <meta property="og:site_name" content="Darkline" />
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/features/" />
-<meta property="og:title" content="Features — Darkline free open source PDF editor" />
-<meta property="og:description" content="Explore every feature in Darkline: fast GPU PDF rendering, in-place text editing, annotations, forms, permanent redaction, offline OCR, export, compare, 3D models, CLI and MCP." />
+<meta property="og:title" content="Darkline features: read, edit, sign and redact PDFs" />
+<meta property="og:description" content="What Darkline does: read and mark up PDFs, edit text and pages, fill and sign forms, redact, recognise text in scans, export to Word and Excel, and do all of it from a CLI or an MCP server." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -27,8 +28,8 @@
 <meta property="og:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
-<meta name="twitter:title" content="Features — Darkline free open source PDF editor" />
-<meta name="twitter:description" content="Explore every feature in Darkline: fast GPU PDF rendering, in-place text editing, annotations, forms, permanent redaction, offline OCR, export, compare, 3D models, CLI and MCP." />
+<meta name="twitter:title" content="Darkline features: read, edit, sign and redact PDFs" />
+<meta name="twitter:description" content="What Darkline does: read and mark up PDFs, edit text and pages, fill and sign forms, redact, recognise text in scans, export to Word and Excel, and do all of it from a CLI or an MCP server." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -39,16 +40,30 @@
       "@type": "WebPage",
       "@id": "%SITE_URL%/features/#webpage",
       "url": "%SITE_URL%/features/",
-      "name": "Features — Darkline free open source PDF editor",
-      "description": "Complete feature overview of Darkline, a free, open source, local-first PDF viewer, editor, CLI and MCP server built in Rust.",
-      "isPartOf": { "@id": "%SITE_URL%/#website" },
-      "about": { "@id": "%SITE_URL%/#software" }
+      "name": "Darkline features: read, edit, sign and redact PDFs",
+      "description": "What Darkline does: read and mark up PDFs, edit text and pages, fill and sign forms, redact, recognise text in scans, export to Word and Excel, and do all of it from a CLI or an MCP server.",
+      "isPartOf": {
+        "@id": "%SITE_URL%/#website"
+      },
+      "about": {
+        "@id": "%SITE_URL%/#software"
+      }
     },
     {
       "@type": "BreadcrumbList",
       "itemListElement": [
-        { "@type": "ListItem", "position": 1, "name": "Darkline", "item": "%SITE_URL%/" },
-        { "@type": "ListItem", "position": 2, "name": "Features", "item": "%SITE_URL%/features/" }
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Darkline",
+          "item": "%SITE_URL%/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Features",
+          "item": "%SITE_URL%/features/"
+        }
       ]
     },
     {
@@ -56,34 +71,26 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Is Darkline completely free, or are features locked behind a paid plan?",
+          "name": "Is Darkline free?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Darkline is completely free and open source under the MIT and Apache-2.0 licenses. Every capability—including in-place text editing, permanent redaction, offline OCR, Word and Excel export, document comparison, the 66-command CLI, and the MCP server—is included with no subscription, no watermark, and no account required."
+            "text": "Yes. Darkline is free and open source under the MIT and Apache 2.0 licences. There is no account, no paid plan and no watermark."
           }
         },
         {
           "@type": "Question",
-          "name": "Does Darkline include built-in AI features or send PDFs to a cloud model?",
+          "name": "Does Darkline have AI features?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Darkline has no built-in AI features, no chat sidebar, no summarizer, and makes zero model calls on its own. If you choose to connect an external coding agent or assistant that you run yourself, Darkline provides an opt-in local MCP server and a 66-command CLI."
+            "text": "No. It has no chat, no summaries and makes no model calls. If you run an agent yourself, it can use Darkline through the CLI or the MCP server."
           }
         },
         {
           "@type": "Question",
-          "name": "Which platforms does Darkline run on?",
+          "name": "Can the CLI do everything the app does?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Darkline ships as a native Rust desktop app and CLI for macOS (universal Apple silicon and Intel), Windows (x64 and ARM64), and Linux (AppImage, .deb, .rpm, and .tar.gz), plus a local-only WebAssembly browser app. Native iOS and Android apps are coming soon."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Are desktop and CLI capabilities identical?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. Darkline is built headless-first around shared Rust core crates (reader-core, reader-ops, reader-ocr, reader-export). Everything the desktop app can do is available through the darkline CLI with versioned JSON schemas and through the built-in MCP server."
+            "text": "Yes. The app and the CLI share one engine. Every feature is a darkline command with JSON output, and the MCP server offers the same tools to agents."
           }
         }
       ]
@@ -92,437 +99,180 @@
 }
 </script>
 <style>
-:root{
-  --paper:#f3eee4;--surface:#faf7f0;--ink:#121118;--soft:rgba(18,17,24,.66);--muted:rgba(18,17,24,.5);
-  --line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--red:#b3131d;--red-wash:rgba(179,19,29,.07);
-  --code-bg:#16151d;--code-fg:#f3eee4;--code-muted:#a4a0b0;
-  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
-}
+:root{--paper:#f3eee4;--ink:#121118;--soft:rgba(18,17,24,.62);--line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--wash:rgba(18,17,24,.04);--red:#b3131d;color-scheme:light dark;}
+@media (prefers-color-scheme:dark){:root{--paper:#16151a;--ink:#f3eee4;--soft:rgba(243,238,228,.64);--line:rgba(243,238,228,.13);--line-strong:rgba(243,238,228,.26);--wash:rgba(243,238,228,.05);--red:#e0575f;}.wordmark .word,.copyright img{filter:invert(1);}}
 *{box-sizing:border-box;}
-html{background:var(--paper);color:var(--ink);-webkit-text-size-adjust:100%;scroll-behavior:smooth;}
-body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip;}
+html{background:var(--paper);-webkit-text-size-adjust:100%;}
+body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip;}
 a{color:inherit;text-decoration:none;}
-a:focus-visible,button:focus-visible,summary:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;border-radius:4px;}
-code{font-family:var(--mono);font-size:.86em;padding:1px 5px;border-radius:5px;background:rgba(18,17,24,.065);color:var(--ink);}
-pre code{padding:0;background:none;color:inherit;font-size:.84rem;}
-
-.wrap{width:min(100% - 2.5rem,66rem);margin:0 auto;}
-.header{display:flex;align-items:center;justify-content:space-between;gap:1rem 1.5rem;flex-wrap:wrap;width:min(100% - 2.5rem,76rem);margin:0 auto;padding:clamp(1.25rem,3vh,2.2rem) 0 1.25rem;border-bottom:1px solid var(--line);}
-.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;flex:none;}
+h1,h2,h3,p{margin:0;}
+a:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+code{font-size:.88em;}
+.header{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:88rem;margin:0 auto;padding:clamp(1.5rem,4vh,2.75rem) clamp(1.25rem,4vw,4rem) 0;}
+.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;}
 .wordmark img{display:block;}
 .wordmark .word{height:20px;width:auto;}
-.nav{display:flex;align-items:center;gap:.45rem 1.15rem;flex-wrap:wrap;}
-.nav a{font-size:.85rem;font-weight:520;color:var(--soft);padding:.25rem 0;transition:color .16s ease;white-space:nowrap;}
-.nav a:hover,.nav a[aria-current="page"]{color:var(--ink);}
-.nav a[aria-current="page"]{box-shadow:inset 0 -2px 0 var(--red);}
-.nav .gh{display:inline-flex;align-items:center;gap:.4rem;}
-.nav .gh svg{width:1rem;height:1rem;fill:currentColor;}
-
-.crumbs{margin:1.75rem 0 0;font:500 .78rem/1.4 var(--mono);color:var(--muted);}
-.crumbs ol{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;list-style:none;margin:0;padding:0;}
-.crumbs li+li::before{content:"/";margin-right:.45rem;opacity:.5;}
-.crumbs a:hover{color:var(--ink);}
-
-.hero{padding:1.75rem 0 2.5rem;}
-.eyebrow{margin:0 0 .85rem;font:600 .76rem/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--red);}
-h1{margin:0;max-width:22ch;font-size:clamp(2.1rem,4.3vw,3.35rem);line-height:1.06;font-weight:660;letter-spacing:-.035em;text-wrap:balance;}
-.lede{margin:1.1rem 0 0;max-width:60ch;color:var(--soft);font-size:clamp(1.02rem,1.45vw,1.15rem);line-height:1.62;text-wrap:pretty;}
-.actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1.75rem;}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:44px;padding:0 1.25rem;border-radius:10px;font-size:.92rem;font-weight:580;border:1px solid var(--line-strong);transition:background-color .16s ease,transform .15s ease,border-color .16s ease;}
-.btn.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
-.btn.primary:hover{background:#000;transform:translateY(-1px);}
-.btn.secondary{background:var(--surface);color:var(--ink);}
-.btn.secondary:hover{border-color:var(--ink);background:#fff;}
-.btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;}
-
-.specs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem;margin-top:2.25rem;}
-.spec{padding:1.05rem 1.15rem;border:1px solid var(--line);border-top:2px solid var(--ink);border-radius:12px;background:var(--surface);}
-.spec dt{font:600 .72rem/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
-.spec dd{margin:.35rem 0 0;font-size:.98rem;font-weight:620;color:var(--ink);line-height:1.35;}
-
-.jump{display:flex;flex-wrap:wrap;gap:.45rem;margin:2rem 0 0;}
-.jump a{font-size:.82rem;font-weight:520;color:var(--soft);padding:.35rem .7rem;border:1px solid var(--line);border-radius:999px;background:var(--surface);transition:border-color .15s ease,color .15s ease;}
-.jump a:hover{border-color:var(--ink);color:var(--ink);}
-
-.sec{padding:3rem 0 0;}
-.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.35rem;padding-bottom:.75rem;border-bottom:1px solid var(--line);}
-.sec-head h2{margin:0;font-size:clamp(1.4rem,2.4vw,1.9rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.sec-head p{margin:0;max-width:46ch;color:var(--soft);font-size:.94rem;}
-
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18.5rem),1fr));gap:1rem;}
-.card{display:flex;flex-direction:column;gap:.6rem;padding:1.35rem 1.4rem;border:1px solid var(--line);border-radius:14px;background:var(--surface);}
-.card .tag{font:600 .72rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--red);}
-.card h3{margin:0;font-size:1.1rem;line-height:1.28;font-weight:640;letter-spacing:-.015em;}
-.card p{margin:0;color:var(--soft);font-size:.93rem;line-height:1.58;}
-.card ul{margin:.25rem 0 0;padding-left:1.15rem;color:var(--soft);font-size:.9rem;line-height:1.55;}
-.card li+li{margin-top:.3rem;}
-.card .more{margin-top:auto;padding-top:.55rem;font-size:.87rem;font-weight:600;color:var(--ink);display:inline-flex;align-items:center;gap:.35rem;}
-.card .more span{border-bottom:1.5px solid var(--red);}
-.card .more:hover{color:var(--red);}
-
-.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--surface);}
-table{width:100%;border-collapse:collapse;font-size:.91rem;text-align:left;min-width:34rem;}
-th,td{padding:.85rem 1rem;border-bottom:1px solid var(--line);vertical-align:top;}
-th{font:600 .75rem/1.3 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);background:rgba(18,17,24,.025);}
-tr:last-child td{border-bottom:0;}
-td strong{font-weight:620;color:var(--ink);}
-td{color:var(--soft);}
-
-.faq{display:flex;flex-direction:column;gap:.65rem;}
-.faq-item{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;}
-.faq-item summary{display:block;position:relative;padding:1.05rem 2.75rem 1.05rem 1.25rem;font-weight:610;font-size:.98rem;line-height:1.45;cursor:pointer;list-style:none;}
-.faq-item summary::-webkit-details-marker{display:none;}
-.faq-item summary::after{content:"+";position:absolute;right:1.25rem;top:50%;transform:translateY(-50%);font:500 1.2rem/1 var(--mono);color:var(--red);}
-.faq-item[open] summary::after{content:"-";}
-.faq-body{padding:0 1.25rem 1.15rem;color:var(--soft);font-size:.94rem;line-height:1.62;}
-.faq-body p{margin:0;}
-
-.cta-band{margin-top:3.25rem;padding:2rem clamp(1.25rem,4vw,2.5rem);border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:1.25rem 2rem;flex-wrap:wrap;}
-.cta-band h2{margin:0;font-size:clamp(1.3rem,2.3vw,1.7rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.cta-band p{margin:.4rem 0 0;color:var(--soft);font-size:.95rem;max-width:46ch;}
-.cta-band .actions{margin-top:0;}
-
-.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,56rem);margin:3.5rem auto 0;padding:2.25rem 1rem 3.5rem;border-top:1px solid var(--line);}
-.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.2rem;color:var(--soft);font-size:.82rem;line-height:1.5rem;}
+.header__nav{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;justify-content:flex-end;}
+.header__link,.header__github{color:var(--soft);font-size:.82rem;font-weight:500;transition:color .16s ease;border-radius:.35rem;}
+.header__link:hover,.header__github:hover,.header__link[aria-current="page"]{color:var(--ink);}
+.header__github{display:inline-flex;align-items:center;gap:.45rem;}
+.header__github svg{width:1rem;height:1rem;fill:currentColor;}
+.intro{display:flex;flex-direction:column;align-items:center;gap:1rem;padding:clamp(2.5rem,8vh,5.5rem) 1.25rem 0;text-align:center;}
+h1{max-width:20ch;font-size:clamp(2.2rem,4.4vw,3.6rem);line-height:1.02;font-weight:650;letter-spacing:-.04em;text-wrap:balance;}
+.lede{max-width:47ch;color:var(--soft);font-size:clamp(1rem,1.45vw,1.12rem);line-height:1.65;text-wrap:pretty;}
+.lede a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:.6rem;}
+.button{display:inline-flex;align-items:center;height:40px;padding:0 16px;border:1px solid var(--line-strong);border-radius:9px;font-size:14px;font-weight:540;transition:background-color .16s ease;}
+.button:hover{background:var(--wash);}
+.button.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.button.primary:hover{background:var(--ink);opacity:.88;}
+.doc{width:min(100% - 2.5rem,44rem);margin:0 auto;}
+.doc section{margin-top:clamp(3.5rem,8vh,5rem);}
+h2{font-size:1.375rem;line-height:1.25;font-weight:650;letter-spacing:-.02em;text-wrap:balance;}
+h2+*{margin-top:.85rem;}
+.doc p{color:var(--soft);line-height:1.65;text-wrap:pretty;}
+.doc p+*,.doc pre+*,.doc .list+*{margin-top:1rem;}
+.doc p code,.doc dd code,.doc li code{color:var(--ink);}
+.doc p a,.doc dd a,.doc li a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.list{margin-bottom:0;border-top:1px solid var(--line);}
+.list>div{display:grid;grid-template-columns:10.5rem minmax(0,1fr);gap:.3rem 1.5rem;padding:.95rem 0;border-bottom:1px solid var(--line);}
+.list dt{font-size:.94rem;font-weight:600;line-height:1.6;}
+.list dd{margin:0;color:var(--soft);font-size:.94rem;line-height:1.6;text-wrap:pretty;}
+.list dd p{color:inherit;line-height:inherit;}
+.list dd p+p{margin-top:.4rem;}
+.list dd b{color:var(--ink);font-weight:600;}
+pre{margin-bottom:0;padding:14px 16px;overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--wash);color:var(--ink);font-size:12.5px;line-height:1.65;}
+pre .c{color:var(--soft);}
+.commands dd code{display:inline-block;margin-right:.75em;}
+.qa h3{margin-top:1.6rem;font-size:1rem;line-height:1.45;font-weight:600;}
+.qa h3+p{margin-top:.35rem;}
+.updated{color:var(--soft);font-size:.8125rem;}
+.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,42.5rem);margin:0 auto;padding:clamp(4rem,10vh,6rem) 1.1rem 4rem;}
+.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.15rem;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .site-footer__links a{transition:color .16s ease;}
 .site-footer__links a:hover{color:var(--ink);}
-.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;text-align:center;}
+.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .copyright img{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:.14;}
-.copyright p{position:relative;margin:0;}
+.copyright p{position:relative;}
 .copyright a{text-decoration:underline rgba(18,17,24,.25);text-underline-offset:2px;}
 .copyright a:hover{color:var(--ink);}
-
-@media (max-width:48rem){
-  .specs{grid-template-columns:repeat(2,minmax(0,1fr));}
-}
-@media (max-width:36rem){
-  .wrap,.header{width:min(100% - 1.75rem,66rem);}
-  .specs{grid-template-columns:1fr;}
-  .hero{padding-top:1.25rem;}
-}
+@media (max-width:39rem){.intro{padding-top:2rem;}.lede{max-width:32ch;font-size:1rem;line-height:1.55;}.list>div{grid-template-columns:1fr;}}
+@media (max-width:34rem){.header{gap:.75rem;}.header__nav{gap:.85rem;}.header__link--hide-sm{display:none;}}
 </style>
 </head>
 <body>
 <header class="header">
   <a class="wordmark" href="../" aria-label="Darkline home"><img src="../brand/icon.svg" width="28" height="28" alt=""><img class="word" src="../brand/wordmark-tight-ink.svg" width="94" height="20" alt="Darkline"></a>
-  <nav class="nav" aria-label="Primary">
-    <a href="../features/" aria-current="page">Features</a>
-    <a href="../edit-pdf/">Edit PDF</a>
-    <a href="../redact-pdf/">Redact</a>
-    <a href="../ocr-pdf/">OCR</a>
-    <a href="../cli-mcp/">CLI &amp; MCP</a>
-    <a href="../security/">Security</a>
-    <a class="gh" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  <nav class="header__nav" aria-label="Primary">
+    <a class="header__link" href="../features/" aria-current="page">Features</a>
+    <a class="header__link header__link--hide-sm" href="../cli-mcp/">CLI &amp; MCP</a>
+    <a class="header__link header__link--hide-sm" href="../security/">Security</a>
+    <a class="header__github" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
   </nav>
 </header>
-
-<main class="wrap">
-  <nav class="crumbs" aria-label="Breadcrumb">
-    <ol>
-      <li><a href="../">Darkline</a></li>
-      <li aria-current="page">Features</li>
-    </ol>
-  </nav>
-
-  <section class="hero">
-    <p class="eyebrow">Complete Feature Hub</p>
-    <h1>Everything a serious PDF workflow needs, running 100% locally.</h1>
-    <p class="lede">Darkline is a free, open source PDF viewer, editor, CLI, and MCP server built from the ground up in Rust. Fast native rendering, real in-place text editing, verified redaction, offline OCR, structured export, and automation—with zero uploads, zero subscriptions, and zero built-in AI features.</p>
+<main>
+  <div class="intro">
+    <h1>What Darkline does.</h1>
+    <p class="lede">Darkline reads, edits, signs and redacts PDFs on your device. It runs on macOS, Windows, Linux and in the browser, and everything it does is also a command for scripts and agents.</p>
     <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
+      <a class="button primary" href="../">Download</a>
       <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
-      <!--/app-->
-      <a class="btn secondary" href="https://github.com/anomalyco/darkline">Browse source</a>
-    </div>
-
-    <dl class="specs" aria-label="Key specifications">
-      <div class="spec"><dt>License</dt><dd>Free &amp; open source (MIT / Apache-2.0)</dd></div>
-      <div class="spec"><dt>Architecture</dt><dd>Shared Rust engine, headless-first</dd></div>
-      <div class="spec"><dt>Data handling</dt><dd>100% local, zero uploads, no built-in AI</dd></div>
-      <div class="spec"><dt>Automation</dt><dd>66 CLI subcommands + built-in MCP server</dd></div>
-    </dl>
-
-    <nav class="jump" aria-label="Jump to capability">
-      <a href="#reading">Reading &amp; Read Mode</a>
-      <a href="#editing">Text, Markup &amp; Forms</a>
-      <a href="#security-tools">Redaction &amp; OCR</a>
-      <a href="#pages-export">Pages, Export &amp; Compare</a>
-      <a href="#automation">CLI, MCP &amp; Platforms</a>
-      <a href="#faq">FAQ</a>
-    </nav>
-  </section>
-
-  <section class="sec" id="reading">
-    <div class="sec-head">
-      <h2>Reading, navigation, and rich PDF media</h2>
-      <p>Built on a native Rust rendering pipeline designed for instant opens, crisp zoom, and heavy technical documents.</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">01 / Reading</span>
-        <h3>Fast GPU and CPU tile rendering</h3>
-        <p>Open large technical manuals, blueprints, and multi-hundred-page filings without stalls. Darkline tiles pages incrementally, supports multi-document tabs, and lets you switch to CPU tiles via <code>READER_GPU=0</code> on any setup.</p>
-        <ul>
-          <li>Bookmarks / outline tree, named destinations, and custom page labels</li>
-          <li>Optional Content Groups (PDF layers) toggleable per view or render</li>
-          <li>Presentation mode with page transitions and print-ready layout previews</li>
-        </ul>
-      </article>
-      <article class="card">
-        <span class="tag">02 / Read Mode</span>
-        <h3>Reflowed reading and fast search</h3>
-        <p>Switch dense multi-column documents into a clean reading flow with extracted headings, tables, figures, and footnotes. Find text across one file or a folder of PDFs using literal queries, regex, or structured patterns.</p>
-        <ul>
-          <li>Structured pattern search for emails, phones, IBANs, cards, dates, and URLs</li>
-          <li>Multi-PDF <code>darkline grep</code> with file, page, and line coordinates</li>
-          <li>Full character, word, line, and bounding-quad text selection</li>
-        </ul>
-      </article>
-      <article class="card">
-        <span class="tag">03 / Interactive 3D &amp; Media</span>
-        <h3>ISO 32000 3D models and embedded media</h3>
-        <p>Inspect and view embedded 3D CAD annotations and rich media safely. Darkline decodes 3D artwork lazily so ordinary documents pay zero overhead.</p>
-        <ul>
-          <li>Supports ECMA-363 U3D and ISO 14739-1 PRC (PDF 2.0) 3D streams</li>
-          <li>Inspects meshes, nodes, materials, textures, and camera views</li>
-          <li>Extracts embedded audio, video, and file attachments; blocks silent remote media fetches</li>
-        </ul>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec" id="editing">
-    <div class="sec-head">
-      <h2>Real editing, annotations, forms, and signatures</h2>
-      <p>Modify PDFs directly at the content-stream level instead of painting opaque patches over old pages.</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">04 / Text Editing</span>
-        <h3>In-place content-stream text editing</h3>
-        <p>Edit existing glyph runs and paragraph blocks right inside the PDF stream. Untouched characters keep their exact kerning and encoding; modified glyphs match the embedded font subset first before stepping cleanly down a transparent fallback chain.</p>
-        <ul>
-          <li>Edit runs in place, reflow paragraph blocks, or run document-wide find and replace</li>
-          <li>Move, resize, replace, or remove embedded page images</li>
-          <li>Add new text, vector shapes, stamps, watermarks, headers, and footers</li>
-        </ul>
-        <a class="more" href="../edit-pdf/"><span>Explore PDF editing</span> &rarr;</a>
-      </article>
-      <article class="card">
-        <span class="tag">05 / Markup</span>
-        <h3>Full annotation and review toolkit</h3>
-        <p>Mark up contracts, papers, and proofs with standard ISO 32000 annotations that remain interoperable across every PDF reader.</p>
-        <ul>
-          <li>Highlights, underlines, strikethrough, squiggly marks, and sticky notes</li>
-          <li>Freehand ink drawings, lines, arrows, rectangles, ellipses, polygons, and callouts</li>
-          <li>Clickable URI, page, file, and named-destination links plus custom stamps</li>
-        </ul>
-      </article>
-      <article class="card">
-        <span class="tag">06 / Forms &amp; Signatures</span>
-        <h3>AcroForm filling, authoring, and signing</h3>
-        <p>Fill out tax, HR, and legal forms locally, or author new interactive fields from scratch. Save reusable signatures and stamps on your device.</p>
-        <ul>
-          <li>Text fields, checkboxes, radio groups, dropdowns, list boxes, and buttons</li>
-          <li>Flatten completed forms into static page content before sharing</li>
-          <li>Form submission always shows the exact destination and payload and requires HTTPS confirmation</li>
-        </ul>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec" id="security-tools">
-    <div class="sec-head">
-      <h2>Verified redaction and offline on-device OCR</h2>
-      <p>Handle sensitive legal, medical, and scanned documents without ever uploading a page to a third-party server.</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">07 / Redaction</span>
-        <h3>Permanent, verified PDF redaction</h3>
-        <p>Drawing a black rectangle over text leaves the words underneath readable. Darkline physically removes redacted glyphs from content streams, clips vector paths, overwrites underlying image pixels, strips touching annotations, rewrites the whole file, and verifies by re-extracting text.</p>
-        <ul>
-          <li>Redact by area, literal text, regular expression, or PII patterns (email, phone, IBAN, card, date, URL)</li>
-          <li>Optional <code>--remove-hidden</code> scrubs matches from bookmarks, properties, and XMP metadata</li>
-        </ul>
-        <a class="more" href="../redact-pdf/"><span>How redaction works</span> &rarr;</a>
-      </article>
-      <article class="card">
-        <span class="tag">08 / Offline OCR</span>
-        <h3>On-device OCR for scans and images</h3>
-        <p>Turn scanned contracts, receipts, and camera captures into selectable, searchable text layers without sending a single byte off your machine.</p>
-        <ul>
-          <li>Apple Vision on macOS and iOS (zero extra model downloads)</li>
-          <li>Windows OCR or local PP-OCR via pure-Rust <code>rten</code> on Windows, Linux, and Android</li>
-          <li>On-demand SIMD128 WebAssembly OCR worker in the browser with SHA-256 model verification</li>
-        </ul>
-        <a class="more" href="../ocr-pdf/"><span>Explore offline OCR</span> &rarr;</a>
-      </article>
-      <article class="card">
-        <span class="tag">09 / Privacy &amp; Security</span>
-        <h3>Local-only security architecture</h3>
-        <p>No accounts, no tracking SDKs, no crash uploads, no built-in AI, and strict CSP isolation. Optional Google Drive access in the browser uses a memory-only token that never touches disk or Anomaly's servers.</p>
-        <ul>
-          <li>AES-256 PDF encryption and decryption with user/owner passwords and permissions</li>
-          <li>Static script inspection (<code>darkline scripts</code>) without executing untrusted PDF JavaScript</li>
-        </ul>
-        <a class="more" href="../security/"><span>Read security architecture</span> &rarr;</a>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec" id="pages-export">
-    <div class="sec-head">
-      <h2>Page organizer, structured export, and compare</h2>
-      <p>Assemble packets, extract clean editable formats, and catch every textual or visual revision between drafts.</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">10 / Page Organizer</span>
-        <h3>Merge, split, scan, compress, and repair</h3>
-        <p>Reorganize documents without round-tripping through online upload sites. Darkline handles full packet assembly, scanner capture, size reduction, and damaged-file recovery.</p>
-        <ul>
-          <li>Merge, split by range or page count, reorder, delete, duplicate, rotate, crop, and resize paper</li>
-          <li>Page and Bates numbering, image-to-PDF conversion, and blank PDF creation</li>
-          <li>Stream and image compression, deduplication, and full cross-reference table repair</li>
-        </ul>
-      </article>
-      <article class="card">
-        <span class="tag">11 / Export</span>
-        <h3>Export to Word, Excel, Markdown, JSON, and images</h3>
-        <p>Built on the standalone <code>reader-export</code> crate, Darkline reconstructs document structure—headings, lists, footnotes, tables, and figures—into clean downstream formats.</p>
-        <ul>
-          <li><strong>Word (<code>.docx</code>):</strong> flowing headings, lists, tables, footnotes, links, and extracted figures</li>
-          <li><strong>Excel (<code>.xlsx</code>):</strong> detected tables as worksheets preserving numeric values, codes, and dates</li>
-          <li><strong>Markdown, Text, JSON &amp; Images:</strong> CommonMark + GFM tables, <code>reader.flow/1</code>, PNG/JPEG renders and contact sheets</li>
-        </ul>
-      </article>
-      <article class="card">
-        <span class="tag">12 / Compare</span>
-        <h3>Text, layout, form, and visual diff</h3>
-        <p>Compare two PDF revisions side by side or from the command line. Darkline aligns whole documents using patience diff so an inserted page or reflowed paragraph never throws off the rest of the comparison.</p>
-        <ul>
-          <li>Word-level change hunks, rewritten blocks, whole-page inserts/deletes, and moved-block detection</li>
-          <li>72 DPI pixel comparison for scans, drawings, and low-text pages</li>
-          <li>Form value and annotation change reporting in structured JSON</li>
-        </ul>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec" id="automation">
-    <div class="sec-head">
-      <h2>Headless CLI, MCP server, and platform coverage</h2>
-      <p>One Rust engine powers the desktop app, browser WebAssembly build, command line, and local MCP bridge.</p>
-    </div>
-    <div class="grid" style="margin-bottom:1.25rem;">
-      <article class="card">
-        <span class="tag">13 / CLI &amp; MCP</span>
-        <h3>66 CLI subcommands and built-in MCP server</h3>
-        <p>Drive every Darkline operation from shell scripts, CI pipelines, or your own AI coding agent—without bloating the app with built-in AI. Stream parallel jobs over JSON Lines with <code>darkline batch</code>, inspect versioned JSON schemas with <code>darkline schema</code>, or connect OpenCode, Claude Desktop, Cursor, or Codex over stdio MCP.</p>
-        <a class="more" href="../cli-mcp/"><span>Read the CLI &amp; MCP guide</span> &rarr;</a>
-      </article>
-      <article class="card">
-        <span class="tag">14 / Document Scanning</span>
-        <h3>Local scanner capture with JBIG2 compression</h3>
-        <p>Discover network and local scanners (Image Capture on macOS, SANE on Linux) and build clean searchable PDFs automatically straightened, cropped, oriented upright, blank-page filtered, and OCR'd.</p>
-        <ul>
-          <li>Lossless JBIG2 for black-and-white documents, JPEG for greyscale and colour</li>
-          <li>Resumable multi-pass scan sessions via <code>darkline scan --session</code></li>
-        </ul>
-      </article>
-    </div>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Platform</th>
-            <th>Distribution</th>
-            <th>OCR Backend</th>
-            <th>CLI &amp; MCP</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>macOS</strong> (Apple silicon &amp; Intel)</td>
-            <td>Universal <code>.dmg</code>, <code>.zip</code>, shell installer</td>
-            <td>Apple Vision (on-device, no downloads)</td>
-            <td><code>darkline</code> CLI + <code>darkline mcp</code> + desktop <code>--mcp</code></td>
-          </tr>
-          <tr>
-            <td><strong>Windows</strong> (x64 &amp; ARM64)</td>
-            <td>Setup installer, portable <code>.exe</code>, PowerShell installer</td>
-            <td>Windows OCR &amp; local PP-OCR (<code>rten</code>)</td>
-            <td><code>darkline</code> CLI + <code>darkline mcp</code> + desktop <code>--mcp</code></td>
-          </tr>
-          <tr>
-            <td><strong>Linux</strong> (x64 &amp; ARM64)</td>
-            <td>AppImage, <code>.deb</code>, <code>.rpm</code>, <code>.tar.gz</code>, shell installer</td>
-            <td>Local PP-OCR (<code>rten</code>, user-installed models)</td>
-            <td><code>darkline</code> CLI + <code>darkline mcp</code> + desktop <code>--mcp</code></td>
-          </tr>
-          <tr>
-            <td><strong>Web Browser</strong> (Desktop &amp; Mobile Web)</td>
-            <td>Static WebAssembly app, works offline via Service Worker</td>
-            <td>On-demand <code>ocr-wasm</code> worker (SIMD128 <code>rten</code>)</td>
-            <td>In-tab local execution; optional direct Google Drive open/save</td>
-          </tr>
-          <tr>
-            <td><strong>iOS &amp; Android</strong></td>
-            <td>Coming soon to App Store and Google Play</td>
-            <td>Apple Vision (iOS) / local PP-OCR (Android)</td>
-            <td>Shared Rust <code>reader-core</code> + <code>reader-ffi</code> engine</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="sec" id="faq">
-    <div class="sec-head">
-      <h2>Frequently asked questions</h2>
-      <p>Clear answers on licensing, privacy, offline operation, and automation.</p>
-    </div>
-    <div class="faq">
-      <details class="faq-item" open>
-        <summary>Is Darkline completely free, or are features locked behind a paid plan?</summary>
-        <div class="faq-body"><p>Darkline is completely free and open source under the MIT and Apache-2.0 licenses. Every capability—including in-place text editing, permanent redaction, offline OCR, Word and Excel export, document comparison, the 66-command CLI, and the MCP server—is included with no subscription, no watermark, and no account required.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Does Darkline include built-in AI features or send PDFs to a cloud model?</summary>
-        <div class="faq-body"><p>No. Darkline has no built-in AI features, no chat sidebar, no summarizer, and makes zero model calls on its own. If you choose to connect an external coding agent or assistant that you run yourself, Darkline provides an opt-in local MCP server and a 66-command CLI.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Which platforms does Darkline run on?</summary>
-        <div class="faq-body"><p>Darkline ships as a native Rust desktop app and CLI for macOS (universal Apple silicon and Intel), Windows (x64 and ARM64), and Linux (AppImage, .deb, .rpm, and .tar.gz), plus a local-only WebAssembly browser app. Native iOS and Android apps are coming soon.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Are desktop and CLI capabilities identical?</summary>
-        <div class="faq-body"><p>Yes. Darkline is built headless-first around shared Rust core crates (<code>reader-core</code>, <code>reader-ops</code>, <code>reader-ocr</code>, <code>reader-export</code>). Everything the desktop app can do is available through the <code>darkline</code> CLI with versioned JSON schemas and through the built-in MCP server.</p></div>
-      </details>
-    </div>
-  </section>
-
-  <section class="cta-band" aria-label="Get Darkline">
-    <div>
-      <h2>Ready to open and edit PDFs locally?</h2>
-      <p>Download Darkline for macOS, Windows, or Linux—or launch the WebAssembly build directly in your browser.</p>
-    </div>
-    <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
-      <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
+      <a class="button" href="../app/">Open in browser</a>
       <!--/app-->
     </div>
-  </section>
+  </div>
+  <div class="doc">
+    <section>
+      <h2>Reading</h2>
+      <dl class="list">
+        <div><dt>Tabs</dt><dd>Open many PDFs in tabs, along the top or down the side. Put tabs in named, coloured groups and collapse a group you don’t need. Duplicate a tab to work on the same file in two places.</dd></div>
+        <div><dt>Split View</dt><dd>Read two documents, or two places in one, side by side or one above the other.</dd></div>
+        <div><dt>Dark pages</dt><dd>Read light text on dark paper. Photos keep their colours, and saving or printing uses the original.</dd></div>
+        <div><dt>Read Mode</dt><dd>Show a page as plain text in reading order, with its headings, lists, tables and footnotes.</dd></div>
+        <div><dt>Search</dt><dd>Find words, regular expressions, or kinds of text such as email addresses, phone numbers and IBANs, in one file or a whole folder.</dd></div>
+        <div><dt>Outside changes</dt><dd>When another app rewrites or replaces an open PDF, Darkline reloads it. If you have unsaved changes, it asks first.</dd></div>
+        <div><dt>3D and media</dt><dd>View 3D models (U3D and PRC), play audio and video when you click them, and open attachments.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Editing</h2>
+      <dl class="list">
+        <div><dt>Text</dt><dd>Click a line and type. Darkline changes the text inside the PDF and keeps the original font where it has the letters. <a href="../edit-pdf/">More on editing</a>.</dd></div>
+        <div><dt>Images</dt><dd>Move, resize, replace or remove images, or add new ones. Right click an image to copy or save it.</dd></div>
+        <div><dt>Markup</dt><dd>Highlight, underline, strike out, add notes, links and stamps. Draw freehand, lines, arrows, rectangles and ellipses in the line width you pick, hold Shift to snap, and turn a drawing or move a line’s ends with its handles.</dd></div>
+        <div><dt>Pages</dt><dd>Merge, split, reorder, rotate, crop and resize pages. Number pages, add headers and footers, put several pages on one sheet or make a booklet.</dd></div>
+        <div><dt>File size</dt><dd>Reduce File Size recompresses images and streams and shows what takes up the space.</dd></div>
+        <div><dt>Repair</dt><dd>Open damaged files and save a clean copy.</dd></div>
+        <div><dt>Accessibility</dt><dd>Check a document against PDF/A and PDF/UA and fix common problems, including alt text for images.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Forms and signatures</h2>
+      <dl class="list">
+        <div><dt>Forms</dt><dd>Type straight into the fields. Create new fields, or flatten a finished form into the page.</dd></div>
+        <div><dt>Handwritten</dt><dd>Draw a signature or type one in a handwriting style, and keep it for next time.</dd></div>
+        <div><dt>Certificates</dt><dd>Sign with a certificate from a file, the macOS Keychain, the Windows certificate store or a smart card. Darkline signs a copy and keeps earlier signatures valid.</dd></div>
+        <div><dt>Verifying</dt><dd>The Signatures panel shows who signed, when, whether the certificate is trusted, and what changed after each signature. Open the signed version next to the current one in Split View.</dd></div>
+        <div><dt>PAdES</dt><dd>Signatures follow PAdES, from a basic signature to long term validation with revocation data from CRL and OCSP files. A timestamp server is contacted only when you choose one.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Privacy</h2>
+      <dl class="list">
+        <div><dt>Redaction</dt><dd>Redaction removes the text, drawings and image pixels under the box, then checks that nothing is left. <a href="../redact-pdf/">More on redaction</a>.</dd></div>
+        <div><dt>Text recognition</dt><dd>Recognise text in scans and photos on your device. <a href="../ocr-pdf/">More on OCR</a>.</dd></div>
+        <div><dt>Passwords</dt><dd>Protect a PDF with a password and 256 bit AES, and choose what others may do with it.</dd></div>
+        <div><dt>No AI</dt><dd>Darkline has no AI features and sends your documents nowhere. <a href="../security/">More on security</a>.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Export, compare and scan</h2>
+      <dl class="list">
+        <div><dt>Export</dt><dd>Save a PDF as Word, Excel, Markdown, plain text, JSON or images. Tables become worksheets, with numbers kept as numbers.</dd></div>
+        <div><dt>Compare</dt><dd>See what changed between two versions: words, moved paragraphs, added or removed pages, form values, and pixels for scans and drawings.</dd></div>
+        <div><dt>Scan</dt><dd>Scan from a scanner on your computer or network. Darkline straightens and crops pages, turns them upright, drops blank ones and makes the text searchable.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Plugins</h2>
+      <dl class="list">
+        <div><dt>Local plugins</dt><dd>Add tools as local plugins. A plugin runs apart from your document, only with the permissions you grant, and without network access.</dd></div>
+        <div><dt>What they add</dt><dd>Commands, sidebar panels, tools, page overlays, stamps and exports. Liquid ink and Inspector come with Darkline.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Scripts and agents</h2>
+      <dl class="list">
+        <div><dt>CLI</dt><dd>80 commands cover everything the app does, each with JSON output. <a href="../cli-mcp/">More on the CLI</a>.</dd></div>
+        <div><dt>MCP</dt><dd>An MCP server lets an agent you run yourself work with your PDFs, as files or in the open app.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Where it runs</h2>
+      <dl class="list">
+        <div><dt>macOS</dt><dd>Apple silicon and Intel. A disk image or a zip.</dd></div>
+        <div><dt>Windows</dt><dd>x64 and ARM64. An installer or a portable app.</dd></div>
+        <div><dt>Linux</dt><dd>x64 and ARM64. AppImage, .deb, .rpm or .tar.gz.</dd></div>
+        <!--app-->
+        <div><dt>Browser</dt><dd>Nothing to install, and it works offline once loaded. On a phone it opens a reader made for touch. Open from and save to Google Drive if you like.</dd></div>
+        <!--/app-->
+        <div><dt>iOS and Android</dt><dd>Coming soon to the App Store and Google Play.</dd></div>
+      </dl>
+    </section>
+    <section class="qa">
+      <h2>Questions</h2>
+      <h3>Is Darkline free?</h3>
+      <p>Yes. Darkline is free and open source under the MIT and Apache 2.0 licences. There is no account, no paid plan and no watermark.</p>
+      <h3>Does Darkline have AI features?</h3>
+      <p>No. It has no chat, no summaries and makes no model calls. If you run an agent yourself, it can use Darkline through the CLI or the MCP server.</p>
+      <h3>Can the CLI do everything the app does?</h3>
+      <p>Yes. The app and the CLI share one engine. Every feature is a <code>darkline</code> command with JSON output, and the MCP server offers the same tools to agents.</p>
+    </section>
+  </div>
 </main>
-
 <footer class="site-footer">
   <nav class="site-footer__links" aria-label="More about Darkline">
-    <a href="../">Home</a>
     <a href="../features/">Features</a>
     <a href="../edit-pdf/">Edit PDF</a>
     <a href="../redact-pdf/">Redact PDF</a>
@@ -533,13 +283,10 @@ td{color:var(--soft);}
     <!--app-->
     <a href="../app/">Web app</a>
     <!--/app-->
-    <a href="../index.md">index.md</a>
-    <a href="../llms.txt">llms.txt</a>
-    <a href="../llms-full.txt">llms-full.txt</a>
   </nav>
   <div class="copyright">
     <img src="../brand/anomaly-signature-ink.svg" alt="" aria-hidden="true" width="163" height="72">
-    <p>&copy;2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
+    <p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
   </div>
 </footer>
 </body>

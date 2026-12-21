@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Edit PDF Locally — In-Place Text, Forms &amp; Pages | Darkline</title>
-<meta name="description" content="Edit PDF text directly in the content stream preserving original fonts, annotate pages, fill or author AcroForms, sign, and merge or split files 100% locally in Darkline.">
-<meta name="theme-color" content="#f3eee4">
+<title>Edit PDF text, images and pages | Darkline</title>
+<meta name="description" content="Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device.">
+<meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/edit-pdf/" />
 <link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
@@ -17,8 +18,8 @@
 <meta property="og:site_name" content="Darkline" />
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/edit-pdf/" />
-<meta property="og:title" content="Edit PDF Locally — In-Place Text, Forms &amp; Pages | Darkline" />
-<meta property="og:description" content="Edit PDF text directly in the content stream preserving original fonts, annotate pages, fill or author AcroForms, sign, and merge or split files 100% locally in Darkline." />
+<meta property="og:title" content="Edit PDF text, images and pages | Darkline" />
+<meta property="og:description" content="Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -27,8 +28,8 @@
 <meta property="og:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
-<meta name="twitter:title" content="Edit PDF Locally — In-Place Text, Forms &amp; Pages | Darkline" />
-<meta name="twitter:description" content="Edit PDF text directly in the content stream preserving original fonts, annotate pages, fill or author AcroForms, sign, and merge or split files 100% locally in Darkline." />
+<meta name="twitter:title" content="Edit PDF text, images and pages | Darkline" />
+<meta name="twitter:description" content="Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -39,17 +40,30 @@
       "@type": "WebPage",
       "@id": "%SITE_URL%/edit-pdf/#webpage",
       "url": "%SITE_URL%/edit-pdf/",
-      "name": "Edit PDF Locally — In-Place Text, Forms & Pages | Darkline",
-      "description": "True in-place PDF content-stream text editing, annotations, interactive forms, signatures, image editing, and page assembly running 100% locally.",
-      "isPartOf": { "@id": "%SITE_URL%/#website" },
-      "about": { "@id": "%SITE_URL%/#software" }
+      "name": "Edit PDF text, images and pages | Darkline",
+      "description": "Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device.",
+      "isPartOf": {
+        "@id": "%SITE_URL%/#website"
+      },
+      "about": {
+        "@id": "%SITE_URL%/#software"
+      }
     },
     {
       "@type": "BreadcrumbList",
       "itemListElement": [
-        { "@type": "ListItem", "position": 1, "name": "Darkline", "item": "%SITE_URL%/" },
-        { "@type": "ListItem", "position": 2, "name": "Features", "item": "%SITE_URL%/features/" },
-        { "@type": "ListItem", "position": 3, "name": "Edit PDF", "item": "%SITE_URL%/edit-pdf/" }
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Darkline",
+          "item": "%SITE_URL%/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Edit PDF",
+          "item": "%SITE_URL%/edit-pdf/"
+        }
       ]
     },
     {
@@ -57,34 +71,26 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Does Darkline actually edit PDF text, or does it just paint a white box over old text?",
+          "name": "Does Darkline really edit the text, or paint over it?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Darkline edits the PDF content stream directly. Untouched glyphs before and after your edit retain their original codes and kerning, while changed characters are set using the run's embedded font program (or another embedded subset of the same face in the document) before falling back transparently through a width-matched font chain."
+            "text": "It edits the text. The letters you change are rewritten inside the page, and the letters around them keep their original codes and spacing."
           }
         },
         {
           "@type": "Question",
-          "name": "What happens if an embedded PDF font subset is missing a character I type?",
+          "name": "What happens if the font is missing a letter I type?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Darkline first checks other embedded subsets of the same typeface elsewhere in the PDF, then checks unused glyphs in a full embedded font program, and only then steps through a transparent fallback chain (a width-matched system font, a bundled width-matched face, or a script fallback) while reporting any fallback used."
+            "text": "Darkline first looks for the letter in other copies of the same typeface in the document. If none has it, it uses a font of matching width from your system or its own set, and tells you."
           }
         },
         {
           "@type": "Question",
-          "name": "Can I edit PDFs without uploading them to a website?",
+          "name": "Are my files uploaded?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Both the native desktop app (macOS, Windows, Linux) and the WebAssembly browser app process your PDF entirely in local memory on your device. No document bytes are ever uploaded to Anomaly."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Can I automate text replacement, form filling, or page merging in scripts?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. The darkline CLI exposes the exact same editing engine through subcommands including edit-text, replace, edit-image, annotate, form, merge, split, pages, crop, resize, number, and compress."
+            "text": "No. The desktop apps and the browser app open and edit files on your device. Nothing is sent to Anomaly."
           }
         }
       ]
@@ -93,286 +99,148 @@
 }
 </script>
 <style>
-:root{
-  --paper:#f3eee4;--surface:#faf7f0;--ink:#121118;--soft:rgba(18,17,24,.66);--muted:rgba(18,17,24,.5);
-  --line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--red:#b3131d;--red-wash:rgba(179,19,29,.07);
-  --code-bg:#16151d;--code-fg:#f3eee4;--code-muted:#a4a0b0;
-  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
-}
+:root{--paper:#f3eee4;--ink:#121118;--soft:rgba(18,17,24,.62);--line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--wash:rgba(18,17,24,.04);--red:#b3131d;color-scheme:light dark;}
+@media (prefers-color-scheme:dark){:root{--paper:#16151a;--ink:#f3eee4;--soft:rgba(243,238,228,.64);--line:rgba(243,238,228,.13);--line-strong:rgba(243,238,228,.26);--wash:rgba(243,238,228,.05);--red:#e0575f;}.wordmark .word,.copyright img{filter:invert(1);}}
 *{box-sizing:border-box;}
-html{background:var(--paper);color:var(--ink);-webkit-text-size-adjust:100%;scroll-behavior:smooth;}
-body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip;}
+html{background:var(--paper);-webkit-text-size-adjust:100%;}
+body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip;}
 a{color:inherit;text-decoration:none;}
-a:focus-visible,button:focus-visible,summary:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;border-radius:4px;}
-code{font-family:var(--mono);font-size:.86em;padding:1px 5px;border-radius:5px;background:rgba(18,17,24,.065);color:var(--ink);}
-pre code{padding:0;background:none;color:inherit;font-size:.84rem;}
-
-.wrap{width:min(100% - 2.5rem,66rem);margin:0 auto;}
-.header{display:flex;align-items:center;justify-content:space-between;gap:1rem 1.5rem;flex-wrap:wrap;width:min(100% - 2.5rem,76rem);margin:0 auto;padding:clamp(1.25rem,3vh,2.2rem) 0 1.25rem;border-bottom:1px solid var(--line);}
-.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;flex:none;}
+h1,h2,h3,p{margin:0;}
+a:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+code{font-size:.88em;}
+.header{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:88rem;margin:0 auto;padding:clamp(1.5rem,4vh,2.75rem) clamp(1.25rem,4vw,4rem) 0;}
+.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;}
 .wordmark img{display:block;}
 .wordmark .word{height:20px;width:auto;}
-.nav{display:flex;align-items:center;gap:.45rem 1.15rem;flex-wrap:wrap;}
-.nav a{font-size:.85rem;font-weight:520;color:var(--soft);padding:.25rem 0;transition:color .16s ease;white-space:nowrap;}
-.nav a:hover,.nav a[aria-current="page"]{color:var(--ink);}
-.nav a[aria-current="page"]{box-shadow:inset 0 -2px 0 var(--red);}
-.nav .gh{display:inline-flex;align-items:center;gap:.4rem;}
-.nav .gh svg{width:1rem;height:1rem;fill:currentColor;}
-
-.crumbs{margin:1.75rem 0 0;font:500 .78rem/1.4 var(--mono);color:var(--muted);}
-.crumbs ol{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;list-style:none;margin:0;padding:0;}
-.crumbs li+li::before{content:"/";margin-right:.45rem;opacity:.5;}
-.crumbs a:hover{color:var(--ink);}
-
-.hero{padding:1.75rem 0 2.5rem;}
-.eyebrow{margin:0 0 .85rem;font:600 .76rem/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--red);}
-h1{margin:0;max-width:22ch;font-size:clamp(2.1rem,4.3vw,3.35rem);line-height:1.06;font-weight:660;letter-spacing:-.035em;text-wrap:balance;}
-.lede{margin:1.1rem 0 0;max-width:60ch;color:var(--soft);font-size:clamp(1.02rem,1.45vw,1.15rem);line-height:1.62;text-wrap:pretty;}
-.actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1.75rem;}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:44px;padding:0 1.25rem;border-radius:10px;font-size:.92rem;font-weight:580;border:1px solid var(--line-strong);transition:background-color .16s ease,transform .15s ease,border-color .16s ease;}
-.btn.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
-.btn.primary:hover{background:#000;transform:translateY(-1px);}
-.btn.secondary{background:var(--surface);color:var(--ink);}
-.btn.secondary:hover{border-color:var(--ink);background:#fff;}
-
-.specs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem;margin-top:2.25rem;}
-.spec{padding:1.05rem 1.15rem;border:1px solid var(--line);border-top:2px solid var(--ink);border-radius:12px;background:var(--surface);}
-.spec dt{font:600 .72rem/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
-.spec dd{margin:.35rem 0 0;font-size:.96rem;font-weight:620;color:var(--ink);line-height:1.35;}
-
-.sec{padding:3rem 0 0;}
-.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.35rem;padding-bottom:.75rem;border-bottom:1px solid var(--line);}
-.sec-head h2{margin:0;font-size:clamp(1.4rem,2.4vw,1.9rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.sec-head p{margin:0;max-width:48ch;color:var(--soft);font-size:.94rem;}
-
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18.5rem),1fr));gap:1rem;}
-.card{display:flex;flex-direction:column;gap:.55rem;padding:1.35rem 1.4rem;border:1px solid var(--line);border-radius:14px;background:var(--surface);}
-.card .tag{font:600 .72rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--red);}
-.card h3{margin:0;font-size:1.08rem;line-height:1.28;font-weight:640;letter-spacing:-.015em;}
-.card p{margin:0;color:var(--soft);font-size:.93rem;line-height:1.58;}
-.card ul{margin:.2rem 0 0;padding-left:1.15rem;color:var(--soft);font-size:.9rem;line-height:1.55;}
-.card li+li{margin-top:.3rem;}
-
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14.5rem),1fr));gap:1rem;counter-reset:step;}
-.step{padding:1.25rem 1.3rem;border:1px solid var(--line);border-radius:14px;background:var(--surface);counter-increment:step;}
-.step::before{content:"0" counter(step);display:block;font:600 .75rem/1 var(--mono);color:var(--red);margin-bottom:.55rem;}
-.step h3{margin:0 0 .4rem;font-size:1rem;font-weight:640;}
-.step p{margin:0;color:var(--soft);font-size:.9rem;line-height:1.55;}
-
-.codeblock{border-radius:14px;background:var(--code-bg);color:var(--code-fg);overflow:hidden;border:1px solid rgba(18,17,24,.18);}
-.codeblock__bar{display:flex;align-items:center;justify-content:space-between;padding:.65rem 1.1rem;border-bottom:1px solid rgba(243,238,228,.1);font:500 .76rem/1 var(--mono);color:var(--code-muted);}
-.codeblock pre{margin:0;padding:1.1rem 1.2rem;overflow-x:auto;line-height:1.58;}
-
-.faq{display:flex;flex-direction:column;gap:.65rem;}
-.faq-item{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;}
-.faq-item summary{display:block;position:relative;padding:1.05rem 2.75rem 1.05rem 1.25rem;font-weight:610;font-size:.98rem;line-height:1.45;cursor:pointer;list-style:none;}
-.faq-item summary::-webkit-details-marker{display:none;}
-.faq-item summary::after{content:"+";position:absolute;right:1.25rem;top:50%;transform:translateY(-50%);font:500 1.2rem/1 var(--mono);color:var(--red);}
-.faq-item[open] summary::after{content:"-";}
-.faq-body{padding:0 1.25rem 1.15rem;color:var(--soft);font-size:.94rem;line-height:1.62;}
-.faq-body p{margin:0;}
-
-.related{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.85rem;margin-top:2.75rem;}
-.related a{display:flex;flex-direction:column;gap:.25rem;padding:1.05rem 1.15rem;border:1px solid var(--line);border-radius:12px;background:var(--surface);transition:border-color .16s ease;}
-.related a:hover{border-color:var(--ink);}
-.related strong{font-size:.95rem;font-weight:630;}
-.related span{font-size:.84rem;color:var(--soft);}
-
-.cta-band{margin-top:2.75rem;padding:2rem clamp(1.25rem,4vw,2.5rem);border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:1.25rem 2rem;flex-wrap:wrap;}
-.cta-band h2{margin:0;font-size:clamp(1.3rem,2.3vw,1.7rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.cta-band p{margin:.4rem 0 0;color:var(--soft);font-size:.95rem;max-width:46ch;}
-.cta-band .actions{margin-top:0;}
-
-.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,56rem);margin:3.5rem auto 0;padding:2.25rem 1rem 3.5rem;border-top:1px solid var(--line);}
-.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.2rem;color:var(--soft);font-size:.82rem;line-height:1.5rem;}
+.header__nav{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;justify-content:flex-end;}
+.header__link,.header__github{color:var(--soft);font-size:.82rem;font-weight:500;transition:color .16s ease;border-radius:.35rem;}
+.header__link:hover,.header__github:hover,.header__link[aria-current="page"]{color:var(--ink);}
+.header__github{display:inline-flex;align-items:center;gap:.45rem;}
+.header__github svg{width:1rem;height:1rem;fill:currentColor;}
+.intro{display:flex;flex-direction:column;align-items:center;gap:1rem;padding:clamp(2.5rem,8vh,5.5rem) 1.25rem 0;text-align:center;}
+h1{max-width:20ch;font-size:clamp(2.2rem,4.4vw,3.6rem);line-height:1.02;font-weight:650;letter-spacing:-.04em;text-wrap:balance;}
+.lede{max-width:47ch;color:var(--soft);font-size:clamp(1rem,1.45vw,1.12rem);line-height:1.65;text-wrap:pretty;}
+.lede a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:.6rem;}
+.button{display:inline-flex;align-items:center;height:40px;padding:0 16px;border:1px solid var(--line-strong);border-radius:9px;font-size:14px;font-weight:540;transition:background-color .16s ease;}
+.button:hover{background:var(--wash);}
+.button.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.button.primary:hover{background:var(--ink);opacity:.88;}
+.doc{width:min(100% - 2.5rem,44rem);margin:0 auto;}
+.doc section{margin-top:clamp(3.5rem,8vh,5rem);}
+h2{font-size:1.375rem;line-height:1.25;font-weight:650;letter-spacing:-.02em;text-wrap:balance;}
+h2+*{margin-top:.85rem;}
+.doc p{color:var(--soft);line-height:1.65;text-wrap:pretty;}
+.doc p+*,.doc pre+*,.doc .list+*{margin-top:1rem;}
+.doc p code,.doc dd code,.doc li code{color:var(--ink);}
+.doc p a,.doc dd a,.doc li a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.list{margin-bottom:0;border-top:1px solid var(--line);}
+.list>div{display:grid;grid-template-columns:10.5rem minmax(0,1fr);gap:.3rem 1.5rem;padding:.95rem 0;border-bottom:1px solid var(--line);}
+.list dt{font-size:.94rem;font-weight:600;line-height:1.6;}
+.list dd{margin:0;color:var(--soft);font-size:.94rem;line-height:1.6;text-wrap:pretty;}
+.list dd p{color:inherit;line-height:inherit;}
+.list dd p+p{margin-top:.4rem;}
+.list dd b{color:var(--ink);font-weight:600;}
+pre{margin-bottom:0;padding:14px 16px;overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--wash);color:var(--ink);font-size:12.5px;line-height:1.65;}
+pre .c{color:var(--soft);}
+.commands dd code{display:inline-block;margin-right:.75em;}
+.qa h3{margin-top:1.6rem;font-size:1rem;line-height:1.45;font-weight:600;}
+.qa h3+p{margin-top:.35rem;}
+.updated{color:var(--soft);font-size:.8125rem;}
+.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,42.5rem);margin:0 auto;padding:clamp(4rem,10vh,6rem) 1.1rem 4rem;}
+.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.15rem;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .site-footer__links a{transition:color .16s ease;}
 .site-footer__links a:hover{color:var(--ink);}
-.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;text-align:center;}
+.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .copyright img{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:.14;}
-.copyright p{position:relative;margin:0;}
+.copyright p{position:relative;}
 .copyright a{text-decoration:underline rgba(18,17,24,.25);text-underline-offset:2px;}
 .copyright a:hover{color:var(--ink);}
-
-@media (max-width:48rem){.specs{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media (max-width:36rem){.wrap,.header{width:min(100% - 1.75rem,66rem);}.specs{grid-template-columns:1fr;}.hero{padding-top:1.25rem;}}
+@media (max-width:39rem){.intro{padding-top:2rem;}.lede{max-width:32ch;font-size:1rem;line-height:1.55;}.list>div{grid-template-columns:1fr;}}
+@media (max-width:34rem){.header{gap:.75rem;}.header__nav{gap:.85rem;}.header__link--hide-sm{display:none;}}
 </style>
 </head>
 <body>
 <header class="header">
   <a class="wordmark" href="../" aria-label="Darkline home"><img src="../brand/icon.svg" width="28" height="28" alt=""><img class="word" src="../brand/wordmark-tight-ink.svg" width="94" height="20" alt="Darkline"></a>
-  <nav class="nav" aria-label="Primary">
-    <a href="../features/">Features</a>
-    <a href="../edit-pdf/" aria-current="page">Edit PDF</a>
-    <a href="../redact-pdf/">Redact</a>
-    <a href="../ocr-pdf/">OCR</a>
-    <a href="../cli-mcp/">CLI &amp; MCP</a>
-    <a href="../security/">Security</a>
-    <a class="gh" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  <nav class="header__nav" aria-label="Primary">
+    <a class="header__link" href="../features/">Features</a>
+    <a class="header__link header__link--hide-sm" href="../cli-mcp/">CLI &amp; MCP</a>
+    <a class="header__link header__link--hide-sm" href="../security/">Security</a>
+    <a class="header__github" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
   </nav>
 </header>
-
-<main class="wrap">
-  <nav class="crumbs" aria-label="Breadcrumb">
-    <ol>
-      <li><a href="../">Darkline</a></li>
-      <li><a href="../features/">Features</a></li>
-      <li aria-current="page">Edit PDF</li>
-    </ol>
-  </nav>
-
-  <section class="hero">
-    <p class="eyebrow">In-Place PDF Editing</p>
-    <h1>Edit PDF text in the content stream—not with whiteout boxes.</h1>
-    <p class="lede">Most free PDF tools fake text editing by pasting an opaque rectangle over old words and typing on top. Darkline modifies the actual PDF text operators in place, preserves original embedded fonts and kerning, and edits forms, images, annotations, and pages 100% locally.</p>
+<main>
+  <div class="intro">
+    <h1>Edit the text in a PDF.</h1>
+    <p class="lede">Darkline changes the words inside the PDF instead of covering them with a white box. Text you don’t touch keeps its exact font and spacing, and everything happens on your device.</p>
     <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
+      <a class="button primary" href="../">Download</a>
       <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
+      <a class="button" href="../app/">Open in browser</a>
       <!--/app-->
     </div>
-    <dl class="specs" aria-label="Editing highlights">
-      <div class="spec"><dt>Text Engine</dt><dd>Direct content-stream glyph editing</dd></div>
-      <div class="spec"><dt>Font Fidelity</dt><dd>Document subset reuse + width-matched chain</dd></div>
-      <div class="spec"><dt>Forms &amp; Ink</dt><dd>AcroForms, flattening, signatures &amp; markup</dd></div>
-      <div class="spec"><dt>Privacy</dt><dd>Zero uploads, instant local undo</dd></div>
-    </dl>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>How Darkline preserves typography when editing PDF text</h2>
-      <p>PDFs store positioned glyph runs rather than word-processor paragraphs. Darkline edits them honestly and transparently.</p>
-    </div>
-    <div class="steps">
-      <div class="step">
-        <h3>Read runs as rendered</h3>
-        <p>Darkline decodes each run through its font's <code>ToUnicode</code> map, encoding, and glyph names using the same engine that renders the page.</p>
-      </div>
-      <div class="step">
-        <h3>Keep untouched glyphs intact</h3>
-        <p>Characters before and after your edit remain byte-identical in their original font codes and kerning—no unwanted reflow across the line.</p>
-      </div>
-      <div class="step">
-        <h3>Match embedded font subsets</h3>
-        <p>New characters look up the run's own embedded font first, then search every other subset of that same typeface embedded elsewhere in the document.</p>
-      </div>
-      <div class="step">
-        <h3>Transparent fallback chain</h3>
-        <p>If a glyph does not exist in the PDF, Darkline selects a width-matched system or bundled face and reports the fallback clearly—never silently corrupting layout.</p>
-      </div>
-    </div>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Complete local editing toolkit</h2>
-      <p>Fix a typo in a final invoice, mark up a contract, fill a form, or reorganize a 200-page binder.</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">Text &amp; Blocks</span>
-        <h3>In-place runs, paragraph blocks, and Find &amp; Replace</h3>
-        <p>Edit a single run inline or edit a detected paragraph block with automatic line breaking that respects original line spacing and alignment. Replace text across an entire document by literal match or structured pattern (email, phone, IBAN, card, date, URL).</p>
-      </article>
-      <article class="card">
-        <span class="tag">Images &amp; Artwork</span>
-        <h3>Move, resize, replace, or draw directly on pages</h3>
-        <p>Inspect every image placement and effective DPI on a page, then move, resize, replace, or remove embedded images cleanly. Add new PNG/JPEG artwork, text boxes with custom TTF/OTF fonts, and vector shapes (lines, rectangles, ellipses, polygons, paths).</p>
-      </article>
-      <article class="card">
-        <span class="tag">Annotations</span>
-        <h3>Standards-compliant markup and stamps</h3>
-        <p>Highlight, underline, strike through, add squiggly marks, sticky notes, freehand ink, shapes, callouts, hyperlinks, and custom watermarks, headers, footers, or Bates stamps.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Forms &amp; Signatures</span>
-        <h3>Fill, author, sign, and flatten</h3>
-        <p>Complete interactive AcroForms or author new fields (text, checkboxes, radios, dropdowns, buttons) and calculation order. Apply saved drawn, typed, or image signatures and flatten completed forms before distribution.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Page Organizer</span>
-        <h3>Merge, split, reorder, crop, and resize</h3>
-        <p>Combine multiple PDFs or specific page ranges, split every N pages, reorder, duplicate, delete, rotate in 90-degree increments, auto-crop margins to content bounds, or scale onto standard paper sizes (A4, Letter, custom WxH).</p>
-      </article>
-      <article class="card">
-        <span class="tag">Integrity</span>
-        <h3>Compress, repair, and encrypt locally</h3>
-        <p>Shrink oversized PDFs by recompressing streams and images and removing duplicate objects, repair broken cross-reference tables and stream lengths into a clean file, or protect output with AES-256 encryption.</p>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Scriptable edits with the exact same engine</h2>
-      <p>Every interactive editing action is a reproducible <code>darkline</code> command with structured JSON reports.</p>
-    </div>
-    <div class="codeblock">
-      <div class="codeblock__bar"><span>darkline CLI editing examples</span><span>shell</span></div>
-      <pre><code># Inspect editable text runs on page 1
+  </div>
+  <div class="doc">
+    <section>
+      <h2>How text editing works</h2>
+      <dl class="list">
+        <div><dt>Reading the line</dt><dd>Darkline reads each line of text the way it draws it, through the font’s own character map.</dd></div>
+        <div><dt>Keeping the rest</dt><dd>Letters before and after your change keep their original codes and spacing, so the rest of the line stays where it was.</dd></div>
+        <div><dt>Finding letters</dt><dd>New letters come from the font the line already uses. If one is missing, Darkline looks in other copies of the same typeface elsewhere in the document.</dd></div>
+        <div><dt>Missing letters</dt><dd>If the document doesn’t have a letter at all, Darkline uses a font of matching width and tells you it did.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>What you can change</h2>
+      <dl class="list">
+        <div><dt>Text</dt><dd>Edit a line in place, edit a paragraph and keep its alignment, or find and replace across the whole document.</dd></div>
+        <div><dt>Images</dt><dd>Move, resize, replace or remove an image, and see each image’s resolution.</dd></div>
+        <div><dt>New content</dt><dd>Add text in any TrueType or OpenType font, images, lines, rectangles, ellipses and freehand drawing.</dd></div>
+        <div><dt>Markup</dt><dd>Highlights, underlines, strikeouts, notes, links, stamps, watermarks, headers and footers. Markup is standard PDF, so other readers show it too.</dd></div>
+        <div><dt>Drawings</dt><dd>Draw freehand, lines, arrows, rectangles and ellipses, and pick a line width from 1 to 8 points. Hold Shift to snap, so an ellipse becomes a circle. A drawing you pick can be moved, turned with its rotate handle, or, for a line or an arrow, reshaped by dragging its ends.</dd></div>
+        <div><dt>Forms</dt><dd>Type into fields where they are. Create text fields, check boxes, radio buttons, lists and buttons, or flatten a finished form.</dd></div>
+        <div><dt>Signatures</dt><dd>Draw or type a signature, or sign a copy with a certificate.</dd></div>
+        <div><dt>Pages</dt><dd>Merge files or page ranges, split, reorder, duplicate, delete, rotate, crop to the content and resize to A4, Letter or any size.</dd></div>
+        <div><dt>The file</dt><dd>Reduce the file size, repair a damaged file, or protect it with a password.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Saving</h2>
+      <p>Darkline writes your file only when you choose Save. Until then every change can be undone, and if the app closes unexpectedly, your changes are there when you open the file again.</p>
+      <p>When another app rewrites or replaces a file you have open, Darkline reloads it. If you have unsaved changes, it asks first, so you can save a copy, save anyway or discard them.</p>
+    </section>
+    <section>
+      <h2>From the command line</h2>
+      <p>The same editing is available as commands, with the same engine.</p>
+<pre><code><span class="c"># List the lines of text on page 1</span>
 darkline runs invoice.pdf --pages 1 --json
 
-# Replace text in place while preserving original embedded fonts
-darkline edit-text invoice.pdf -p 1 --match "Net 30" --to "Net 15" -o invoice-updated.pdf
+<span class="c"># Change a line, keeping its font</span>
+darkline edit-text invoice.pdf --page 1 --match "Net 30" --text "Net 15" -o invoice-net15.pdf
 
-# Merge page ranges from multiple PDFs and add Bates numbers
+<span class="c"># Merge pages from several files and add Bates numbers</span>
 darkline merge cover.pdf exhibit-a.pdf:1-4 exhibit-b.pdf -o packet.pdf
-darkline number packet.pdf --prefix "EXH-" --start 1 -o packet-bates.pdf
+darkline number packet.pdf --bates EXH -o packet-numbered.pdf
 
-# Fill a form field and flatten it before sending
-darkline form contract.pdf set "ClientName" "Acme Corp" --flatten -o contract-signed.pdf</code></pre>
-    </div>
-  </section>
-
-  <section class="sec" id="faq">
-    <div class="sec-head">
-      <h2>Frequently asked questions</h2>
-      <p>Details on how Darkline edits PDFs without corrupting fonts or leaking files.</p>
-    </div>
-    <div class="faq">
-      <details class="faq-item" open>
-        <summary>Does Darkline actually edit PDF text, or does it just paint a white box over old text?</summary>
-        <div class="faq-body"><p>Darkline edits the PDF content stream directly. Untouched glyphs before and after your edit retain their original codes and kerning, while changed characters are set using the run's embedded font program (or another embedded subset of the same face in the document) before falling back transparently through a width-matched font chain.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>What happens if an embedded PDF font subset is missing a character I type?</summary>
-        <div class="faq-body"><p>Darkline first checks other embedded subsets of the same typeface elsewhere in the PDF, then checks unused glyphs in a full embedded font program, and only then steps through a transparent fallback chain (a width-matched system font, a bundled width-matched face, or a script fallback) while reporting any fallback used.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Can I edit PDFs without uploading them to a website?</summary>
-        <div class="faq-body"><p>Yes. Both the native desktop app (macOS, Windows, Linux) and the WebAssembly browser app process your PDF entirely in local memory on your device. No document bytes are ever uploaded to Anomaly.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Can I automate text replacement, form filling, or page merging in scripts?</summary>
-        <div class="faq-body"><p>Yes. The <code>darkline</code> CLI exposes the exact same editing engine through subcommands including <code>edit-text</code>, <code>replace</code>, <code>edit-image</code>, <code>annotate</code>, <code>form</code>, <code>merge</code>, <code>split</code>, <code>pages</code>, <code>crop</code>, <code>resize</code>, <code>number</code>, and <code>compress</code>.</p></div>
-      </details>
-    </div>
-  </section>
-
-  <nav class="related" aria-label="Related guides">
-    <a href="../redact-pdf/"><strong>Permanent PDF Redaction</strong><span>Strip glyphs, vector paths, pixels, and metadata for real.</span></a>
-    <a href="../ocr-pdf/"><strong>Offline PDF OCR</strong><span>Turn scans into selectable text on-device with zero uploads.</span></a>
-    <a href="../cli-mcp/"><strong>CLI &amp; MCP Server</strong><span>66 headless subcommands and local agent tooling.</span></a>
-  </nav>
-
-  <section class="cta-band" aria-label="Get Darkline">
-    <div>
-      <h2>Edit your next PDF without uploading a byte.</h2>
-      <p>Free and open source forever on macOS, Windows, Linux, and the web.</p>
-    </div>
-    <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
-      <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
-      <!--/app-->
-    </div>
-  </section>
+<span class="c"># Fill a form, then flatten it</span>
+darkline form fill contract.pdf --set ClientName="Acme Corp" -o contract-filled.pdf
+darkline form flatten contract-filled.pdf -o contract-final.pdf</code></pre>
+    </section>
+    <section class="qa">
+      <h2>Questions</h2>
+      <h3>Does Darkline really edit the text, or paint over it?</h3>
+      <p>It edits the text. The letters you change are rewritten inside the page, and the letters around them keep their original codes and spacing.</p>
+      <h3>What happens if the font is missing a letter I type?</h3>
+      <p>Darkline first looks for the letter in other copies of the same typeface in the document. If none has it, it uses a font of matching width from your system or its own set, and tells you.</p>
+      <h3>Are my files uploaded?</h3>
+      <p>No. The desktop apps and the browser app open and edit files on your device. Nothing is sent to Anomaly.</p>
+    </section>
+  </div>
 </main>
-
 <footer class="site-footer">
   <nav class="site-footer__links" aria-label="More about Darkline">
-    <a href="../">Home</a>
     <a href="../features/">Features</a>
     <a href="../edit-pdf/">Edit PDF</a>
     <a href="../redact-pdf/">Redact PDF</a>
@@ -383,13 +251,10 @@ darkline form contract.pdf set "ClientName" "Acme Corp" --flatten -o contract-si
     <!--app-->
     <a href="../app/">Web app</a>
     <!--/app-->
-    <a href="../index.md">index.md</a>
-    <a href="../llms.txt">llms.txt</a>
-    <a href="../llms-full.txt">llms-full.txt</a>
   </nav>
   <div class="copyright">
     <img src="../brand/anomaly-signature-ink.svg" alt="" aria-hidden="true" width="163" height="72">
-    <p>&copy;2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
+    <p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
   </div>
 </footer>
 </body>

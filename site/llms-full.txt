@@ -8,7 +8,7 @@
 <!--/app-->
 - Source Repository: https://github.com/anomalyco/darkline
 - License: MIT OR Apache-2.0
-- Current Release Version: 1.0.0
+- Current Release Version: 1.4.0
 - Maker: Anomaly Innovations, Inc. (https://anoma.ly)
 - Contact: help@anoma.ly
 
@@ -16,7 +16,7 @@
 
 ## 1. Core Principles
 
-1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, the 66-command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
+1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 80 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
 2. **100% local-first**: Opening, rendering, searching, editing, annotating, filling forms, signing, redacting, scanning, OCR, and exporting execute strictly on the user's device in Rust or in-tab WebAssembly. Darkline has no cloud PDF-processing backend.
 3. **Zero built-in AI bloat**: Darkline has no built-in chat sidebar, no summarizer, and makes zero remote AI model calls.
 4. **First-class agent & developer automation**: Built headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`, `reader-mcp`). Everything the app can do is available via the `darkline` CLI with versioned JSON schemas (`reader.<name>/1`) and via an opt-in local MCP server (`darkline mcp` or desktop `--mcp`) for OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients.
@@ -72,6 +72,21 @@
 - Literal, regex, and structured pattern search (`email`, `phone`, `iban`, `card`, `date`, `url`) in one file or across folders (`darkline grep`).
 - Interactive ISO 32000 3D annotations supporting ECMA-363 U3D and ISO 14739-1 PRC (PDF 2.0) decoded lazily, plus embedded audio, video, and file attachments.
 
+### Reading, Tabs & Plugins (1.1 to 1.4)
+- Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
+- Dark pages: light text on dark paper for reading, photos keep their colours, saving and printing use the original.
+- A touch reader for phone browsers with a selection loupe and inline form filling.
+- Open PDFs reload when another app rewrites or replaces them. With unsaved changes, Darkline asks first (Save a copy, Save anyway, Discard changes).
+- Drawing tools: freehand, line, arrow, rectangle and ellipse, line width 1 to 8 pt, Shift snapping (an ellipse becomes a circle), a rotate handle, and end handles for lines and arrows (`darkline annotate move --rotate DEG` or `--start X,Y --end X,Y`).
+- Local plugins (`plugin.toml`) run on isolated workers with explicit capability grants and no network access; they add commands, sidebar panels, tools, selection actions, exports, page lenses, overlays and vector stamps (`darkline plugin`).
+
+### Certificate Signatures & PAdES (1.4)
+- Sign copies with PKCS#12, PEM, DER, macOS Keychain, Windows Personal store or PKCS#11 certificates, PAdES B-B, B-T, B-LT and B-LTA, as approval or certification signatures, visible or invisible, keeping earlier signatures intact (`darkline sign`, `darkline certs`).
+- Verify signer trust, timestamps, validation evidence and permissions in the Signatures panel or with `darkline verify` / `darkline signatures`; extract the exact signed revision (`darkline verify --signed-version N`) and compare it with the current document in Split View.
+- Signing is offline by default; a timestamp server (`--tsa`) receives only the signature hash (B-LTA also the document hash). Revocation data for B-LT and B-LTA comes from local CRL and OCSP files (`--crl`, `--ocsp`, DER), embedded in the document security store; nothing is fetched for it.
+- The signing library (`reader-sign`) also accepts a caller-managed key, such as one in a remote signing service: the caller signs the digest and the result is checked against the certificate before timestamping or writing.
+- `darkline mcp` can sign only with one certificate named by `--allow-signing <SHA256>`.
+
 ### Real In-Place PDF Text Editing (%SITE_URL%/edit-pdf/)
 - Edits PDF text directly inside content streams rather than painting whiteout boxes over old text.
 - Preserves untouched glyphs, character codes, and kerning before and after the edit.
@@ -109,18 +124,19 @@
 
 ---
 
-## 4. Complete `darkline` CLI Reference (66 Subcommands)
+## 4. Complete `darkline` CLI Reference (80 Commands)
 
 Page: %SITE_URL%/cli-mcp/
 
 All commands support `--json` with versioned schemas (`reader.<name>/1`), uniform page ranges (`--pages 1,3-5`), and structured exit codes.
 
-- **Inspect (18)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `commands`, `schema`
-- **Extract, Search & OCR (8)**: `text`, `words`, `chars`, `export`, `search`, `find`, `grep`, `ocr`
-- **Render & Compare (4)**: `render`, `print`, `diff`, `textdiff`
+- **Inspect (17)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `standards`
+- **Extract, Search & OCR (9)**: `text`, `words`, `chars`, `export`, `search`, `find`, `grep`, `ocr`, `textdiff`
+- **Render & Compare (3)**: `render`, `print`, `diff`
 - **Edit, Forms, Redact & Scan (16)**: `edit-text`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`
-- **Assemble, Optimize & Security (18)**: `merge`, `split`, `pages`, `rotate`, `crop`, `resize`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
-- **Automation & Agents (2)**: `batch`, `mcp`
+- **Assemble, Optimize & Security (26)**: `merge`, `split`, `pages`, `rotate`, `crop`, `resize`, `nup`, `booklet`, `margins`, `header-footer`, `watermarks`, `greyscale`, `pdfa`, `accessibility-repair`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
+- **Signatures (4)**: `sign`, `verify`, `signatures`, `certs`
+- **Automation & Agents (5)**: `commands`, `schema`, `plugin`, `batch`, `mcp`
 
 ### Common CLI Examples
 
@@ -134,7 +150,7 @@ darkline export report.pdf --to docx -o report.docx
 darkline export report.pdf --to xlsx -o report.xlsx
 
 # Edit text in place preserving original embedded fonts
-darkline edit-text invoice.pdf -p 1 --match "Net 30" --to "Net 15" -o invoice-new.pdf
+darkline edit-text invoice.pdf --page 1 --match "Net 30" --text "Net 15" -o invoice-new.pdf
 
 # Permanently redact PII patterns and hidden metadata with verification
 darkline redact filing.pdf --pattern email --pattern iban --remove-hidden -o filing-redacted.pdf --json
@@ -146,7 +162,7 @@ darkline ocr scan.pdf --pages 1-5 --json
 darkline diff v1.pdf v2.pdf --json
 
 # Stream parallel commands in one process via JSON Lines
-printf '%s\n' '{"id":"1","cmd":["info","a.pdf"]}' '{"id":"2","cmd":["text","a.pdf","-p","1"]}' | darkline batch
+printf '%s\n' '{"id":"1","args":["info","a.pdf"]}' '{"id":"2","args":["text","a.pdf","-p","1"]}' | darkline batch
 ```
 
 ---

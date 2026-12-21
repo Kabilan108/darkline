@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>PDF CLI &amp; MCP Server for Agents — 66 Subcommands | Darkline</title>
-<meta name="description" content="Automate PDFs with Darkline's 66-command Rust CLI, parallel JSONL batch runner, versioned JSON schemas, and built-in local MCP server for OpenCode, Claude, Cursor, and Codex.">
-<meta name="theme-color" content="#f3eee4">
+<title>PDF command line and MCP server | Darkline</title>
+<meta name="description" content="80 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself.">
+<meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/cli-mcp/" />
 <link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
@@ -17,8 +18,8 @@
 <meta property="og:site_name" content="Darkline" />
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/cli-mcp/" />
-<meta property="og:title" content="PDF CLI &amp; MCP Server for Agents — 66 Subcommands | Darkline" />
-<meta property="og:description" content="Automate PDFs with Darkline's 66-command Rust CLI, parallel JSONL batch runner, versioned JSON schemas, and built-in local MCP server for OpenCode, Claude, Cursor, and Codex." />
+<meta property="og:title" content="PDF command line and MCP server | Darkline" />
+<meta property="og:description" content="80 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -27,8 +28,8 @@
 <meta property="og:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
-<meta name="twitter:title" content="PDF CLI &amp; MCP Server for Agents — 66 Subcommands | Darkline" />
-<meta name="twitter:description" content="Automate PDFs with Darkline's 66-command Rust CLI, parallel JSONL batch runner, versioned JSON schemas, and built-in local MCP server for OpenCode, Claude, Cursor, and Codex." />
+<meta name="twitter:title" content="PDF command line and MCP server | Darkline" />
+<meta name="twitter:description" content="80 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -39,17 +40,30 @@
       "@type": "WebPage",
       "@id": "%SITE_URL%/cli-mcp/#webpage",
       "url": "%SITE_URL%/cli-mcp/",
-      "name": "PDF CLI & MCP Server for Agents — 66 Subcommands | Darkline",
-      "description": "Headless 66-command Rust PDF CLI with JSONL batching and built-in local MCP server for AI coding agents, with zero built-in AI bloat.",
-      "isPartOf": { "@id": "%SITE_URL%/#website" },
-      "about": { "@id": "%SITE_URL%/#software" }
+      "name": "PDF command line and MCP server | Darkline",
+      "description": "80 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself.",
+      "isPartOf": {
+        "@id": "%SITE_URL%/#website"
+      },
+      "about": {
+        "@id": "%SITE_URL%/#software"
+      }
     },
     {
       "@type": "BreadcrumbList",
       "itemListElement": [
-        { "@type": "ListItem", "position": 1, "name": "Darkline", "item": "%SITE_URL%/" },
-        { "@type": "ListItem", "position": 2, "name": "Features", "item": "%SITE_URL%/features/" },
-        { "@type": "ListItem", "position": 3, "name": "CLI & MCP", "item": "%SITE_URL%/cli-mcp/" }
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Darkline",
+          "item": "%SITE_URL%/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "CLI & MCP",
+          "item": "%SITE_URL%/cli-mcp/"
+        }
       ]
     },
     {
@@ -57,34 +71,26 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Why does Darkline have an MCP server if it has no built-in AI features?",
+          "name": "Why an MCP server, without AI features?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Darkline refuses to bloat a fast PDF viewer with a chat sidebar, hidden prompts, or cloud model subscriptions. Instead, it exposes clean, deterministic PDF tools through a 66-command CLI and an opt-in local MCP server so you can drive Darkline from your own coding agent (OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients) whenever you choose."
+            "text": "Darkline doesn’t include a chat or a model. It offers its tools to an agent you already use, when you choose to connect one."
           }
         },
         {
           "@type": "Question",
-          "name": "How does darkline mcp protect my filesystem and passwords from untrusted PDFs?",
+          "name": "Should I connect to files or to the open app?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "darkline mcp confines reads and writes to directories listed with --root (or the client's roots, or the working directory by default), passes arguments strictly as values (--flag=value) so untrusted strings cannot inject flags, accepts encrypted PDF passwords from a local --password-file so secrets stay out of model context, and blocks arbitrary network scanners unless --allow-any-scanner is set."
+            "text": "darkline mcp works on files in the folders you allow, for scripts and pipelines. --mcp connects an agent to the open app, so it works with the documents you have open."
           }
         },
         {
           "@type": "Question",
-          "name": "What is the difference between darkline mcp and desktop --mcp?",
+          "name": "Is the JSON output stable?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "darkline mcp runs headless against PDF files on disk inside your configured roots—ideal for automation, CI, and file pipelines. Running the desktop binary with --mcp (once enabled in Settings -> Agents) relays over a local loopback socket or named pipe to your live desktop window so an agent can inspect open tabs, navigate, highlight, edit, and undo alongside you."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Are CLI JSON outputs stable and self-describing?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. Every command supports --json with versioned schemas (reader.<name>/1). Run darkline commands to discover all subcommands and flags, darkline schema <name> to print the exact JSON Schema, and darkline batch to execute many commands in parallel over JSON Lines in a single process."
+            "text": "Yes. Each format has a name and a version, such as reader.info/1, and darkline schema prints its JSON Schema."
           }
         }
       ]
@@ -93,325 +99,184 @@
 }
 </script>
 <style>
-:root{
-  --paper:#f3eee4;--surface:#faf7f0;--ink:#121118;--soft:rgba(18,17,24,.66);--muted:rgba(18,17,24,.5);
-  --line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--red:#b3131d;--red-wash:rgba(179,19,29,.07);
-  --code-bg:#16151d;--code-fg:#f3eee4;--code-muted:#a4a0b0;
-  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
-}
+:root{--paper:#f3eee4;--ink:#121118;--soft:rgba(18,17,24,.62);--line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--wash:rgba(18,17,24,.04);--red:#b3131d;color-scheme:light dark;}
+@media (prefers-color-scheme:dark){:root{--paper:#16151a;--ink:#f3eee4;--soft:rgba(243,238,228,.64);--line:rgba(243,238,228,.13);--line-strong:rgba(243,238,228,.26);--wash:rgba(243,238,228,.05);--red:#e0575f;}.wordmark .word,.copyright img{filter:invert(1);}}
 *{box-sizing:border-box;}
-html{background:var(--paper);color:var(--ink);-webkit-text-size-adjust:100%;scroll-behavior:smooth;}
-body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip;}
+html{background:var(--paper);-webkit-text-size-adjust:100%;}
+body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip;}
 a{color:inherit;text-decoration:none;}
-a:focus-visible,button:focus-visible,summary:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;border-radius:4px;}
-code{font-family:var(--mono);font-size:.86em;padding:1px 5px;border-radius:5px;background:rgba(18,17,24,.065);color:var(--ink);}
-pre code{padding:0;background:none;color:inherit;font-size:.84rem;}
-
-.wrap{width:min(100% - 2.5rem,66rem);margin:0 auto;}
-.header{display:flex;align-items:center;justify-content:space-between;gap:1rem 1.5rem;flex-wrap:wrap;width:min(100% - 2.5rem,76rem);margin:0 auto;padding:clamp(1.25rem,3vh,2.2rem) 0 1.25rem;border-bottom:1px solid var(--line);}
-.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;flex:none;}
+h1,h2,h3,p{margin:0;}
+a:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+code{font-size:.88em;}
+.header{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:88rem;margin:0 auto;padding:clamp(1.5rem,4vh,2.75rem) clamp(1.25rem,4vw,4rem) 0;}
+.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;}
 .wordmark img{display:block;}
 .wordmark .word{height:20px;width:auto;}
-.nav{display:flex;align-items:center;gap:.45rem 1.15rem;flex-wrap:wrap;}
-.nav a{font-size:.85rem;font-weight:520;color:var(--soft);padding:.25rem 0;transition:color .16s ease;white-space:nowrap;}
-.nav a:hover,.nav a[aria-current="page"]{color:var(--ink);}
-.nav a[aria-current="page"]{box-shadow:inset 0 -2px 0 var(--red);}
-.nav .gh{display:inline-flex;align-items:center;gap:.4rem;}
-.nav .gh svg{width:1rem;height:1rem;fill:currentColor;}
-
-.crumbs{margin:1.75rem 0 0;font:500 .78rem/1.4 var(--mono);color:var(--muted);}
-.crumbs ol{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;list-style:none;margin:0;padding:0;}
-.crumbs li+li::before{content:"/";margin-right:.45rem;opacity:.5;}
-.crumbs a:hover{color:var(--ink);}
-
-.hero{padding:1.75rem 0 2.5rem;}
-.eyebrow{margin:0 0 .85rem;font:600 .76rem/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--red);}
-h1{margin:0;max-width:22ch;font-size:clamp(2.1rem,4.3vw,3.35rem);line-height:1.06;font-weight:660;letter-spacing:-.035em;text-wrap:balance;}
-.lede{margin:1.1rem 0 0;max-width:60ch;color:var(--soft);font-size:clamp(1.02rem,1.45vw,1.15rem);line-height:1.62;text-wrap:pretty;}
-.actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1.75rem;}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:44px;padding:0 1.25rem;border-radius:10px;font-size:.92rem;font-weight:580;border:1px solid var(--line-strong);transition:background-color .16s ease,transform .15s ease,border-color .16s ease;}
-.btn.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
-.btn.primary:hover{background:#000;transform:translateY(-1px);}
-.btn.secondary{background:var(--surface);color:var(--ink);}
-.btn.secondary:hover{border-color:var(--ink);background:#fff;}
-
-.specs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem;margin-top:2.25rem;}
-.spec{padding:1.05rem 1.15rem;border:1px solid var(--line);border-top:2px solid var(--ink);border-radius:12px;background:var(--surface);}
-.spec dt{font:600 .72rem/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
-.spec dd{margin:.35rem 0 0;font-size:.96rem;font-weight:620;color:var(--ink);line-height:1.35;}
-
-.sec{padding:3rem 0 0;}
-.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.35rem;padding-bottom:.75rem;border-bottom:1px solid var(--line);}
-.sec-head h2{margin:0;font-size:clamp(1.4rem,2.4vw,1.9rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.sec-head p{margin:0;max-width:48ch;color:var(--soft);font-size:.94rem;}
-
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18.5rem),1fr));gap:1rem;}
-.card{display:flex;flex-direction:column;gap:.55rem;padding:1.35rem 1.4rem;border:1px solid var(--line);border-radius:14px;background:var(--surface);}
-.card .tag{font:600 .72rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--red);}
-.card h3{margin:0;font-size:1.08rem;line-height:1.28;font-weight:640;letter-spacing:-.015em;}
-.card p{margin:0;color:var(--soft);font-size:.93rem;line-height:1.58;}
-.pills{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.3rem;}
-.pills code{font-size:.78rem;padding:2px 6px;}
-
-.codegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:1rem;}
-.codegrid pre code{font-size:.78rem;}
-.codeblock{border-radius:14px;background:var(--code-bg);color:var(--code-fg);overflow:hidden;border:1px solid rgba(18,17,24,.18);}
-.codeblock__bar{display:flex;align-items:center;justify-content:space-between;padding:.65rem 1.1rem;border-bottom:1px solid rgba(243,238,228,.1);font:500 .76rem/1 var(--mono);color:var(--code-muted);}
-.codeblock pre{margin:0;padding:1.1rem 1.2rem;overflow-x:auto;line-height:1.58;}
-
-.faq{display:flex;flex-direction:column;gap:.65rem;}
-.faq-item{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;}
-.faq-item summary{display:block;position:relative;padding:1.05rem 2.75rem 1.05rem 1.25rem;font-weight:610;font-size:.98rem;line-height:1.45;cursor:pointer;list-style:none;}
-.faq-item summary::-webkit-details-marker{display:none;}
-.faq-item summary::after{content:"+";position:absolute;right:1.25rem;top:50%;transform:translateY(-50%);font:500 1.2rem/1 var(--mono);color:var(--red);}
-.faq-item[open] summary::after{content:"-";}
-.faq-body{padding:0 1.25rem 1.15rem;color:var(--soft);font-size:.94rem;line-height:1.62;}
-.faq-body p{margin:0;}
-
-.related{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.85rem;margin-top:2.75rem;}
-.related a{display:flex;flex-direction:column;gap:.25rem;padding:1.05rem 1.15rem;border:1px solid var(--line);border-radius:12px;background:var(--surface);transition:border-color .16s ease;}
-.related a:hover{border-color:var(--ink);}
-.related strong{font-size:.95rem;font-weight:630;}
-.related span{font-size:.84rem;color:var(--soft);}
-
-.cta-band{margin-top:2.75rem;padding:2rem clamp(1.25rem,4vw,2.5rem);border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:1.25rem 2rem;flex-wrap:wrap;}
-.cta-band h2{margin:0;font-size:clamp(1.3rem,2.3vw,1.7rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.cta-band p{margin:.4rem 0 0;color:var(--soft);font-size:.95rem;max-width:46ch;}
-.cta-band .actions{margin-top:0;}
-
-.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,56rem);margin:3.5rem auto 0;padding:2.25rem 1rem 3.5rem;border-top:1px solid var(--line);}
-.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.2rem;color:var(--soft);font-size:.82rem;line-height:1.5rem;}
+.header__nav{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;justify-content:flex-end;}
+.header__link,.header__github{color:var(--soft);font-size:.82rem;font-weight:500;transition:color .16s ease;border-radius:.35rem;}
+.header__link:hover,.header__github:hover,.header__link[aria-current="page"]{color:var(--ink);}
+.header__github{display:inline-flex;align-items:center;gap:.45rem;}
+.header__github svg{width:1rem;height:1rem;fill:currentColor;}
+.intro{display:flex;flex-direction:column;align-items:center;gap:1rem;padding:clamp(2.5rem,8vh,5.5rem) 1.25rem 0;text-align:center;}
+h1{max-width:20ch;font-size:clamp(2.2rem,4.4vw,3.6rem);line-height:1.02;font-weight:650;letter-spacing:-.04em;text-wrap:balance;}
+.lede{max-width:47ch;color:var(--soft);font-size:clamp(1rem,1.45vw,1.12rem);line-height:1.65;text-wrap:pretty;}
+.lede a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:.6rem;}
+.button{display:inline-flex;align-items:center;height:40px;padding:0 16px;border:1px solid var(--line-strong);border-radius:9px;font-size:14px;font-weight:540;transition:background-color .16s ease;}
+.button:hover{background:var(--wash);}
+.button.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.button.primary:hover{background:var(--ink);opacity:.88;}
+.doc{width:min(100% - 2.5rem,44rem);margin:0 auto;}
+.doc section{margin-top:clamp(3.5rem,8vh,5rem);}
+h2{font-size:1.375rem;line-height:1.25;font-weight:650;letter-spacing:-.02em;text-wrap:balance;}
+h2+*{margin-top:.85rem;}
+.doc p{color:var(--soft);line-height:1.65;text-wrap:pretty;}
+.doc p+*,.doc pre+*,.doc .list+*{margin-top:1rem;}
+.doc p code,.doc dd code,.doc li code{color:var(--ink);}
+.doc p a,.doc dd a,.doc li a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.list{margin-bottom:0;border-top:1px solid var(--line);}
+.list>div{display:grid;grid-template-columns:10.5rem minmax(0,1fr);gap:.3rem 1.5rem;padding:.95rem 0;border-bottom:1px solid var(--line);}
+.list dt{font-size:.94rem;font-weight:600;line-height:1.6;}
+.list dd{margin:0;color:var(--soft);font-size:.94rem;line-height:1.6;text-wrap:pretty;}
+.list dd p{color:inherit;line-height:inherit;}
+.list dd p+p{margin-top:.4rem;}
+.list dd b{color:var(--ink);font-weight:600;}
+pre{margin-bottom:0;padding:14px 16px;overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--wash);color:var(--ink);font-size:12.5px;line-height:1.65;}
+pre .c{color:var(--soft);}
+.commands dd code{display:inline-block;margin-right:.75em;}
+.qa h3{margin-top:1.6rem;font-size:1rem;line-height:1.45;font-weight:600;}
+.qa h3+p{margin-top:.35rem;}
+.updated{color:var(--soft);font-size:.8125rem;}
+.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,42.5rem);margin:0 auto;padding:clamp(4rem,10vh,6rem) 1.1rem 4rem;}
+.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.15rem;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .site-footer__links a{transition:color .16s ease;}
 .site-footer__links a:hover{color:var(--ink);}
-.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;text-align:center;}
+.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .copyright img{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:.14;}
-.copyright p{position:relative;margin:0;}
+.copyright p{position:relative;}
 .copyright a{text-decoration:underline rgba(18,17,24,.25);text-underline-offset:2px;}
 .copyright a:hover{color:var(--ink);}
-
-@media (max-width:48rem){.specs{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media (max-width:36rem){.wrap,.header{width:min(100% - 1.75rem,66rem);}.specs{grid-template-columns:1fr;}.hero{padding-top:1.25rem;}}
+@media (max-width:39rem){.intro{padding-top:2rem;}.lede{max-width:32ch;font-size:1rem;line-height:1.55;}.list>div{grid-template-columns:1fr;}}
+@media (max-width:34rem){.header{gap:.75rem;}.header__nav{gap:.85rem;}.header__link--hide-sm{display:none;}}
 </style>
 </head>
 <body>
 <header class="header">
   <a class="wordmark" href="../" aria-label="Darkline home"><img src="../brand/icon.svg" width="28" height="28" alt=""><img class="word" src="../brand/wordmark-tight-ink.svg" width="94" height="20" alt="Darkline"></a>
-  <nav class="nav" aria-label="Primary">
-    <a href="../features/">Features</a>
-    <a href="../edit-pdf/">Edit PDF</a>
-    <a href="../redact-pdf/">Redact</a>
-    <a href="../ocr-pdf/">OCR</a>
-    <a href="../cli-mcp/" aria-current="page">CLI &amp; MCP</a>
-    <a href="../security/">Security</a>
-    <a class="gh" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  <nav class="header__nav" aria-label="Primary">
+    <a class="header__link" href="../features/">Features</a>
+    <a class="header__link header__link--hide-sm" href="../cli-mcp/" aria-current="page">CLI &amp; MCP</a>
+    <a class="header__link header__link--hide-sm" href="../security/">Security</a>
+    <a class="header__github" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
   </nav>
 </header>
-
-<main class="wrap">
-  <nav class="crumbs" aria-label="Breadcrumb">
-    <ol>
-      <li><a href="../">Darkline</a></li>
-      <li><a href="../features/">Features</a></li>
-      <li aria-current="page">CLI &amp; MCP</li>
-    </ol>
-  </nav>
-
-  <section class="hero">
-    <p class="eyebrow">Headless CLI &amp; MCP Server</p>
-    <h1>66 PDF commands and a built-in MCP server—with zero built-in AI bloat.</h1>
-    <p class="lede">Darkline is built headless-first in Rust. Everything the desktop viewer can do is a fast <code>darkline</code> subcommand with versioned JSON schemas, parallel JSONL batch pipelines, and a local Model Context Protocol (MCP) server for OpenCode, Claude Desktop, Cursor, and Codex.</p>
+<main>
+  <div class="intro">
+    <h1>PDFs from the command line.</h1>
+    <p class="lede">Everything Darkline does is a command. Output is JSON when you ask for it, and an MCP server gives an agent you run yourself the same tools. Darkline has no AI of its own.</p>
     <div class="actions">
-      <a class="btn primary" href="../">Install Darkline CLI</a>
+      <a class="button primary" href="../">Download</a>
       <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
+      <a class="button" href="../app/">Open in browser</a>
       <!--/app-->
-      <a class="btn secondary" href="../llms-full.txt">Read llms-full.txt</a>
     </div>
-    <dl class="specs" aria-label="CLI and MCP highlights">
-      <div class="spec"><dt>Subcommands</dt><dd>66 headless commands, zero UI deps</dd></div>
-      <div class="spec"><dt>Pipelines</dt><dd>Parallel JSONL streaming via <code>batch</code></dd></div>
-      <div class="spec"><dt>MCP Modes</dt><dd>Headless <code>darkline mcp</code> + live <code>--mcp</code></dd></div>
-      <div class="spec"><dt>Security</dt><dd><code>--root</code> confinement &amp; <code>--password-file</code></dd></div>
-    </dl>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Install in one command</h2>
-      <p>The installer verifies release checksums and installs both the desktop app and the <code>darkline</code> binary.</p>
-    </div>
-    <div class="codeblock">
-      <div class="codeblock__bar"><span>macOS / Linux shell &amp; Windows PowerShell</span><span>install</span></div>
-      <pre><code># macOS and Linux
+  </div>
+  <div class="doc">
+    <section>
+      <h2>Install</h2>
+<pre><code><span class="c"># macOS and Linux</span>
 curl -fsSL https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-sh | sh
 
-# Windows (PowerShell)
+<span class="c"># Windows PowerShell</span>
 irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</code></pre>
-    </div>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>All 66 CLI subcommands by workflow</h2>
-      <p>Generated from shared Rust core crates with no UI dependencies, uniform page ranges, and versioned JSON schemas (<code>reader.&lt;name&gt;/1</code>).</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">Inspect (18)</span>
-        <h3>Structure, fonts, runs, forms, 3D &amp; scripts</h3>
-        <p>Inspect every object inside a PDF statically—including embedded JavaScript read without executing it.</p>
-        <div class="pills">
-          <code>info</code><code>outline</code><code>links</code><code>annotations</code><code>forms</code><code>scripts</code><code>attachments</code><code>media</code><code>fonts</code><code>runs</code><code>blocks</code><code>images</code><code>models</code><code>layers</code><code>destinations</code><code>labels</code><code>commands</code><code>schema</code>
-        </div>
-      </article>
-      <article class="card">
-        <span class="tag">Extract, Search &amp; OCR (8)</span>
-        <h3>Text, structured export, grep, and offline OCR</h3>
-        <p>Extract Markdown, Word, Excel, plain text, hOCR, words with bounding quads, or grep across folders.</p>
-        <div class="pills">
-          <code>text</code><code>words</code><code>chars</code><code>export</code><code>search</code><code>find</code><code>grep</code><code>ocr</code>
-        </div>
-      </article>
-      <article class="card">
-        <span class="tag">Render &amp; Compare (4)</span>
-        <h3>PNG/JPEG renders, print prep, and diff</h3>
-        <p>Render pages, thumbnails, contact sheets, or toggle PDF layers; run text and pixel diffs across revisions.</p>
-        <div class="pills">
-          <code>render</code><code>print</code><code>diff</code><code>textdiff</code>
-        </div>
-      </article>
-      <article class="card">
-        <span class="tag">Edit, Forms &amp; Redact (16)</span>
-        <h3>Content-stream edits, annotations, and redaction</h3>
-        <p>Edit text runs and blocks, find-and-replace patterns, manipulate images, draw artwork, author forms and scripts, and verify redactions.</p>
-        <div class="pills">
-          <code>edit-text</code><code>replace</code><code>edit-image</code><code>add-text</code><code>add-image</code><code>draw</code><code>annotate</code><code>link</code><code>stamp</code><code>number</code><code>form</code><code>script</code><code>redact</code><code>create</code><code>images-to-pdf</code><code>scan</code>
-        </div>
-      </article>
-      <article class="card">
-        <span class="tag">Assemble &amp; Optimize (18)</span>
-        <h3>Pages, layers, metadata, repair, and AES-256</h3>
-        <p>Merge, split, rotate, crop, resize, compress, repair damaged cross-reference tables, encrypt, and configure viewer state.</p>
-        <div class="pills">
-          <code>merge</code><code>split</code><code>pages</code><code>rotate</code><code>crop</code><code>resize</code><code>compress</code><code>optimize</code><code>repair</code><code>encrypt</code><code>decrypt</code><code>metadata</code><code>layer</code><code>attach</code><code>dest</code><code>page-labels</code><code>viewer</code><code>transition</code>
-        </div>
-      </article>
-      <article class="card">
-        <span class="tag">Automation &amp; Agents (2)</span>
-        <h3>Parallel JSONL batching and MCP server</h3>
-        <p>Stream hundreds of commands in parallel inside a single process, or serve every tool over JSON-RPC stdio MCP.</p>
-        <div class="pills">
-          <code>batch</code><code>mcp</code>
-        </div>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Connect your AI coding agent via MCP</h2>
-      <p>Tools and schemas are derived directly from the CLI's command definitions so the two never drift.</p>
-    </div>
-    <div class="codegrid">
-      <div class="codeblock">
-        <div class="codeblock__bar"><span>Headless MCP server (JSON config)</span><span>mcpServers</span></div>
-        <pre><code>{
+      <p>The script installs the app and the <code>darkline</code> command, and checks every download against the release’s checksums.</p>
+    </section>
+    <section>
+      <h2>Commands</h2>
+      <p>80 commands share the app’s engine and take the same page ranges. Each one prints JSON with <code>--json</code>, in a versioned format you can look up with <code>darkline schema</code>.</p>
+      <dl class="list commands">
+        <div><dt>Inspect</dt><dd><code>info</code> <code>outline</code> <code>links</code> <code>annotations</code> <code>forms</code> <code>scripts</code> <code>attachments</code> <code>media</code> <code>fonts</code> <code>runs</code> <code>blocks</code> <code>images</code> <code>models</code> <code>layers</code> <code>destinations</code> <code>labels</code> <code>standards</code></dd></div>
+        <div><dt>Text and search</dt><dd><code>text</code> <code>words</code> <code>chars</code> <code>export</code> <code>search</code> <code>find</code> <code>grep</code> <code>ocr</code> <code>textdiff</code></dd></div>
+        <div><dt>Render and compare</dt><dd><code>render</code> <code>print</code> <code>diff</code></dd></div>
+        <div><dt>Edit</dt><dd><code>edit-text</code> <code>replace</code> <code>edit-image</code> <code>add-text</code> <code>add-image</code> <code>draw</code> <code>annotate</code> <code>link</code> <code>stamp</code> <code>number</code> <code>form</code> <code>script</code> <code>redact</code></dd></div>
+        <div><dt>Create and scan</dt><dd><code>create</code> <code>images-to-pdf</code> <code>scan</code></dd></div>
+        <div><dt>Pages and layout</dt><dd><code>merge</code> <code>split</code> <code>pages</code> <code>rotate</code> <code>crop</code> <code>resize</code> <code>nup</code> <code>booklet</code> <code>margins</code> <code>header-footer</code></dd></div>
+        <div><dt>The file</dt><dd><code>compress</code> <code>optimize</code> <code>repair</code> <code>encrypt</code> <code>decrypt</code> <code>metadata</code> <code>layer</code> <code>attach</code> <code>dest</code> <code>page-labels</code> <code>viewer</code> <code>transition</code> <code>greyscale</code> <code>pdfa</code> <code>accessibility-repair</code> <code>watermarks</code></dd></div>
+        <div><dt>Signatures</dt><dd><code>sign</code> <code>verify</code> <code>signatures</code> <code>certs</code></dd></div>
+        <div><dt>Automation</dt><dd><code>commands</code> <code>schema</code> <code>batch</code> <code>plugin</code> <code>mcp</code></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Agents</h2>
+      <p>An MCP server makes the commands available to an agent you run yourself, such as OpenCode, Claude, Cursor or Codex. There are two ways to connect.</p>
+      <dl class="list">
+        <div><dt>Files</dt><dd><code>darkline mcp</code> works on PDF files in the folders you allow.</dd></div>
+        <div><dt>The open app</dt><dd>The app’s <code>--mcp</code> option connects an agent to the Darkline window you have open, so it can read, search, highlight and edit alongside you. Switch it on in Settings, Agents.</dd></div>
+      </dl>
+<pre><code>{
   "mcpServers": {
     "darkline": {
       "command": "darkline",
-      "args": [
-        "mcp",
-        "--root", "/path/to/documents"
-      ]
+      "args": ["mcp", "--root", "/path/to/documents"]
     }
   }
 }</code></pre>
-      </div>
-      <div class="codeblock">
-        <div class="codeblock__bar"><span>Live desktop bridge (Codex TOML)</span><span>mcp_servers</span></div>
-        <pre><code># Enable Settings -> Agents in Darkline desktop first
-[mcp_servers.darkline]
-command = "/Applications/Darkline.app/Contents/MacOS/Darkline"
-args = ["--mcp"]</code></pre>
-      </div>
-    </div>
-  </section>
+    </section>
+    <section>
+      <h2>Limits for agents</h2>
+      <dl class="list">
+        <div><dt>Folders</dt><dd><code>darkline mcp</code> reads and writes only in the folders given with <code>--root</code>, or the client’s own folders.</dd></div>
+        <div><dt>Arguments</dt><dd>Values from a call are passed as values, so text from a document can’t turn into an option.</dd></div>
+        <div><dt>Passwords</dt><dd><code>--password-file</code> reads a document password from a file, so it never passes through the agent.</dd></div>
+        <div><dt>Signing</dt><dd>No call can sign until you name one certificate with <code>--allow-signing</code>.</dd></div>
+        <div><dt>Scanners</dt><dd>Calls reach only the scanners Darkline found on your network, unless you pass <code>--allow-any-scanner</code>.</dd></div>
+        <div><dt>The open app</dt><dd>The connection to the app stays on your computer, and is off until you switch it on.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Signing</h2>
+      <p><code>darkline sign</code> signs a copy with a certificate from a file, the macOS Keychain, the Windows certificate store or a smart card, and leaves the original untouched. Signing is offline unless you name a timestamp server. For long term signatures, revocation data comes from CRL and OCSP files you provide, and nothing is fetched for it.</p>
+<pre><code><span class="c"># Sign a copy for long term validation</span>
+darkline sign contract.pdf --p12 me.p12 --password-file key.txt \
+  --pades b-lt --tsa https://timestamp.example \
+  --crl issuer.crl --ocsp signer.ocsp -o contract-signed.pdf
 
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Batch pipelines and schema discovery</h2>
-      <p>No process startup overhead per file—pipe JSON Lines straight into <code>darkline batch</code>.</p>
-    </div>
-    <div class="codeblock">
-      <div class="codeblock__bar"><span>JSON discovery &amp; parallel JSONL batch</span><span>shell</span></div>
-      <pre><code># Discover every subcommand, flag, and schema name
+<span class="c"># Check every signature, and get the exact signed version</span>
+darkline verify contract-signed.pdf --json
+darkline verify contract-signed.pdf --signed-version 1 -o as-signed.pdf</code></pre>
+    </section>
+    <section>
+      <h2>Many files at once</h2>
+      <p><code>darkline batch</code> reads jobs as JSON Lines and runs them in parallel in one process, opening each document once.</p>
+<pre><code><span class="c"># What every command takes and prints</span>
 darkline commands --json
-
-# Print the JSON Schema for a command output
 darkline schema reader.info/1
 
-# Export a PDF into Markdown, Word, and Excel locally
+<span class="c"># Export to Markdown, Word and Excel</span>
 darkline export report.pdf --to md -o report.md
 darkline export report.pdf --to docx -o report.docx
 darkline export tables.pdf --to xlsx -o tables.xlsx
 
-# Run parallel jobs in one process over JSON Lines
+<span class="c"># Run several jobs at once</span>
 printf '%s\n' \
-  '{"id":"1","cmd":["info","a.pdf"]}' \
-  '{"id":"2","cmd":["diff","v1.pdf","v2.pdf"]}' \
+  '{"id":"1","args":["info","a.pdf"]}' \
+  '{"id":"2","args":["diff","v1.pdf","v2.pdf"]}' \
   | darkline batch</code></pre>
-    </div>
-  </section>
-
-  <section class="sec" id="faq">
-    <div class="sec-head">
-      <h2>Frequently asked questions</h2>
-      <p>How Darkline stays AI-free while giving developers and agents first-class PDF control.</p>
-    </div>
-    <div class="faq">
-      <details class="faq-item" open>
-        <summary>Why does Darkline have an MCP server if it has no built-in AI features?</summary>
-        <div class="faq-body"><p>Darkline refuses to bloat a fast PDF viewer with a chat sidebar, hidden prompts, or cloud model subscriptions. Instead, it exposes clean, deterministic PDF tools through a 66-command CLI and an opt-in local MCP server so you can drive Darkline from your own coding agent (OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients) whenever you choose.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>How does <code>darkline mcp</code> protect my filesystem and passwords from untrusted PDFs?</summary>
-        <div class="faq-body"><p><code>darkline mcp</code> confines reads and writes to directories listed with <code>--root</code> (or the client's roots, or the working directory by default), passes arguments strictly as values (<code>--flag=value</code>) so untrusted strings cannot inject flags, accepts encrypted PDF passwords from a local <code>--password-file</code> so secrets stay out of model context, and blocks arbitrary network scanners unless <code>--allow-any-scanner</code> is set.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>What is the difference between <code>darkline mcp</code> and desktop <code>--mcp</code>?</summary>
-        <div class="faq-body"><p><code>darkline mcp</code> runs headless against PDF files on disk inside your configured roots—ideal for automation, CI, and file pipelines. Running the desktop binary with <code>--mcp</code> (once enabled in Settings &rarr; Agents) relays over a local loopback socket or named pipe to your live desktop window so an agent can inspect open tabs, navigate, highlight, edit, and undo alongside you.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Are CLI JSON outputs stable and self-describing?</summary>
-        <div class="faq-body"><p>Yes. Every command supports <code>--json</code> with versioned schemas (<code>reader.&lt;name&gt;/1</code>). Run <code>darkline commands</code> to discover all subcommands and flags, <code>darkline schema &lt;name&gt;</code> to print the exact JSON Schema, and <code>darkline batch</code> to execute many commands in parallel over JSON Lines in a single process.</p></div>
-      </details>
-    </div>
-  </section>
-
-  <nav class="related" aria-label="Related guides">
-    <a href="../security/"><strong>Security Architecture</strong><span>Root confinement, loopback-only MCP, and CSP guarantees.</span></a>
-    <a href="../redact-pdf/"><strong>Permanent PDF Redaction</strong><span>Automate verified PII redaction in scripts and pipelines.</span></a>
-    <a href="../edit-pdf/"><strong>In-Place PDF Editing</strong><span>Edit content-stream text and forms from GUI or CLI.</span></a>
-  </nav>
-
-  <section class="cta-band" aria-label="Get Darkline">
-    <div>
-      <h2>Put a native Rust PDF engine in your terminal and MCP stack.</h2>
-      <p>Free, open source, single install script for macOS, Linux, and Windows.</p>
-    </div>
-    <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
-      <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
-      <!--/app-->
-    </div>
-  </section>
+    </section>
+    <section class="qa">
+      <h2>Questions</h2>
+      <h3>Why an MCP server, without AI features?</h3>
+      <p>Darkline doesn’t include a chat or a model. It offers its tools to an agent you already use, when you choose to connect one.</p>
+      <h3>Should I connect to files or to the open app?</h3>
+      <p><code>darkline mcp</code> works on files in the folders you allow, for scripts and pipelines. <code>--mcp</code> connects an agent to the open app, so it works with the documents you have open.</p>
+      <h3>Is the JSON output stable?</h3>
+      <p>Yes. Each format has a name and a version, such as <code>reader.info/1</code>, and <code>darkline schema</code> prints its JSON Schema.</p>
+    </section>
+  </div>
 </main>
-
 <footer class="site-footer">
   <nav class="site-footer__links" aria-label="More about Darkline">
-    <a href="../">Home</a>
     <a href="../features/">Features</a>
     <a href="../edit-pdf/">Edit PDF</a>
     <a href="../redact-pdf/">Redact PDF</a>
@@ -422,13 +287,10 @@ printf '%s\n' \
     <!--app-->
     <a href="../app/">Web app</a>
     <!--/app-->
-    <a href="../index.md">index.md</a>
-    <a href="../llms.txt">llms.txt</a>
-    <a href="../llms-full.txt">llms-full.txt</a>
   </nav>
   <div class="copyright">
     <img src="../brand/anomaly-signature-ink.svg" alt="" aria-hidden="true" width="163" height="72">
-    <p>&copy;2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
+    <p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
   </div>
 </footer>
 </body>

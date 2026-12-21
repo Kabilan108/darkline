@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Permanent PDF Redaction — Strip Text, Paths &amp; Pixels | Darkline</title>
-<meta name="description" content="Permanently redact sensitive PDF data locally with Darkline: strips underlying text glyphs, vector paths, image pixels, annotations, and hidden metadata, verified by re-extraction.">
-<meta name="theme-color" content="#f3eee4">
+<title>Redact PDFs permanently | Darkline</title>
+<meta name="description" content="Darkline removes redacted text, drawings and image pixels from a PDF, cleans hidden metadata, rewrites the file and checks that nothing is left. On your device.">
+<meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/redact-pdf/" />
 <link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
@@ -17,8 +18,8 @@
 <meta property="og:site_name" content="Darkline" />
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/redact-pdf/" />
-<meta property="og:title" content="Permanent PDF Redaction — Strip Text, Paths &amp; Pixels | Darkline" />
-<meta property="og:description" content="Permanently redact sensitive PDF data locally with Darkline: strips underlying text glyphs, vector paths, image pixels, annotations, and hidden metadata, verified by re-extraction." />
+<meta property="og:title" content="Redact PDFs permanently | Darkline" />
+<meta property="og:description" content="Darkline removes redacted text, drawings and image pixels from a PDF, cleans hidden metadata, rewrites the file and checks that nothing is left. On your device." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -27,8 +28,8 @@
 <meta property="og:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
-<meta name="twitter:title" content="Permanent PDF Redaction — Strip Text, Paths &amp; Pixels | Darkline" />
-<meta name="twitter:description" content="Permanently redact sensitive PDF data locally with Darkline: strips underlying text glyphs, vector paths, image pixels, annotations, and hidden metadata, verified by re-extraction." />
+<meta name="twitter:title" content="Redact PDFs permanently | Darkline" />
+<meta name="twitter:description" content="Darkline removes redacted text, drawings and image pixels from a PDF, cleans hidden metadata, rewrites the file and checks that nothing is left. On your device." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -39,17 +40,30 @@
       "@type": "WebPage",
       "@id": "%SITE_URL%/redact-pdf/#webpage",
       "url": "%SITE_URL%/redact-pdf/",
-      "name": "Permanent PDF Redaction — Strip Text, Paths & Pixels | Darkline",
-      "description": "True permanent PDF redaction that strips glyphs from content streams, clips vector paths, overwrites image pixels, scrubs hidden metadata, rewrites the entire file, and verifies removal.",
-      "isPartOf": { "@id": "%SITE_URL%/#website" },
-      "about": { "@id": "%SITE_URL%/#software" }
+      "name": "Redact PDFs permanently | Darkline",
+      "description": "Darkline removes redacted text, drawings and image pixels from a PDF, cleans hidden metadata, rewrites the file and checks that nothing is left. On your device.",
+      "isPartOf": {
+        "@id": "%SITE_URL%/#website"
+      },
+      "about": {
+        "@id": "%SITE_URL%/#software"
+      }
     },
     {
       "@type": "BreadcrumbList",
       "itemListElement": [
-        { "@type": "ListItem", "position": 1, "name": "Darkline", "item": "%SITE_URL%/" },
-        { "@type": "ListItem", "position": 2, "name": "Features", "item": "%SITE_URL%/features/" },
-        { "@type": "ListItem", "position": 3, "name": "Redact PDF", "item": "%SITE_URL%/redact-pdf/" }
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Darkline",
+          "item": "%SITE_URL%/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Redact PDF",
+          "item": "%SITE_URL%/redact-pdf/"
+        }
       ]
     },
     {
@@ -57,34 +71,34 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Why isn't drawing a black box over text real PDF redaction?",
+          "name": "Why isn’t a black box enough?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A black rectangle annotation or filled shape sits on top of the existing PDF content stream. Anyone can copy-paste the hidden text, search it, or remove the rectangle to read the original data. Real redaction must remove the underlying text glyphs, vector paths, image pixels, and prior file revisions."
+            "text": "A box drawn on top of a page hides the text from view only. The text is still in the file, so anyone can search it, copy it or remove the box."
           }
         },
         {
           "@type": "Question",
-          "name": "How does Darkline verify that redacted text is actually gone?",
+          "name": "How do I know the redaction worked?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "After rewriting the content streams, clipping vector paths, overwriting pixels, and performing a full non-incremental rewrite of the PDF, Darkline re-extracts text inside every redacted region to prove nothing remains. The CLI refuses to emit a silently incomplete redaction unless --allow-incomplete is passed."
+            "text": "After rewriting the file, Darkline extracts the text under every redacted area again. If anything readable is left, it tells you, and the CLI refuses to write the file unless you pass --allow-incomplete."
           }
         },
         {
           "@type": "Question",
-          "name": "Does Darkline remove redacted terms from bookmarks and XMP metadata?",
+          "name": "Does Darkline clean bookmarks and metadata?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Darkline flags matches found in bookmark titles, document properties, and XMP metadata, and with --remove-hidden removes those matches from hidden metadata structures as well."
+            "text": "It lists matches in bookmark titles, document properties and XMP metadata. With --remove-hidden, or the matching option in the app, it removes them as well."
           }
         },
         {
           "@type": "Question",
-          "name": "Can Darkline automatically find and redact emails, phone numbers, IBANs, or card numbers?",
+          "name": "Can Darkline find personal data for me?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Both the search tools and darkline redact support validated built-in patterns (--pattern email, phone, iban, card, date, url) as well as literal phrases, regular expressions, and explicit page coordinates."
+            "text": "Yes. It finds email addresses, phone numbers, IBANs, card numbers, dates and links, and checks each match, such as an IBAN’s check digits."
           }
         }
       ]
@@ -93,308 +107,141 @@
 }
 </script>
 <style>
-:root{
-  --paper:#f3eee4;--surface:#faf7f0;--ink:#121118;--soft:rgba(18,17,24,.66);--muted:rgba(18,17,24,.5);
-  --line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--red:#b3131d;--red-wash:rgba(179,19,29,.07);
-  --code-bg:#16151d;--code-fg:#f3eee4;--code-muted:#a4a0b0;
-  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
-}
+:root{--paper:#f3eee4;--ink:#121118;--soft:rgba(18,17,24,.62);--line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--wash:rgba(18,17,24,.04);--red:#b3131d;color-scheme:light dark;}
+@media (prefers-color-scheme:dark){:root{--paper:#16151a;--ink:#f3eee4;--soft:rgba(243,238,228,.64);--line:rgba(243,238,228,.13);--line-strong:rgba(243,238,228,.26);--wash:rgba(243,238,228,.05);--red:#e0575f;}.wordmark .word,.copyright img{filter:invert(1);}}
 *{box-sizing:border-box;}
-html{background:var(--paper);color:var(--ink);-webkit-text-size-adjust:100%;scroll-behavior:smooth;}
-body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip;}
+html{background:var(--paper);-webkit-text-size-adjust:100%;}
+body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip;}
 a{color:inherit;text-decoration:none;}
-a:focus-visible,button:focus-visible,summary:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;border-radius:4px;}
-code{font-family:var(--mono);font-size:.86em;padding:1px 5px;border-radius:5px;background:rgba(18,17,24,.065);color:var(--ink);}
-pre code{padding:0;background:none;color:inherit;font-size:.84rem;}
-
-.wrap{width:min(100% - 2.5rem,66rem);margin:0 auto;}
-.header{display:flex;align-items:center;justify-content:space-between;gap:1rem 1.5rem;flex-wrap:wrap;width:min(100% - 2.5rem,76rem);margin:0 auto;padding:clamp(1.25rem,3vh,2.2rem) 0 1.25rem;border-bottom:1px solid var(--line);}
-.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;flex:none;}
+h1,h2,h3,p{margin:0;}
+a:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+code{font-size:.88em;}
+.header{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:88rem;margin:0 auto;padding:clamp(1.5rem,4vh,2.75rem) clamp(1.25rem,4vw,4rem) 0;}
+.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;}
 .wordmark img{display:block;}
 .wordmark .word{height:20px;width:auto;}
-.nav{display:flex;align-items:center;gap:.45rem 1.15rem;flex-wrap:wrap;}
-.nav a{font-size:.85rem;font-weight:520;color:var(--soft);padding:.25rem 0;transition:color .16s ease;white-space:nowrap;}
-.nav a:hover,.nav a[aria-current="page"]{color:var(--ink);}
-.nav a[aria-current="page"]{box-shadow:inset 0 -2px 0 var(--red);}
-.nav .gh{display:inline-flex;align-items:center;gap:.4rem;}
-.nav .gh svg{width:1rem;height:1rem;fill:currentColor;}
-
-.crumbs{margin:1.75rem 0 0;font:500 .78rem/1.4 var(--mono);color:var(--muted);}
-.crumbs ol{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;list-style:none;margin:0;padding:0;}
-.crumbs li+li::before{content:"/";margin-right:.45rem;opacity:.5;}
-.crumbs a:hover{color:var(--ink);}
-
-.hero{padding:1.75rem 0 2.5rem;}
-.eyebrow{margin:0 0 .85rem;font:600 .76rem/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--red);}
-h1{margin:0;max-width:22ch;font-size:clamp(2.1rem,4.3vw,3.35rem);line-height:1.06;font-weight:660;letter-spacing:-.035em;text-wrap:balance;}
-.lede{margin:1.1rem 0 0;max-width:60ch;color:var(--soft);font-size:clamp(1.02rem,1.45vw,1.15rem);line-height:1.62;text-wrap:pretty;}
-.actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1.75rem;}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:44px;padding:0 1.25rem;border-radius:10px;font-size:.92rem;font-weight:580;border:1px solid var(--line-strong);transition:background-color .16s ease,transform .15s ease,border-color .16s ease;}
-.btn.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
-.btn.primary:hover{background:#000;transform:translateY(-1px);}
-.btn.secondary{background:var(--surface);color:var(--ink);}
-.btn.secondary:hover{border-color:var(--ink);background:#fff;}
-
-.specs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem;margin-top:2.25rem;}
-.spec{padding:1.05rem 1.15rem;border:1px solid var(--line);border-top:2px solid var(--red);border-radius:12px;background:var(--surface);}
-.spec dt{font:600 .72rem/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
-.spec dd{margin:.35rem 0 0;font-size:.96rem;font-weight:620;color:var(--ink);line-height:1.35;}
-
-.sec{padding:3rem 0 0;}
-.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.35rem;padding-bottom:.75rem;border-bottom:1px solid var(--line);}
-.sec-head h2{margin:0;font-size:clamp(1.4rem,2.4vw,1.9rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.sec-head p{margin:0;max-width:48ch;color:var(--soft);font-size:.94rem;}
-
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18.5rem),1fr));gap:1rem;}
-.card{display:flex;flex-direction:column;gap:.55rem;padding:1.35rem 1.4rem;border:1px solid var(--line);border-radius:14px;background:var(--surface);}
-.card .tag{font:600 .72rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--red);}
-.card h3{margin:0;font-size:1.08rem;line-height:1.28;font-weight:640;letter-spacing:-.015em;}
-.card p{margin:0;color:var(--soft);font-size:.93rem;line-height:1.58;}
-
-.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--surface);}
-table{width:100%;border-collapse:collapse;font-size:.91rem;text-align:left;min-width:32rem;}
-th,td{padding:.85rem 1rem;border-bottom:1px solid var(--line);vertical-align:top;}
-th{font:600 .75rem/1.3 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);background:rgba(18,17,24,.025);}
-tr:last-child td{border-bottom:0;}
-td strong{font-weight:620;color:var(--ink);}
-td{color:var(--soft);}
-
-.codeblock{border-radius:14px;background:var(--code-bg);color:var(--code-fg);overflow:hidden;border:1px solid rgba(18,17,24,.18);}
-.codeblock__bar{display:flex;align-items:center;justify-content:space-between;padding:.65rem 1.1rem;border-bottom:1px solid rgba(243,238,228,.1);font:500 .76rem/1 var(--mono);color:var(--code-muted);}
-.codeblock pre{margin:0;padding:1.1rem 1.2rem;overflow-x:auto;line-height:1.58;}
-
-.faq{display:flex;flex-direction:column;gap:.65rem;}
-.faq-item{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;}
-.faq-item summary{display:block;position:relative;padding:1.05rem 2.75rem 1.05rem 1.25rem;font-weight:610;font-size:.98rem;line-height:1.45;cursor:pointer;list-style:none;}
-.faq-item summary::-webkit-details-marker{display:none;}
-.faq-item summary::after{content:"+";position:absolute;right:1.25rem;top:50%;transform:translateY(-50%);font:500 1.2rem/1 var(--mono);color:var(--red);}
-.faq-item[open] summary::after{content:"-";}
-.faq-body{padding:0 1.25rem 1.15rem;color:var(--soft);font-size:.94rem;line-height:1.62;}
-.faq-body p{margin:0;}
-
-.related{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.85rem;margin-top:2.75rem;}
-.related a{display:flex;flex-direction:column;gap:.25rem;padding:1.05rem 1.15rem;border:1px solid var(--line);border-radius:12px;background:var(--surface);transition:border-color .16s ease;}
-.related a:hover{border-color:var(--ink);}
-.related strong{font-size:.95rem;font-weight:630;}
-.related span{font-size:.84rem;color:var(--soft);}
-
-.cta-band{margin-top:2.75rem;padding:2rem clamp(1.25rem,4vw,2.5rem);border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:1.25rem 2rem;flex-wrap:wrap;}
-.cta-band h2{margin:0;font-size:clamp(1.3rem,2.3vw,1.7rem);line-height:1.18;font-weight:650;letter-spacing:-.025em;}
-.cta-band p{margin:.4rem 0 0;color:var(--soft);font-size:.95rem;max-width:46ch;}
-.cta-band .actions{margin-top:0;}
-
-.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,56rem);margin:3.5rem auto 0;padding:2.25rem 1rem 3.5rem;border-top:1px solid var(--line);}
-.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.2rem;color:var(--soft);font-size:.82rem;line-height:1.5rem;}
+.header__nav{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;justify-content:flex-end;}
+.header__link,.header__github{color:var(--soft);font-size:.82rem;font-weight:500;transition:color .16s ease;border-radius:.35rem;}
+.header__link:hover,.header__github:hover,.header__link[aria-current="page"]{color:var(--ink);}
+.header__github{display:inline-flex;align-items:center;gap:.45rem;}
+.header__github svg{width:1rem;height:1rem;fill:currentColor;}
+.intro{display:flex;flex-direction:column;align-items:center;gap:1rem;padding:clamp(2.5rem,8vh,5.5rem) 1.25rem 0;text-align:center;}
+h1{max-width:20ch;font-size:clamp(2.2rem,4.4vw,3.6rem);line-height:1.02;font-weight:650;letter-spacing:-.04em;text-wrap:balance;}
+.lede{max-width:47ch;color:var(--soft);font-size:clamp(1rem,1.45vw,1.12rem);line-height:1.65;text-wrap:pretty;}
+.lede a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:.6rem;}
+.button{display:inline-flex;align-items:center;height:40px;padding:0 16px;border:1px solid var(--line-strong);border-radius:9px;font-size:14px;font-weight:540;transition:background-color .16s ease;}
+.button:hover{background:var(--wash);}
+.button.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.button.primary:hover{background:var(--ink);opacity:.88;}
+.doc{width:min(100% - 2.5rem,44rem);margin:0 auto;}
+.doc section{margin-top:clamp(3.5rem,8vh,5rem);}
+h2{font-size:1.375rem;line-height:1.25;font-weight:650;letter-spacing:-.02em;text-wrap:balance;}
+h2+*{margin-top:.85rem;}
+.doc p{color:var(--soft);line-height:1.65;text-wrap:pretty;}
+.doc p+*,.doc pre+*,.doc .list+*{margin-top:1rem;}
+.doc p code,.doc dd code,.doc li code{color:var(--ink);}
+.doc p a,.doc dd a,.doc li a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.list{margin-bottom:0;border-top:1px solid var(--line);}
+.list>div{display:grid;grid-template-columns:10.5rem minmax(0,1fr);gap:.3rem 1.5rem;padding:.95rem 0;border-bottom:1px solid var(--line);}
+.list dt{font-size:.94rem;font-weight:600;line-height:1.6;}
+.list dd{margin:0;color:var(--soft);font-size:.94rem;line-height:1.6;text-wrap:pretty;}
+.list dd p{color:inherit;line-height:inherit;}
+.list dd p+p{margin-top:.4rem;}
+.list dd b{color:var(--ink);font-weight:600;}
+pre{margin-bottom:0;padding:14px 16px;overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--wash);color:var(--ink);font-size:12.5px;line-height:1.65;}
+pre .c{color:var(--soft);}
+.commands dd code{display:inline-block;margin-right:.75em;}
+.qa h3{margin-top:1.6rem;font-size:1rem;line-height:1.45;font-weight:600;}
+.qa h3+p{margin-top:.35rem;}
+.updated{color:var(--soft);font-size:.8125rem;}
+.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,42.5rem);margin:0 auto;padding:clamp(4rem,10vh,6rem) 1.1rem 4rem;}
+.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.15rem;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .site-footer__links a{transition:color .16s ease;}
 .site-footer__links a:hover{color:var(--ink);}
-.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;text-align:center;}
+.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
 .copyright img{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:.14;}
-.copyright p{position:relative;margin:0;}
+.copyright p{position:relative;}
 .copyright a{text-decoration:underline rgba(18,17,24,.25);text-underline-offset:2px;}
 .copyright a:hover{color:var(--ink);}
-
-@media (max-width:48rem){.specs{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media (max-width:36rem){.wrap,.header{width:min(100% - 1.75rem,66rem);}.specs{grid-template-columns:1fr;}.hero{padding-top:1.25rem;}}
+@media (max-width:39rem){.intro{padding-top:2rem;}.lede{max-width:32ch;font-size:1rem;line-height:1.55;}.list>div{grid-template-columns:1fr;}}
+@media (max-width:34rem){.header{gap:.75rem;}.header__nav{gap:.85rem;}.header__link--hide-sm{display:none;}}
 </style>
 </head>
 <body>
 <header class="header">
   <a class="wordmark" href="../" aria-label="Darkline home"><img src="../brand/icon.svg" width="28" height="28" alt=""><img class="word" src="../brand/wordmark-tight-ink.svg" width="94" height="20" alt="Darkline"></a>
-  <nav class="nav" aria-label="Primary">
-    <a href="../features/">Features</a>
-    <a href="../edit-pdf/">Edit PDF</a>
-    <a href="../redact-pdf/" aria-current="page">Redact</a>
-    <a href="../ocr-pdf/">OCR</a>
-    <a href="../cli-mcp/">CLI &amp; MCP</a>
-    <a href="../security/">Security</a>
-    <a class="gh" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  <nav class="header__nav" aria-label="Primary">
+    <a class="header__link" href="../features/">Features</a>
+    <a class="header__link header__link--hide-sm" href="../cli-mcp/">CLI &amp; MCP</a>
+    <a class="header__link header__link--hide-sm" href="../security/">Security</a>
+    <a class="header__github" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
   </nav>
 </header>
-
-<main class="wrap">
-  <nav class="crumbs" aria-label="Breadcrumb">
-    <ol>
-      <li><a href="../">Darkline</a></li>
-      <li><a href="../features/">Features</a></li>
-      <li aria-current="page">Redact PDF</li>
-    </ol>
-  </nav>
-
-  <section class="hero">
-    <p class="eyebrow">Permanent PDF Redaction</p>
-    <h1>Remove sensitive text, paths, and pixels—not just paint over them.</h1>
-    <p class="lede">Black boxes drawn in ordinary viewers leave secrets sitting intact in the PDF file. Darkline strips redacted glyphs from content streams, clips vector drawings, overwrites image pixels, scrubs hidden metadata, rewrites the entire file from scratch, and verifies removal locally.</p>
+<main>
+  <div class="intro">
+    <h1>Remove what you redact.</h1>
+    <p class="lede">A black box drawn over text leaves the text in the file. Darkline removes what is under the box, rewrites the whole file and then checks that nothing readable is left.</p>
     <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
+      <a class="button primary" href="../">Download</a>
       <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
+      <a class="button" href="../app/">Open in browser</a>
       <!--/app-->
     </div>
-    <dl class="specs" aria-label="Redaction guarantees">
-      <div class="spec"><dt>Content Streams</dt><dd>Glyph-by-glyph removal + Form XObjects</dd></div>
-      <div class="spec"><dt>Graphics &amp; Scans</dt><dd>Vector path clipping + pixel overwrite</dd></div>
-      <div class="spec"><dt>File Save</dt><dd>Full rewrite (never incremental append)</dd></div>
-      <div class="spec"><dt>Proof</dt><dd>Automatic post-redaction text re-extraction</dd></div>
-    </dl>
-  </section>
+  </div>
+  <div class="doc">
+    <section>
+      <h2>What gets removed</h2>
+      <dl class="list">
+        <div><dt>Text</dt><dd>Every letter whose centre lies inside the box is deleted from the page. The letters around it stay exactly where they were.</dd></div>
+        <div><dt>Drawings</dt><dd>Lines, shapes, drawn signatures and text turned into outlines are cut along the edge of the box.</dd></div>
+        <div><dt>Images</dt><dd>The pixels under the box are overwritten in the image itself, so extracting the image shows nothing. Small inline images that touch the box are removed.</dd></div>
+        <div><dt>Annotations</dt><dd>Comments and other annotations that touch the box are deleted.</dd></div>
+        <div><dt>Hidden text</dt><dd>Darkline warns when a redacted word also appears in bookmarks, document properties or XMP metadata, and can remove it from there too.</dd></div>
+        <div><dt>Old versions</dt><dd>The file is always written out in full, so earlier versions kept inside it are gone.</dd></div>
+        <div><dt>Checking</dt><dd>Afterwards Darkline extracts the text under every box again. If anything is left, the CLI writes nothing unless you pass <code>--allow-incomplete</code>.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>A black box compared with redaction</h2>
+      <dl class="list">
+        <div><dt>Text</dt><dd><p><b>Black box:</b> still in the file, and can be searched and copied.</p><p><b>Redaction:</b> deleted from the page.</p></dd></div>
+        <div><dt>Scanned images</dt><dd><p><b>Black box:</b> the full image can still be extracted.</p><p><b>Redaction:</b> the pixels under the box are overwritten.</p></dd></div>
+        <div><dt>Drawings</dt><dd><p><b>Black box:</b> every path stays in the file.</p><p><b>Redaction:</b> the parts inside the box are cut away.</p></dd></div>
+        <div><dt>Earlier versions</dt><dd><p><b>Black box:</b> an appended save keeps the old bytes.</p><p><b>Redaction:</b> the whole file is rewritten.</p></dd></div>
+        <div><dt>Metadata</dt><dd><p><b>Black box:</b> bookmarks, title, author and XMP are untouched.</p><p><b>Redaction:</b> matches are listed, and removed when you ask.</p></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Finding what to redact</h2>
+      <p>Search for kinds of text such as email addresses, phone numbers, IBANs, card numbers, dates and links, review the matches, then redact them. You can also redact by exact text, regular expression or area.</p>
+<pre><code><span class="c"># Find email addresses and IBANs first</span>
+darkline find filing.pdf --pattern email --json
+darkline find filing.pdf --pattern iban --json
 
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Five layers of real removal</h2>
-      <p>Every PDF object class under a redaction region is physically scrubbed before a clean box is drawn.</p>
-    </div>
-    <div class="grid">
-      <article class="card">
-        <span class="tag">Layer 01 / Text</span>
-        <h3>Glyph-by-glyph content-stream stripping</h3>
-        <p>Every glyph whose centre falls inside a redacted area is deleted from its PDF string and replaced by an equivalent positioning offset. Surrounding text stays perfectly aligned, while removed characters are gone from the file. Text inside shared Form XObjects is redacted on a private copy.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Layer 02 / Vectors</span>
-        <h3>Vector path and signature clipping</h3>
-        <p>Drawings, handwritten vector signatures, and text converted to outlines are geometrically clipped against every redaction area (<code>redact_paths</code>). Geometry inside the box is removed while untouched artwork outside remains crisp.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Layer 03 / Images</span>
-        <h3>Decoded image pixel overwrite</h3>
-        <p>For scanned documents and embedded raster graphics, Darkline paints over the underlying decoded pixel data itself and deletes touching inline images so sensitive scan content cannot be recovered by extracting images from the PDF.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Layer 04 / Metadata</span>
-        <h3>Annotations, bookmarks, properties, and XMP</h3>
-        <p>Annotations intersecting a redacted region are deleted. Pass <code>--remove-hidden</code> to also strip redacted terms out of bookmark titles, document info properties, and XMP metadata packets (or review warnings without modifying them).</p>
-      </article>
-      <article class="card">
-        <span class="tag">Layer 05 / Clean Rewrite</span>
-        <h3>Full rewrite and verification pass</h3>
-        <p>Incremental PDF saves keep old bytes earlier in the file. Darkline always performs a full rewrite after redaction, then re-extracts text inside every redacted area to verify that zero characters survived.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Zero Uploads</span>
-        <h3>Confidential filings never leave your machine</h3>
-        <p>Never upload legal discovery, HR files, tax returns, or medical records to an online redaction service. Darkline runs the entire redaction and verification pipeline locally in Rust or in-tab WebAssembly.</p>
-      </article>
-    </div>
-  </section>
+<span class="c"># Redact patterns, a phrase and hidden metadata</span>
+darkline redact filing.pdf --pattern email --pattern iban \
+  --text "Project Atlas" --remove-hidden -o filing-redacted.pdf --json
 
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Black box overlay vs. Darkline permanent redaction</h2>
-      <p>What actually remains inside the saved PDF file.</p>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>PDF Component</th>
-            <th>Drawing a black box</th>
-            <th>Darkline permanent redaction</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>Text stream</strong></td>
-            <td>Original text stays searchable and copy-pasteable underneath</td>
-            <td>Glyphs deleted from content streams and Form XObjects</td>
-          </tr>
-          <tr>
-            <td><strong>Scanned image pixels</strong></td>
-            <td>Full original image still extractable intact</td>
-            <td>Pixels under redacted area overwritten in image data; touching inline images removed</td>
-          </tr>
-          <tr>
-            <td><strong>Vector signatures / outlines</strong></td>
-            <td>Complete vector path stays in file</td>
-            <td>Intersecting segments geometrically cut out of the path</td>
-          </tr>
-          <tr>
-            <td><strong>Previous revisions</strong></td>
-            <td>Incremental save preserves pre-edit bytes</td>
-            <td>Full file rewrite drops unreferenced old objects</td>
-          </tr>
-          <tr>
-            <td><strong>Hidden metadata</strong></td>
-            <td>Bookmarks, title, author, and XMP untouched</td>
-            <td>Warnings reported; <code>--remove-hidden</code> scrubs bookmarks, properties, and XMP</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <h2>Pattern-aware CLI redaction and audit pipelines</h2>
-      <p>Find sensitive data with validated patterns first, review match IDs, then redact and verify in one pass.</p>
-    </div>
-    <div class="codeblock">
-      <div class="codeblock__bar"><span>darkline find + redact workflow</span><span>shell</span></div>
-      <pre><code># 1. Inspect detected PII matches before redacting
-darkline find filing.pdf --pattern email --pattern phone --pattern iban --json
-
-# 2. Permanently redact patterns, regex, literal text, and hidden metadata
-darkline redact filing.pdf \
-  --pattern email \
-  --pattern card \
-  --regex "\d{3}-\d{2}-\d{4}" \
-  --text "Project Atlas" \
-  --remove-hidden \
-  -o filing-redacted.pdf --json
-
-# 3. Redact a specific rectangle (PAGE:x,y,w,h in points from top-left)
+<span class="c"># Redact an area: page 1, x, y, width, height in points from the top left</span>
 darkline redact scan.pdf --area 1:72,140,220,36 -o scan-redacted.pdf</code></pre>
-    </div>
-  </section>
-
-  <section class="sec" id="faq">
-    <div class="sec-head">
-      <h2>Frequently asked questions</h2>
-      <p>Key technical guarantees for legal, compliance, and security workflows.</p>
-    </div>
-    <div class="faq">
-      <details class="faq-item" open>
-        <summary>Why isn't drawing a black box over text real PDF redaction?</summary>
-        <div class="faq-body"><p>A black rectangle annotation or filled shape sits on top of the existing PDF content stream. Anyone can copy-paste the hidden text, search it, or remove the rectangle to read the original data. Real redaction must remove the underlying text glyphs, vector paths, image pixels, and prior file revisions.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>How does Darkline verify that redacted text is actually gone?</summary>
-        <div class="faq-body"><p>After rewriting the content streams, clipping vector paths, overwriting pixels, and performing a full non-incremental rewrite of the PDF, Darkline re-extracts text inside every redacted region to prove nothing remains. The CLI refuses to emit a silently incomplete redaction unless <code>--allow-incomplete</code> is passed.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Does Darkline remove redacted terms from bookmarks and XMP metadata?</summary>
-        <div class="faq-body"><p>Yes. Darkline flags matches found in bookmark titles, document properties, and XMP metadata, and with <code>--remove-hidden</code> removes those matches from hidden metadata structures as well.</p></div>
-      </details>
-      <details class="faq-item">
-        <summary>Can Darkline automatically find and redact emails, phone numbers, IBANs, or card numbers?</summary>
-        <div class="faq-body"><p>Yes. Both the search tools and <code>darkline redact</code> support validated built-in patterns (<code>--pattern email</code>, <code>phone</code>, <code>iban</code>, <code>card</code>, <code>date</code>, <code>url</code>) as well as literal phrases, regular expressions, and explicit page coordinates.</p></div>
-      </details>
-    </div>
-  </section>
-
-  <nav class="related" aria-label="Related guides">
-    <a href="../security/"><strong>Security Architecture</strong><span>Zero uploads, strict CSP, and local-only guarantees.</span></a>
-    <a href="../ocr-pdf/"><strong>Offline PDF OCR</strong><span>Run OCR on scanned PDFs locally before redacting.</span></a>
-    <a href="../edit-pdf/"><strong>In-Place PDF Editing</strong><span>Edit content-stream text, forms, annotations, and pages.</span></a>
-  </nav>
-
-  <section class="cta-band" aria-label="Get Darkline">
-    <div>
-      <h2>Redact confidential PDFs without trusting a server.</h2>
-      <p>Free, open source, and verified locally on macOS, Windows, Linux, and the web.</p>
-    </div>
-    <div class="actions">
-      <a class="btn primary" href="../">Download Darkline</a>
-      <!--app-->
-      <a class="btn secondary" href="../app/">Open in browser</a>
-      <!--/app-->
-    </div>
-  </section>
+    </section>
+    <section class="qa">
+      <h2>Questions</h2>
+      <h3>Why isn’t a black box enough?</h3>
+      <p>A box drawn on top of a page hides the text from view only. The text is still in the file, so anyone can search it, copy it or remove the box.</p>
+      <h3>How do I know the redaction worked?</h3>
+      <p>After rewriting the file, Darkline extracts the text under every redacted area again. If anything readable is left, it tells you, and the CLI refuses to write the file unless you pass <code>--allow-incomplete</code>.</p>
+      <h3>Does Darkline clean bookmarks and metadata?</h3>
+      <p>It lists matches in bookmark titles, document properties and XMP metadata. With <code>--remove-hidden</code>, or the matching option in the app, it removes them as well.</p>
+      <h3>Can Darkline find personal data for me?</h3>
+      <p>Yes. It finds email addresses, phone numbers, IBANs, card numbers, dates and links, and checks each match, such as an IBAN’s check digits.</p>
+    </section>
+  </div>
 </main>
-
 <footer class="site-footer">
   <nav class="site-footer__links" aria-label="More about Darkline">
-    <a href="../">Home</a>
     <a href="../features/">Features</a>
     <a href="../edit-pdf/">Edit PDF</a>
     <a href="../redact-pdf/">Redact PDF</a>
@@ -405,13 +252,10 @@ darkline redact scan.pdf --area 1:72,140,220,36 -o scan-redacted.pdf</code></pre
     <!--app-->
     <a href="../app/">Web app</a>
     <!--/app-->
-    <a href="../index.md">index.md</a>
-    <a href="../llms.txt">llms.txt</a>
-    <a href="../llms-full.txt">llms-full.txt</a>
   </nav>
   <div class="copyright">
     <img src="../brand/anomaly-signature-ink.svg" alt="" aria-hidden="true" width="163" height="72">
-    <p>&copy;2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
+    <p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
   </div>
 </footer>
 </body>

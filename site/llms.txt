@@ -2,7 +2,7 @@
 
 > Darkline is a free, open source (MIT / Apache-2.0), local-first PDF viewer, editor, CLI, and MCP server built in Rust by Anomaly. It runs on macOS, Windows, Linux, and in the browser via WebAssembly with zero document uploads, zero accounts, zero ads, and no built-in AI features.
 
-Darkline is engineered headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`). Every interactive capability in the desktop and web app—including in-place content-stream text editing, permanent verified redaction, offline on-device OCR, annotations, AcroForms, signatures, page assembly, document comparison, and structured export to Markdown, Word, and Excel—is also exposed through 66 `darkline` CLI subcommands and a built-in local Model Context Protocol (MCP) server.
+Darkline is engineered headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`). Every interactive capability in the desktop and web app—including in-place content-stream text editing, permanent verified redaction, offline on-device OCR, annotations, AcroForms, signatures, page assembly, document comparison, and structured export to Markdown, Word, and Excel—is also exposed through 80 `darkline` CLI commands and a built-in local Model Context Protocol (MCP) server.
 
 ## Product & Feature Guides
 
@@ -14,7 +14,7 @@ Darkline is engineered headless-first around shared Rust crates (`reader-core`, 
 - [Edit PDF Locally](%SITE_URL%/edit-pdf/): direct PDF content-stream text editing preserving embedded fonts, forms, signatures, annotations, and page organization
 - [Permanent PDF Redaction](%SITE_URL%/redact-pdf/): verified glyph-level content-stream removal, vector path clipping, image pixel overwrite, hidden metadata scrubbing, and full file rewrite
 - [Offline On-Device OCR](%SITE_URL%/ocr-pdf/): Apple Vision on macOS/iOS, Windows OCR and local PP-OCR via pure-Rust `rten`, and on-demand SIMD128 WebAssembly OCR in the browser
-- [Headless CLI & MCP Server](%SITE_URL%/cli-mcp/): all 66 `darkline` CLI subcommands, versioned JSON schemas, parallel JSONL `batch` pipelines, `darkline mcp`, and desktop `--mcp` bridge
+- [Headless CLI & MCP Server](%SITE_URL%/cli-mcp/): all 80 `darkline` CLI commands, versioned JSON schemas, parallel JSONL `batch` pipelines, `darkline mcp`, and desktop `--mcp` bridge
 - [Security Architecture](%SITE_URL%/security/): zero-upload execution, strict CSP, sandboxed PDF scripts/media/forms, memory-only optional Google Drive token, and root-confined MCP
 - [Privacy Policy](%SITE_URL%/privacy/): legal disclosure of what stays on device and every optional network connection
 
