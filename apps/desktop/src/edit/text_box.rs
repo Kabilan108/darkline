@@ -176,9 +176,14 @@ pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option
 }
 
 /// The shown text over page `e`, over `under` (the page where the box was, without it).
+/// The page drawn without an annotation over where it was (`under`), keyed `key`.
+pub fn draw_under(e: El, key: &str, u: &Under) -> El {
+    e.child(el().key(key.to_string()).absolute(u.origin[0], u.origin[1]).size(u.size[0], u.size[1]).pixels(&u.pixels))
+}
+
 pub fn draw(e: El, key: &str, d: &Shown, under: Option<&Under>) -> El {
     let e = match under {
-        Some(u) => e.child(el().key(format!("{key}-under")).absolute(u.origin[0], u.origin[1]).size(u.size[0], u.size[1]).pixels(&u.pixels)),
+        Some(u) => draw_under(e, &format!("{key}-under"), u),
         None => e,
     };
     e.child(el().key(key.to_string()).absolute(d.origin[0], d.origin[1]).size(d.size[0], d.size[1]).pixels(&d.pixels))

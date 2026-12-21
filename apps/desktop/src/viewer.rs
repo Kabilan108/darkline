@@ -176,7 +176,7 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
-    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
+    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
         return;
     }
     let Some(tab) = s.tab() else { return };

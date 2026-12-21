@@ -129,7 +129,8 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         0 => 30.0,
         c => button_w(k, &c.to_string(), true) + 2.0,
     };
-    let buttons = if narrow { 3.0 } else { 5.0 };
+    // Width beside Page Layout while drawing (`markup::width_button`).
+    let buttons = if narrow { 3.0 } else { 5.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
     let trail = buttons * 30.0 + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
     (lead, trail)
@@ -255,8 +256,8 @@ pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, joined: bool, f:
     b.build(k).key(key.to_string()).preserve_focus_on_press(true)
 }
 
-/// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour; with Rectangle,
-/// its fill too. Picking one turns the tool on with it.
+/// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour; with Rectangle
+/// or Ellipse, its fill too. Picking one turns the tool on with it.
 fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
     let key = format!("{id}-options");
     let open = s.custom.menu == Some(id);
@@ -270,7 +271,7 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
     let mk = &s.edit.mk;
     let draw = id == "draw";
     let kinds: Vec<(Tool, &'static str)> = if draw {
-        vec![(Tool::Ink, t::pen()), (Tool::Rect, t::markup_rectangle()), (Tool::Arrow, t::markup_arrow())]
+        vec![(Tool::Ink, t::pen()), (Tool::Rect, t::markup_rectangle()), (Tool::Ellipse, t::markup_ellipse()), (Tool::Arrow, t::markup_arrow()), (Tool::Line, t::markup_line())]
     } else {
         vec![(Tool::Highlight, t::markup_highlight()), (Tool::Underline, t::markup_underline()), (Tool::StrikeOut, t::markup_strike_through())]
     };
@@ -308,7 +309,8 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
             }
         }));
     }
-    if draw && mk.pen == Tool::Rect {
+    if draw && matches!(mk.pen, Tool::Rect | Tool::Ellipse) {
+        let pen = mk.pen;
         m = m.separator().group_label(t::markup_fill());
         for f in std::iter::once(None).chain((0..markup::FILLS).map(Some)) {
             let name = f.map_or(t::markup_fill_none(), markup::fill_name);
@@ -316,8 +318,8 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
             m = m.item(MenuItem::new(name).lead(swatch).checked(f == mk.fill).on_select(move |s: &mut App| {
                 s.custom.menu = None;
                 s.edit.mk.fill = f;
-                if s.edit.mk.tool != Tool::Rect {
-                    markup::set_tool(s, Tool::Rect);
+                if s.edit.mk.tool != pen {
+                    markup::set_tool(s, pen);
                 }
             }));
         }

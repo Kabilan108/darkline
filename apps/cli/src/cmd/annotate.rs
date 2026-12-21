@@ -710,6 +710,16 @@ pub struct AnnotateMoveArgs {
     /// Its new area, page points from the displayed top-left: x,y,w,h.
     #[arg(long = "to", value_name = "X,Y,W,H", allow_hyphen_values = true)]
     pub to: Option<String>,
+    /// Turn a drawing this many degrees clockwise about its middle (negative: anticlockwise); a
+    /// rectangle or an ellipse becomes a polygon.
+    #[arg(long, value_name = "DEG", allow_hyphen_values = true)]
+    pub rotate: Option<f64>,
+    /// A line's or an arrow's start (an arrow's tail), page points: x,y.
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+    pub start: Option<String>,
+    /// A line's or an arrow's end (an arrow's head), page points: x,y.
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+    pub end: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -771,12 +781,32 @@ fn annotate_move(a: &AnnotateMoveArgs, g: &Global) -> Result<(), Fail> {
     let annot = obj_id(&a.id)?;
     let by = a.by.as_deref().map(|s| parse_xy(s, "--by")).transpose()?;
     let to = a.to.as_deref().map(|s| box_of(s, "--to")).transpose()?;
-    if by.is_none() == to.is_none() {
-        return Err(Fail::usage("annotate move takes --by dx,dy or --to x,y,w,h"));
+    if a.rotate.is_some_and(|deg| !deg.is_finite()) {
+        return Err(Fail::usage("--rotate must be a finite number of degrees"));
+    }
+    let start = a.start.as_deref().map(|s| parse_xy(s, "--start")).transpose()?;
+    let end = a.end.as_deref().map(|s| parse_xy(s, "--end")).transpose()?;
+    let ends = start.is_some() || end.is_some();
+    if [by.is_some(), to.is_some(), a.rotate.is_some(), ends].iter().filter(|x| **x).count() != 1 {
+        return Err(Fail::usage("annotate move takes one of --by dx,dy, --to x,y,w,h, --rotate deg, or --start x,y and --end x,y"));
     }
     edit_each("annotate move", &a.files, g, |_, doc| {
         let page = page_of(doc.page_count(), a.page)?;
         let found = find_annot(doc, page, annot)?;
+        // Turned, or a line's ends moved: the shape changes, not only its rectangle.
+        if a.rotate.is_some() || ends {
+            let mut m = found.markup.ok_or_else(|| Fail::usage("only a drawing turns or has ends to move"))?;
+            m.shape = match a.rotate {
+                Some(deg) => m.shape.rotated(deg).ok_or_else(|| Fail::usage("only ink, rectangles, ellipses, polygons, lines and arrows turn"))?,
+                None => {
+                    let [s0, e0] = m.shape.ends().ok_or_else(|| Fail::usage("--start and --end move a line's or an arrow's ends"))?;
+                    m.shape.with_ends(start.unwrap_or(s0), end.unwrap_or(e0)).ok_or_else(|| Fail::usage("--start and --end move a line's or an arrow's ends"))?
+                }
+            };
+            doc.apply(Op::EditMarkup { page, annot, markup: m, date: annots::stamp().1 }).map_err(Fail::from)?;
+            let rect = find_annot(doc, page, annot)?.rect;
+            return Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id, "rect": rect.map(|v| (v * 100.0).round() / 100.0)}), vec![]));
+        }
         let target = match (to, by) {
             (Some(t), _) => t,
             (None, Some([dx, dy])) => [found.rect[0] + dx, found.rect[1] + dy, found.rect[2] + dx, found.rect[3] + dy],

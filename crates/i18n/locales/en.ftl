@@ -590,12 +590,18 @@ markup-strike-through = Strike-through
 markup-note = Note
 # Markup tool: draws a rectangle.
 markup-rectangle = Rectangle
+# Markup tool: draws an ellipse (a circle with Shift).
+markup-ellipse = Ellipse
 # Draw's pill with Rectangle, and a picked rectangle's menu: the colour inside it (a noun).
 markup-fill = Fill
 # The first fill choice: no fill, the rectangle is its outline alone.
 markup-fill-none = None
 # Markup tool: draws an arrow.
 markup-arrow = Arrow
+# Markup tool: draws a straight line.
+markup-line = Line
+# The toolbar while drawing, and a picked drawing's menu: how thick its lines are (pick 1 to 8 pt).
+markup-line-width = Line width
 # Markup tool: marks areas whose content is permanently removed (redaction).
 markup-redact = Redact
 # Markup tool: changes the words of a line of the page's text.
