@@ -6,8 +6,8 @@
 //! issue14999_reduced.pdf, #458, #459); a substitute drew a soft hyphen as another glyph
 //! (issue9084.pdf, #460); a non-embedded CID TrueType font's glyph-ID codes were drawn as the
 //! substitute's glyphs of those IDs (issue4722.pdf, #461); a font whose `head` gives its `loca`
-//! a format there isn't drew nothing (issue2537r.pdf, #462); and vertical text was a line a
-//! character (vertical.pdf, #467).
+//! a format there isn't drew nothing (issue2537r.pdf, #462); vertical text was a line a
+//! character (vertical.pdf, #467); and a tiny space set off its line broke the line (#564).
 
 use super::cjk_and_jpx::{fields, obj, pdf, stream, truetype};
 use reader_core::{Bitmap, CancelToken, Document, RenderRequest, TextPage};
@@ -244,6 +244,16 @@ fn a_vertical_column_is_one_line() {
     // あ's cell: an em about its vertical origin at (100, 20), down to the next one.
     let b = tp.chars[0].quad.bbox();
     assert!([b.x0 - 88.0, b.y0 - 20.0, b.x1 - 112.0, b.y1 - 44.0].iter().all(|d| d.abs() < 0.1), "{b:?}");
+}
+
+/// #564: WPS sets the space after a colon or a closing bracket at 0.94 pt, at the line's top. The
+/// line broke in two around it, and Markdown export moved the half after it out of its paragraph.
+#[test]
+fn a_tiny_space_set_off_the_line_keeps_the_line_whole() {
+    let content = "BT /F1 10 Tf 1 0 0 1 20 100 Tm (Notes:) Tj ET BT /F1 0.94 Tf 1 0 0 1 49 108 Tm ( ) Tj ET BT /F1 10 Tf 1 0 0 1 55 100 Tm (first) Tj ET";
+    let tp = text_page(page(content, vec![obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")]));
+    assert_eq!(tp.lines.len(), 1, "{:?}", tp.text());
+    assert_eq!(tp.text().trim(), "Notes: first");
 }
 
 #[test]

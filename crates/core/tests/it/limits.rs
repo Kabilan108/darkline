@@ -1,6 +1,7 @@
 //! Hostile files from fuzzing (fuzz/regressions) and the security review: each opens, renders and
 //! gives its text, or fails with an error, never a panic, a runaway allocation or a hang; and a
-//! page whose drawing panics fails alone. Single allocations over 256 MiB are refused here, so a
+//! page whose drawing panics fails alone. And what rendering keeps: one ICC transform a profile,
+//! nothing of a closed document, and fonts of the pages drawn last only. Single allocations over 256 MiB are refused here, so a
 //! run that asks for one stops ("memory allocation of N bytes failed") instead of taking it.
 
 use reader_core::{Backend, Bitmap, CancelToken, DocInfo, Document, ErrorKind, OutlineItem, PageContent, PageRenderer, PixelRect, Rasterizer, RenderRequest, Result, Size, TileJob, TileKey, Transform};
@@ -885,6 +886,58 @@ fn copies_of_one_icc_profile_share_one_transform() {
     let one = kept_after_render(icc_per_image(1));
     let many = kept_after_render(icc_per_image(60));
     assert!(many < one + 60 * (16 << 10), "60 copies of a profile kept {many} bytes, one {one}");
+}
+
+/// `pages` pages, each showing a glyph of `fonts` Type 3 fonts of its own, as a converter's
+/// invisible text layer does (#549): each font lists 100 `/CharProcs` entries, one glyph
+/// program that only sets metrics, and no two merge (their `/Widths` differ).
+fn type3_layer(pages: usize, fonts: usize) -> Vec<u8> {
+    let names: String = (0..100).map(|g| format!("/g{g} ")).collect();
+    let procs: String = (0..100).map(|g| format!("/g{g} 3 0 R ")).collect();
+    let mut objects = vec![b"<</Type /Catalog /Pages 2 0 R>>".to_vec(), Vec::new(), stream("", b"500 0 0 0 500 700 d1")];
+    let mut kids = String::new();
+    for p in 0..pages {
+        let (mut used, mut text) = (String::new(), String::from("BT 3 Tr "));
+        for f in 0..fonts {
+            let widths = format!("{} {}", 1000 + p * fonts + f, "500 ".repeat(99));
+            objects.push(format!("<</Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 164 /Widths [{widths}] /Encoding <</Type /Encoding /Differences [65 {names}]>> /CharProcs <<{procs}>> /Resources <<>>>>").into_bytes());
+            used.push_str(&format!("/F{f} {} 0 R ", objects.len()));
+            text.push_str(&format!("/F{f} 10 Tf 1 0 0 1 {} {} Tm (A) Tj ", 20 + f % 10 * 50, 700 - f / 10 * 20));
+        }
+        text.push_str("ET");
+        objects.push(stream("", text.as_bytes()));
+        objects.push(format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources <</Font <<{used}>>>> /Contents {} 0 R>>", objects.len()).into_bytes());
+        kids.push_str(&format!("{} 0 R ", objects.len()));
+    }
+    objects[1] = format!("<</Type /Pages /Kids [{kids}] /Count {pages}>>").into_bytes();
+    with_xref(objects)
+}
+
+/// What drawing and reading the text of the first `n` pages of `bytes`, one after another,
+/// leaves held on the thread that did it, in bytes; each page's text is checked as it goes.
+fn kept_after_pages(bytes: Vec<u8>, n: usize, fonts: usize) -> isize {
+    std::thread::spawn(move || {
+        let doc = open(bytes);
+        let before = LIVE.with(|l| l.get().0);
+        for i in (0..n).chain([0]) {
+            let _ = doc.render(&RenderRequest::page(i, 0.5), &CancelToken::new()).unwrap();
+            assert_eq!(doc.text_page(i).unwrap().text().matches('A').count(), fonts, "page {}", i + 1);
+        }
+        LIVE.with(|l| l.get().0) - before
+    })
+    .join()
+    .unwrap()
+}
+
+/// #549: a thread's render cache kept every font of every page it drew or read until the document
+/// closed, so a layer of 500 distinct Type 3 fonts a page held 590 MB a thread after 16 pages
+/// (gigabytes in the app). It keeps the fonts of the pages it drew last: what a pass leaves
+/// doesn't grow with the pages passed.
+#[test]
+fn distinct_type3_fonts_page_after_page_dont_pile_up() {
+    let two = kept_after_pages(type3_layer(8, 40), 2, 40);
+    let eight = kept_after_pages(type3_layer(8, 40), 8, 40);
+    assert!(eight < two + two / 2, "8 pages kept {eight} bytes, 2 pages {two}");
 }
 
 /// #478: a closed document stayed parsed in the render caches of threads that had drawn it (the

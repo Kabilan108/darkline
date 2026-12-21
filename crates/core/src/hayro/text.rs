@@ -461,6 +461,8 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             // A detached copy: the shared page would keep its decoded content stream for good,
             // so a pass over every page would hold all of them.
             let page = &page.detached();
+            // Fonts this page shares with the last stay; the rest go (`raster::page`).
+            cache.interpreter_cache.age_fonts();
             let (w, h) = page.render_dimensions();
             // The document's layer state, so text hidden now isn't extracted.
             let mut settings = b.settings.clone();

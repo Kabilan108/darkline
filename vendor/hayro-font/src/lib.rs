@@ -38,7 +38,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Debug;
 use std::ops::Deref;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 mod cid;
@@ -249,22 +249,27 @@ impl<'a> FontCache<'a> {
     ) -> Option<Font<'a>> {
         let key = dict.cache_key();
 
-        if let Some(font) = self.0.fonts.borrow().get(&key) {
-            return font.clone();
+        let cached = self.0.fonts.borrow_mut().get(key);
+        if let Some(font) = cached {
+            return font;
         }
 
         let font = if dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(TYPE3) {
             let canonical_key = Type3Font::canonical_cache_key(dict, &self.0.to_unicode_hashes);
-            let t3 = if let Some(cached) = self.0.type3_fonts.borrow().get(&canonical_key) {
-                cached.clone()
-            } else {
-                let created = Type3Font::new(dict, cmap_resolver, canonical_key).map(Rc::new);
+            let shared = self
+                .0
+                .type3_fonts
+                .borrow()
+                .get(&canonical_key)
+                .and_then(Weak::upgrade);
+            let t3 = shared.or_else(|| {
+                let created = Rc::new(Type3Font::new(dict, cmap_resolver, canonical_key)?);
                 self.0
                     .type3_fonts
                     .borrow_mut()
-                    .insert(canonical_key, created.clone());
-                created
-            };
+                    .insert(canonical_key, Rc::downgrade(&created));
+                Some(created)
+            });
             t3.map(|f| Font(FontType::Type3(f)))
         } else {
             let loader = FontLoader {
@@ -276,6 +281,24 @@ impl<'a> FontCache<'a> {
         self.0.fonts.borrow_mut().insert(key, font.clone());
 
         font
+    }
+
+    /// Patched: start a new generation of fonts, as a new page starts. A font no page has asked
+    /// for since the generation before goes: a cache living as long as its document (a thread's
+    /// render cache) kept every font of every page drawn, and a document with a few hundred
+    /// distinct Type 3 fonts on each page held gigabytes until it was closed. A font the
+    /// last page used is moved on and not built again. Font programs stay: fonts that go are
+    /// rebuilt from them, cheaply.
+    pub fn age(&self) {
+        self.0.fonts.borrow_mut().age();
+        self.0.type3_fonts.borrow_mut().retain(|_, f| f.strong_count() > 0);
+        self.0.to_unicode_hashes.borrow_mut().clear();
+    }
+
+    /// Patched: drop every font, as `age` drops the ones gone unused, keeping their programs.
+    pub fn clear_fonts(&self) {
+        self.age();
+        self.age();
     }
 
     /// Return one of the 14 standard fonts.
@@ -623,10 +646,46 @@ impl FontStretch {
 
 #[derive(Default)]
 struct FontCacheInner<'a> {
-    fonts: RefCell<FxHashMap<u128, Option<Font<'a>>>>,
-    type3_fonts: RefCell<FxHashMap<u128, Option<Rc<Type3Font<'a>>>>>,
+    fonts: RefCell<Generations<Option<Font<'a>>>>,
+    /// Patched: equivalent Type 3 fonts by their canonical key, so they share one font. Weak:
+    /// one lives as long as a font in `fonts` uses it (`FontCache::age`).
+    type3_fonts: RefCell<FxHashMap<u128, Weak<Type3Font<'a>>>>,
     to_unicode_hashes: RefCell<FxHashMap<ObjectIdentifier, u128>>,
     programs: ProgramMap,
+}
+
+/// Patched: entries of this generation and the last one (`FontCache::age`).
+struct Generations<V> {
+    current: FxHashMap<u128, V>,
+    last: FxHashMap<u128, V>,
+}
+
+impl<V> Default for Generations<V> {
+    fn default() -> Self {
+        Self {
+            current: FxHashMap::default(),
+            last: FxHashMap::default(),
+        }
+    }
+}
+
+impl<V: Clone> Generations<V> {
+    /// The entry for `key`, moved into this generation if it was in the last.
+    fn get(&mut self, key: u128) -> Option<V> {
+        if let Some(v) = self.last.remove(&key) {
+            self.current.insert(key, v);
+        }
+        self.current.get(&key).cloned()
+    }
+
+    fn insert(&mut self, key: u128, v: V) {
+        self.current.insert(key, v);
+    }
+
+    /// Start a new generation, dropping what the last one didn't move on.
+    fn age(&mut self) {
+        self.last = std::mem::take(&mut self.current);
+    }
 }
 
 type ProgramMap = RefCell<FxHashMap<u128, Option<FontProgram>>>;

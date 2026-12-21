@@ -817,6 +817,15 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  use outline::OutlineFont;
  use program::FontProgram;
  use rustc_hash::FxHashMap;
+@@ -38,7 +38,7 @@
+ use std::cell::RefCell;
+ use std::fmt::Debug;
+ use std::ops::Deref;
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ use std::sync::Arc;
+ 
+ mod cid;
 @@ -56,6 +56,8 @@
  pub use kurbo;
  pub use outline::OutlineFontData;
@@ -861,25 +870,38 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              _ => return None,
          };
  
-@@ -247,11 +253,26 @@
-             return font.clone();
-         }
+@@ -243,20 +249,58 @@
+     ) -> Option<Font<'a>> {
+         let key = dict.cache_key();
  
+-        if let Some(font) = self.0.fonts.borrow().get(&key) {
+-            return font.clone();
+-        }
+-
 -        let loader = FontLoader {
 -            programs: self.program_loader(font_resolver),
 -            cmap_resolver,
++        let cached = self.0.fonts.borrow_mut().get(key);
++        if let Some(font) = cached {
++            return font;
++        }
++
 +        let font = if dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(TYPE3) {
 +            let canonical_key = Type3Font::canonical_cache_key(dict, &self.0.to_unicode_hashes);
-+            let t3 = if let Some(cached) = self.0.type3_fonts.borrow().get(&canonical_key) {
-+                cached.clone()
-+            } else {
-+                let created = Type3Font::new(dict, cmap_resolver, canonical_key).map(Rc::new);
++            let shared = self
++                .0
++                .type3_fonts
++                .borrow()
++                .get(&canonical_key)
++                .and_then(Weak::upgrade);
++            let t3 = shared.or_else(|| {
++                let created = Rc::new(Type3Font::new(dict, cmap_resolver, canonical_key)?);
 +                self.0
 +                    .type3_fonts
 +                    .borrow_mut()
-+                    .insert(canonical_key, created.clone());
-+                created
-+            };
++                    .insert(canonical_key, Rc::downgrade(&created));
++                Some(created)
++            });
 +            t3.map(|f| Font(FontType::Type3(f)))
 +        } else {
 +            let loader = FontLoader {
@@ -892,7 +914,30 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          self.0.fonts.borrow_mut().insert(key, font.clone());
  
          font
-@@ -320,6 +341,8 @@
+     }
+ 
++    /// Patched: start a new generation of fonts, as a new page starts. A font no page has asked
++    /// for since the generation before goes: a cache living as long as its document (a thread's
++    /// render cache) kept every font of every page drawn, and a document with a few hundred
++    /// distinct Type 3 fonts on each page held gigabytes until it was closed. A font the
++    /// last page used is moved on and not built again. Font programs stay: fonts that go are
++    /// rebuilt from them, cheaply.
++    pub fn age(&self) {
++        self.0.fonts.borrow_mut().age();
++        self.0.type3_fonts.borrow_mut().retain(|_, f| f.strong_count() > 0);
++        self.0.to_unicode_hashes.borrow_mut().clear();
++    }
++
++    /// Patched: drop every font, as `age` drops the ones gone unused, keeping their programs.
++    pub fn clear_fonts(&self) {
++        self.age();
++        self.age();
++    }
++
+     /// Return one of the 14 standard fonts.
+     pub fn standard_font(
+         &self,
+@@ -320,6 +364,8 @@
      hidden: bool,
      font: OutlineFont,
      char_code: u32,
@@ -901,7 +946,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  }
  
  impl OutlineGlyph {
-@@ -327,6 +350,8 @@
+@@ -327,6 +373,8 @@
      pub fn outline(&self) -> BezPath {
          if self.hidden {
              BezPath::new()
@@ -910,7 +955,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          } else {
              self.program.outline(self.id)
          }
-@@ -337,6 +362,10 @@
+@@ -337,6 +385,10 @@
          if self.hidden {
              return Some(BezPath::new());
          }
@@ -921,7 +966,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  
          self.program.hinted_outline(self.id, ppem, cache)
      }
-@@ -347,6 +376,7 @@
+@@ -347,6 +399,7 @@
          GlyphIdentifier {
              program: self.program.clone(),
              glyph: (!self.hidden).then_some(self.id),
@@ -929,7 +974,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          }
      }
  
-@@ -359,7 +389,7 @@
+@@ -359,7 +412,7 @@
      ///
      /// Returns `None` for Type1 fonts.
      pub fn font_data(&self) -> Option<OutlineFontData> {
@@ -938,7 +983,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      }
  
      /// Get the glyph ID within the font.
-@@ -380,11 +410,25 @@
+@@ -380,11 +433,25 @@
          self.font.glyph_advance_width(self.char_code)
      }
  
@@ -965,7 +1010,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              font,
              char_code,
          }
-@@ -396,6 +440,8 @@
+@@ -396,6 +463,8 @@
  pub struct GlyphIdentifier {
      program: FontProgram,
      glyph: Option<GlyphId>,
@@ -974,16 +1019,57 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  }
  
  impl GlyphIdentifier {
-@@ -578,6 +624,8 @@
+@@ -577,10 +646,48 @@
+ 
  #[derive(Default)]
  struct FontCacheInner<'a> {
-     fonts: RefCell<FxHashMap<u128, Option<Font<'a>>>>,
-+    type3_fonts: RefCell<FxHashMap<u128, Option<Rc<Type3Font<'a>>>>>,
+-    fonts: RefCell<FxHashMap<u128, Option<Font<'a>>>>,
++    fonts: RefCell<Generations<Option<Font<'a>>>>,
++    /// Patched: equivalent Type 3 fonts by their canonical key, so they share one font. Weak:
++    /// one lives as long as a font in `fonts` uses it (`FontCache::age`).
++    type3_fonts: RefCell<FxHashMap<u128, Weak<Type3Font<'a>>>>,
 +    to_unicode_hashes: RefCell<FxHashMap<ObjectIdentifier, u128>>,
      programs: ProgramMap,
  }
  
-@@ -676,11 +724,18 @@
++/// Patched: entries of this generation and the last one (`FontCache::age`).
++struct Generations<V> {
++    current: FxHashMap<u128, V>,
++    last: FxHashMap<u128, V>,
++}
++
++impl<V> Default for Generations<V> {
++    fn default() -> Self {
++        Self {
++            current: FxHashMap::default(),
++            last: FxHashMap::default(),
++        }
++    }
++}
++
++impl<V: Clone> Generations<V> {
++    /// The entry for `key`, moved into this generation if it was in the last.
++    fn get(&mut self, key: u128) -> Option<V> {
++        if let Some(v) = self.last.remove(&key) {
++            self.current.insert(key, v);
++        }
++        self.current.get(&key).cloned()
++    }
++
++    fn insert(&mut self, key: u128, v: V) {
++        self.current.insert(key, v);
++    }
++
++    /// Start a new generation, dropping what the last one didn't move on.
++    fn age(&mut self) {
++        self.last = std::mem::take(&mut self.current);
++    }
++}
++
+ type ProgramMap = RefCell<FxHashMap<u128, Option<FontProgram>>>;
+ type HintedScalers = FxHashMap<(u128, u32), Option<Rc<ScalerFont>>>;
+ 
+@@ -676,11 +783,18 @@
      }
  }
  
@@ -1006,7 +1092,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      }
  }
  
-@@ -797,6 +852,35 @@
+@@ -797,6 +911,35 @@
          })
  }
  
@@ -1042,7 +1128,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  // When mapping to glyphs, some fonts might only have a glyph for the "normalized"
  // name.
  pub(crate) fn normalized_glyph_name(mut name: &str) -> &str {
-@@ -849,3 +933,180 @@
+@@ -849,3 +992,180 @@
          assert_eq!(map("u110000"), None);
      }
  }
@@ -2061,26 +2147,40 @@ diff -ruN a/src/type3.rs b/src/type3.rs
  use std::rc::Rc;
  
  /// A glyph of a Type 3 font, defined by a content stream of the font.
-@@ -69,12 +75,14 @@
+@@ -20,7 +26,7 @@
+ 
+ impl<'a> Type3Glyph<'a> {
+     /// Return the content stream that draws the glyph.
+-    pub fn program(&self) -> Option<&Stream<'a>> {
++    pub fn program(&self) -> Option<Stream<'a>> {
+         self.font.glyph_program(self.id)
+     }
+ 
+@@ -69,12 +75,20 @@
      widths: Vec<Width>,
      missing_width: f32,
      encoding: Encoding,
 -    encodings: FxHashMap<u8, String>,
--    dict: Dict<'a>,
++    /// Patched: `/Differences` by code, sorted (a map took 21 KB for 240 names).
++    encodings: Box<[(u8, Name<'a>)]>,
++    resources: Option<Dict<'a>>,
++    /// Patched: the font's dictionary, for its `/CharProcs`, parsed once a glyph is drawn: an
++    /// invisible text layer's fonts (hundreds a page, each with hundreds of glyphs) never are.
+     dict: Dict<'a>,
 -    char_procs: FxHashMap<String, Stream<'a>>,
 -    glyph_names: Vec<String>,
-+    encodings: FxHashMap<u8, Name<'a>>,
-+    resources: Option<Dict<'a>>,
-+    char_procs: Dict<'a>,
-+    glyph_names: Vec<Name<'a>>,
-+    glyph_programs: Vec<OnceCell<Option<Stream<'a>>>>,
++    char_procs: OnceCell<Dict<'a>>,
++    /// The codes whose glyph name `/CharProcs` has, a bit each. A glyph's ID is its code + 1.
++    drawable: [u64; 4],
++    /// The programs of the glyphs drawn so far, by code.
++    glyph_programs: RefCell<FxHashMap<u8, Option<Stream<'a>>>>,
      matrix: Affine,
      to_unicode: Option<CMap>,
 +    cache_key: u128,
  }
  
  impl<'a> Type3Font<'a> {
-@@ -85,11 +93,15 @@
+@@ -85,11 +99,15 @@
  
      /// Return the resources of the font.
      pub fn resources(&self) -> Option<Dict<'a>> {
@@ -2099,7 +2199,7 @@ diff -ruN a/src/type3.rs b/src/type3.rs
          let (widths, missing_width) = read_widths(dict, dict)?;
  
          let matrix = Affine::new(
-@@ -97,44 +109,80 @@
+@@ -97,44 +115,94 @@
                  .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
          );
  
@@ -2115,14 +2215,7 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 -
 -            procs
 -        };
-+        // Patched: resolve glyph streams lazily on first draw instead of eagerly parsing
-+        // every `/CharProcs` entry up front, so fonts with many unused glyphs don't retain
-+        // hundreds of parsed `Stream` dictionaries in memory.
-+        let char_procs = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
-+        let mut glyph_names = char_procs.keys().collect::<Vec<_>>();
-+        glyph_names.sort_unstable();
-+        let glyph_programs = (0..glyph_names.len()).map(|_| OnceCell::new()).collect();
- 
+-
 +        let resources = dict.get(RESOURCES);
          let to_unicode = read_to_unicode(dict, cmap_resolver);
  
@@ -2131,11 +2224,19 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 -        let mut glyph_names = char_procs.keys().cloned().collect::<Vec<_>>();
 -        glyph_names.sort_unstable();
 -
-         Some(Self {
-             glyph_names,
-+            glyph_programs,
+-        Some(Self {
+-            glyph_names,
++        // Patched: nothing per `/CharProcs` entry is kept: a glyph's program is resolved when
++        // it's drawn. Fonts kept a sorted vector of its names and one of empty program slots,
++        // with the parsed dictionary: 73 KB a font of 240 glyphs, 590 MB for a 16-page invisible
++        // text layer of 500 fonts a page.
++        let mut font = Self {
++            glyph_programs: RefCell::default(),
              encoding,
-             char_procs,
+-            char_procs,
++            dict: dict.clone(),
++            char_procs: OnceCell::new(),
++            drawable: [0; 4],
              widths,
              missing_width,
              encodings,
@@ -2143,10 +2244,22 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 -            dict: dict.clone(),
 +            resources,
              to_unicode,
+-        })
 +            cache_key,
-         })
-     }
- 
++        };
++        let char_procs = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
++        for code in 0..=u8::MAX {
++            if font
++                .code_to_ps_name(code)
++                .is_some_and(|name| char_procs.contains_key(name))
++            {
++                font.drawable[usize::from(code / 64)] |= 1 << (code % 64);
++            }
++        }
++
++        Some(font)
++    }
++
 +    /// Patched: semantic cache key for a Type 3 font dictionary so equivalent dicts that differ
 +    /// only in whitespace, key order, unused entries, or indirect `/ToUnicode` object numbers
 +    /// with identical CMap bytes share one `Type3Font` in `FontCache`.
@@ -2186,23 +2299,30 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 +        hash_to_unicode(dict, to_unicode_hashes, &mut state);
 +
 +        state.finish128().as_u128()
-+    }
-+
-     pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
+     }
+ 
+-    pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
 -        let name = self
 -            .glyph_names
 -            .get((glyph.to_u32() as usize).checked_sub(1)?)?;
 -        self.char_procs.get(name)
-+        let idx = (glyph.to_u32() as usize).checked_sub(1)?;
-+        let name = self.glyph_names.get(idx)?;
++    pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<Stream<'a>> {
++        let code = u8::try_from(glyph.to_u32().checked_sub(1)?).ok()?;
++        if let Some(program) = self.glyph_programs.borrow().get(&code) {
++            return program.clone();
++        }
++        let char_procs = self
++            .char_procs
++            .get_or_init(|| self.dict.get::<Dict<'a>>(CHAR_PROCS).unwrap_or_default());
++        let program = char_procs.get::<Stream<'a>>(self.code_to_ps_name(code)?);
 +        self.glyph_programs
-+            .get(idx)?
-+            .get_or_init(|| self.char_procs.get::<Stream<'a>>(name.as_ref()))
-+            .as_ref()
++            .borrow_mut()
++            .insert(code, program.clone());
++        program
      }
  
      pub(crate) fn glyph_width(&self, code: u32) -> f32 {
-@@ -157,14 +205,23 @@
+@@ -157,32 +225,500 @@
              }
          }
  
@@ -2230,25 +2350,31 @@ diff -ruN a/src/type3.rs b/src/type3.rs
      }
  
      pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-@@ -172,17 +229,492 @@
-             .and_then(|name| {
-                 let index = self
-                     .glyph_names
+-        self.code_to_ps_name(code)
+-            .and_then(|name| {
+-                let index = self
+-                    .glyph_names
 -                    .binary_search_by(|n| n.as_str().cmp(name))
-+                    .binary_search_by(|n| n.as_ref().cmp(name))
-                     .ok()?;
-                 Some(GlyphId::new(index as u32 + 1))
-             })
-             .unwrap_or(GlyphId::NOTDEF)
+-                    .ok()?;
+-                Some(GlyphId::new(index as u32 + 1))
+-            })
+-            .unwrap_or(GlyphId::NOTDEF)
++        if self.drawable[usize::from(code / 64)] & (1 << (code % 64)) != 0 {
++            GlyphId::new(u32::from(code) + 1)
++        } else {
++            GlyphId::NOTDEF
++        }
      }
  
 -    fn code_to_ps_name(&self, code: u8) -> Option<&str> {
 +    fn code_to_ps_name(&self, code: u8) -> Option<&[u8]> {
          self.encodings
-             .get(&code)
+-            .get(&code)
 -            .map(|s| s.as_str())
 -            .or_else(|| self.encoding.map_code(code))
-+            .map(Name::as_ref)
++            .binary_search_by_key(&code, |(c, _)| *c)
++            .ok()
++            .map(|i| self.encodings[i].1.as_ref())
 +            .or_else(|| self.encoding.map_code(code).map(str::as_bytes))
 +    }
 +}
@@ -2261,7 +2387,7 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 +    if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() }
 +}
 +
-+fn read_type3_encoding<'a>(dict: &Dict<'a>) -> (Encoding, FxHashMap<u8, Name<'a>>) {
++fn read_type3_encoding<'a>(dict: &Dict<'a>) -> (Encoding, Box<[(u8, Name<'a>)]>) {
 +    let base_from = |d: &Dict<'_>, key: &[u8]| match d.get::<Name<'_>>(key).as_deref() {
 +        Some(WIN_ANSI_ENCODING) => Encoding::WinAnsi,
 +        Some(MAC_ROMAN_ENCODING) => Encoding::MacRoman,
@@ -2269,9 +2395,9 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 +        Some(STANDARD_ENCODING) => Encoding::Standard,
 +        _ => Encoding::BuiltIn,
 +    };
-+    let mut map = FxHashMap::default();
 +    if let Some(encoding_dict) = dict.get::<Dict<'a>>(ENCODING) {
 +        let encoding = base_from(&encoding_dict, BASE_ENCODING);
++        let mut map = FxHashMap::default();
 +        if let Some(differences) = encoding_dict.get::<Array<'a>>(DIFFERENCES) {
 +            let mut code = 0_i64;
 +            for obj in differences.iter::<Object<'a>>() {
@@ -2287,9 +2413,11 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 +                }
 +            }
 +        }
-+        (encoding, map)
++        let mut names: Vec<(u8, Name<'a>)> = map.into_iter().collect();
++        names.sort_unstable_by_key(|(code, _)| *code);
++        (encoding, names.into_boxed_slice())
 +    } else {
-+        (base_from(dict, ENCODING), map)
++        (base_from(dict, ENCODING), Box::default())
 +    }
 +}
 +
@@ -2640,25 +2768,10 @@ diff -ruN a/src/type3.rs b/src/type3.rs
 +            panic!("expected Type 3 glyph");
 +        };
 +
-+        assert_eq!(
-+            glyph0
-+                .font()
-+                .glyph_programs
-+                .iter()
-+                .filter(|c| c.get().is_some())
-+                .count(),
-+            0
-+        );
++        assert!(glyph0.font().char_procs.get().is_none());
++        assert_eq!(glyph0.font().glyph_programs.borrow().len(), 0);
 +        assert!(glyph0.program().is_some());
-+        assert_eq!(
-+            glyph0
-+                .font()
-+                .glyph_programs
-+                .iter()
-+                .filter(|c| c.get().is_some())
-+                .count(),
-+            1
-+        );
++        assert_eq!(glyph0.font().glyph_programs.borrow().len(), 1);
 +    }
 +
 +    #[test]

@@ -49,6 +49,16 @@ impl<'a> InterpreterCache<'a> {
             object_cache: Cache::new(),
         }
     }
+
+    /// Patched: a new page starts; fonts the pages before last used go (`FontCache::age`).
+    pub fn age_fonts(&self) {
+        self.font_cache.age();
+    }
+
+    /// Patched: drop every font, keeping the font programs (`FontCache::clear_fonts`).
+    pub fn clear_fonts(&self) {
+        self.font_cache.clear_fonts();
+    }
 }
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].

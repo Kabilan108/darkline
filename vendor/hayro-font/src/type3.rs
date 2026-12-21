@@ -26,7 +26,7 @@ pub struct Type3Glyph<'a> {
 
 impl<'a> Type3Glyph<'a> {
     /// Return the content stream that draws the glyph.
-    pub fn program(&self) -> Option<&Stream<'a>> {
+    pub fn program(&self) -> Option<Stream<'a>> {
         self.font.glyph_program(self.id)
     }
 
@@ -75,11 +75,17 @@ pub struct Type3Font<'a> {
     widths: Vec<Width>,
     missing_width: f32,
     encoding: Encoding,
-    encodings: FxHashMap<u8, Name<'a>>,
+    /// Patched: `/Differences` by code, sorted (a map took 21 KB for 240 names).
+    encodings: Box<[(u8, Name<'a>)]>,
     resources: Option<Dict<'a>>,
-    char_procs: Dict<'a>,
-    glyph_names: Vec<Name<'a>>,
-    glyph_programs: Vec<OnceCell<Option<Stream<'a>>>>,
+    /// Patched: the font's dictionary, for its `/CharProcs`, parsed once a glyph is drawn: an
+    /// invisible text layer's fonts (hundreds a page, each with hundreds of glyphs) never are.
+    dict: Dict<'a>,
+    char_procs: OnceCell<Dict<'a>>,
+    /// The codes whose glyph name `/CharProcs` has, a bit each. A glyph's ID is its code + 1.
+    drawable: [u64; 4],
+    /// The programs of the glyphs drawn so far, by code.
+    glyph_programs: RefCell<FxHashMap<u8, Option<Stream<'a>>>>,
     matrix: Affine,
     to_unicode: Option<CMap>,
     cache_key: u128,
@@ -109,22 +115,19 @@ impl<'a> Type3Font<'a> {
                 .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
         );
 
-        // Patched: resolve glyph streams lazily on first draw instead of eagerly parsing
-        // every `/CharProcs` entry up front, so fonts with many unused glyphs don't retain
-        // hundreds of parsed `Stream` dictionaries in memory.
-        let char_procs = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
-        let mut glyph_names = char_procs.keys().collect::<Vec<_>>();
-        glyph_names.sort_unstable();
-        let glyph_programs = (0..glyph_names.len()).map(|_| OnceCell::new()).collect();
-
         let resources = dict.get(RESOURCES);
         let to_unicode = read_to_unicode(dict, cmap_resolver);
 
-        Some(Self {
-            glyph_names,
-            glyph_programs,
+        // Patched: nothing per `/CharProcs` entry is kept: a glyph's program is resolved when
+        // it's drawn. Fonts kept a sorted vector of its names and one of empty program slots,
+        // with the parsed dictionary: 73 KB a font of 240 glyphs, 590 MB for a 16-page invisible
+        // text layer of 500 fonts a page.
+        let mut font = Self {
+            glyph_programs: RefCell::default(),
             encoding,
-            char_procs,
+            dict: dict.clone(),
+            char_procs: OnceCell::new(),
+            drawable: [0; 4],
             widths,
             missing_width,
             encodings,
@@ -132,7 +135,18 @@ impl<'a> Type3Font<'a> {
             resources,
             to_unicode,
             cache_key,
-        })
+        };
+        let char_procs = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
+        for code in 0..=u8::MAX {
+            if font
+                .code_to_ps_name(code)
+                .is_some_and(|name| char_procs.contains_key(name))
+            {
+                font.drawable[usize::from(code / 64)] |= 1 << (code % 64);
+            }
+        }
+
+        Some(font)
     }
 
     /// Patched: semantic cache key for a Type 3 font dictionary so equivalent dicts that differ
@@ -176,13 +190,19 @@ impl<'a> Type3Font<'a> {
         state.finish128().as_u128()
     }
 
-    pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<&Stream<'a>> {
-        let idx = (glyph.to_u32() as usize).checked_sub(1)?;
-        let name = self.glyph_names.get(idx)?;
+    pub(crate) fn glyph_program(&self, glyph: GlyphId) -> Option<Stream<'a>> {
+        let code = u8::try_from(glyph.to_u32().checked_sub(1)?).ok()?;
+        if let Some(program) = self.glyph_programs.borrow().get(&code) {
+            return program.clone();
+        }
+        let char_procs = self
+            .char_procs
+            .get_or_init(|| self.dict.get::<Dict<'a>>(CHAR_PROCS).unwrap_or_default());
+        let program = char_procs.get::<Stream<'a>>(self.code_to_ps_name(code)?);
         self.glyph_programs
-            .get(idx)?
-            .get_or_init(|| self.char_procs.get::<Stream<'a>>(name.as_ref()))
-            .as_ref()
+            .borrow_mut()
+            .insert(code, program.clone());
+        program
     }
 
     pub(crate) fn glyph_width(&self, code: u32) -> f32 {
@@ -225,21 +245,18 @@ impl<'a> Type3Font<'a> {
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-        self.code_to_ps_name(code)
-            .and_then(|name| {
-                let index = self
-                    .glyph_names
-                    .binary_search_by(|n| n.as_ref().cmp(name))
-                    .ok()?;
-                Some(GlyphId::new(index as u32 + 1))
-            })
-            .unwrap_or(GlyphId::NOTDEF)
+        if self.drawable[usize::from(code / 64)] & (1 << (code % 64)) != 0 {
+            GlyphId::new(u32::from(code) + 1)
+        } else {
+            GlyphId::NOTDEF
+        }
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&[u8]> {
         self.encodings
-            .get(&code)
-            .map(Name::as_ref)
+            .binary_search_by_key(&code, |(c, _)| *c)
+            .ok()
+            .map(|i| self.encodings[i].1.as_ref())
             .or_else(|| self.encoding.map_code(code).map(str::as_bytes))
     }
 }
@@ -252,7 +269,7 @@ fn norm_f64(v: f64) -> u64 {
     if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() }
 }
 
-fn read_type3_encoding<'a>(dict: &Dict<'a>) -> (Encoding, FxHashMap<u8, Name<'a>>) {
+fn read_type3_encoding<'a>(dict: &Dict<'a>) -> (Encoding, Box<[(u8, Name<'a>)]>) {
     let base_from = |d: &Dict<'_>, key: &[u8]| match d.get::<Name<'_>>(key).as_deref() {
         Some(WIN_ANSI_ENCODING) => Encoding::WinAnsi,
         Some(MAC_ROMAN_ENCODING) => Encoding::MacRoman,
@@ -260,9 +277,9 @@ fn read_type3_encoding<'a>(dict: &Dict<'a>) -> (Encoding, FxHashMap<u8, Name<'a>
         Some(STANDARD_ENCODING) => Encoding::Standard,
         _ => Encoding::BuiltIn,
     };
-    let mut map = FxHashMap::default();
     if let Some(encoding_dict) = dict.get::<Dict<'a>>(ENCODING) {
         let encoding = base_from(&encoding_dict, BASE_ENCODING);
+        let mut map = FxHashMap::default();
         if let Some(differences) = encoding_dict.get::<Array<'a>>(DIFFERENCES) {
             let mut code = 0_i64;
             for obj in differences.iter::<Object<'a>>() {
@@ -278,9 +295,11 @@ fn read_type3_encoding<'a>(dict: &Dict<'a>) -> (Encoding, FxHashMap<u8, Name<'a>
                 }
             }
         }
-        (encoding, map)
+        let mut names: Vec<(u8, Name<'a>)> = map.into_iter().collect();
+        names.sort_unstable_by_key(|(code, _)| *code);
+        (encoding, names.into_boxed_slice())
     } else {
-        (base_from(dict, ENCODING), map)
+        (base_from(dict, ENCODING), Box::default())
     }
 }
 
@@ -631,25 +650,10 @@ mod tests {
             panic!("expected Type 3 glyph");
         };
 
-        assert_eq!(
-            glyph0
-                .font()
-                .glyph_programs
-                .iter()
-                .filter(|c| c.get().is_some())
-                .count(),
-            0
-        );
+        assert!(glyph0.font().char_procs.get().is_none());
+        assert_eq!(glyph0.font().glyph_programs.borrow().len(), 0);
         assert!(glyph0.program().is_some());
-        assert_eq!(
-            glyph0
-                .font()
-                .glyph_programs
-                .iter()
-                .filter(|c| c.get().is_some())
-                .count(),
-            1
-        );
+        assert_eq!(glyph0.font().glyph_programs.borrow().len(), 1);
     }
 
     #[test]

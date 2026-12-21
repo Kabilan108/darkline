@@ -70,7 +70,9 @@ const RECENT_PAGES: usize = 2;
 /// Page `i` to interpret: a detached copy, as text extraction uses, since the shared page keeps
 /// its decoded content stream for good (a grid flung through 17,000 pages held them all). The
 /// cache keeps the last few, so one page's renders on a thread (its preview, its display list,
-/// direct tiles) decode it once; the cache itself goes every `RENDERS_PER_CACHE` renders.
+/// direct tiles) decode it once; the cache itself goes every `RENDERS_PER_CACHE` renders. A page
+/// decoded anew starts a generation of fonts: the cache keeps those of the pages it drew last,
+/// not of every page (500 distinct Type 3 fonts a page held 590 MB a thread after 16 pages).
 fn page<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, i: usize) -> Option<std::rc::Rc<hayro_interpret::hayro_syntax::page::Page<'a>>> {
     let mut recent = cache.pages.borrow_mut();
     if let Some(k) = recent.iter().position(|(p, _)| *p == i) {
@@ -80,6 +82,7 @@ fn page<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, i: usize) -> Option<std::rc::
         return Some(page);
     }
     let page = std::rc::Rc::new(pdf.pages().get(i)?.detached());
+    cache.interpreter_cache.age_fonts();
     if recent.len() >= RECENT_PAGES {
         recent.remove(0);
     }
@@ -149,15 +152,21 @@ thread_local! {
 /// Drop this thread's render caches of documents that have been closed: each holds the whole
 /// parsed document (page tree, decoded content streams, fonts, glyph bitmaps). And the open
 /// ones' pages decoded last (`page`, ~20 MB of content streams on a map, on every thread): tiles
-/// replay display lists, so a page is decoded again only for a new one. Threads that render call
-/// it when they go idle; a closed document is otherwise kept until the thread renders again.
+/// replay display lists, so a page is decoded again only for a new one. Their fonts with them,
+/// as they're built again from the font programs kept: every idle worker held the fonts of the
+/// pages it drew last, 386 MB across the list recorders after a pass over 500 distinct Type 3
+/// fonts a page. Threads that render call it when they go idle; a closed document is otherwise
+/// kept until the thread renders again.
 pub fn trim_thread_caches() {
     super::render::trim_replayed_glyphs();
     let _ = CACHES.try_with(|c| {
         if let Some(mut slots) = c.try_slots() {
             slots.retain(|s| s.alive.strong_count() > 0);
             for s in slots.iter() {
-                s.cached.with_dependent(|_, cache| cache.pages.borrow_mut().clear());
+                s.cached.with_dependent(|_, cache| {
+                    cache.pages.borrow_mut().clear();
+                    cache.interpreter_cache.clear_fonts();
+                });
             }
         }
     });

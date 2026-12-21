@@ -808,6 +808,40 @@ impl TextPage {
         // After a big operator, its limits: where they go (right after it, in drawn order), how
         // many so far, and where the operator ends (a limit starts as far back as that).
         let mut limits: Option<(f32, usize, f32)> = None;
+        // Whether glyph `ng`, drawn in `dir`, starts a new line after `p` (both projected on `cur_dir`).
+        let breaks_after = |p: G, ng: &G, dir: Point, cur_dir: Point, base: Option<G>, limits: Option<(f32, usize, f32)>| {
+            let same_dir = (dir.x * cur_dir.x + dir.y * cur_dir.y) > 0.95;
+            let (c, size, along, across) = (ng.c, ng.size, ng.along, ng.across);
+            let tol = 0.45 * p.size.max(size);
+            let gap = along - p.end;
+            let backwards_ok = is_rtl(c) || is_rtl(p.c) || c.is_whitespace() || p.c.is_whitespace();
+            // A script, and the glyph after one, from the line's own baseline: W with Q
+            // over i sets Q 0.45 em up and i 0.28 em down, each its own line otherwise.
+            // Only right after the glyph before (i starts under Q): not the next line
+            // of smaller type under a heading.
+            let b = base.unwrap_or(p);
+            let near = gap <= b.size && (gap >= -(p.end - p.along).abs() - 0.3 * b.size || limits.is_some_and(|l| along >= l.2 - 0.3 * b.size));
+            // A big operator (∑, ∫) TeX hangs from a baseline near its top, up to an em
+            // above the line's (the extension font's); after it, its limits and the line
+            // go on from the line's baseline.
+            let off = if near && big_op(c) && base.is_some() {
+                (across - b.across).abs() > 1.2 * b.size
+            } else if near && script(size, &b) {
+                // A limit set over or under a large operator (display style): near the
+                // operator's own baseline too.
+                (across - b.across).abs() > 0.6 * b.size && !(big_op(p.c) && (across - p.across).abs() <= 0.6 * b.size)
+            } else if near && (script(p.size, &b) || big_op(p.c)) && base.is_some() {
+                (across - b.across).abs() > 0.45 * b.size.max(size)
+            } else {
+                (across - p.across).abs() > tol
+            };
+            !same_dir
+                || off
+                || gap > 4.0 * p.size.max(size)
+                || (gap < -1.5 * p.size.max(size) - (p.end - p.along).abs() && !backwards_ok)
+        };
+        // The page's characters, each with the direction it's drawn in.
+        let mut items: Vec<(G, Point)> = Vec::with_capacity(glyphs.len());
         for g in glyphs {
             if glyph_name(&g.text) {
                 continue;
@@ -824,80 +858,69 @@ impl TextPage {
                 continue;
             }
             let dir = g.quad.direction();
-            // The first glyph sets the direction: on a rotated page text runs down or up the
-            // page, and starting from left-to-right split its first glyph off.
-            if last.is_none() {
-                cur_dir = dir;
-            }
             let mut parts = if one.is_some() { Vec::new() } else { split_quad(&g.quad, chars.len()) };
             // A right-to-left ligature's characters run from its right edge.
             if chars.len() > 1 && is_rtl(chars[0]) {
                 parts.reverse();
             }
             let style = style_of(g);
+            let size = g.size.max(0.1);
             for (c, q) in one.map(|c| (c, g.quad)).into_iter().chain(chars.into_iter().zip(parts)) {
-                let (along, across, end) = project(&q, cur_dir);
-                let size = g.size.max(0.1);
-                let ng = G { c, quad: q, size, along, across, end, style, hidden: g.invisible, key: along, under: false };
-                let breaks = match last {
-                    None => false,
-                    Some(p) => {
-                        let same_dir = (dir.x * cur_dir.x + dir.y * cur_dir.y) > 0.95;
-                        let tol = 0.45 * p.size.max(size);
-                        let gap = along - p.end;
-                        let backwards_ok = is_rtl(c) || is_rtl(p.c) || c.is_whitespace() || p.c.is_whitespace();
-                        // A script, and the glyph after one, from the line's own baseline: W with Q
-                        // over i sets Q 0.45 em up and i 0.28 em down, each its own line otherwise.
-                        // Only right after the glyph before (i starts under Q): not the next line
-                        // of smaller type under a heading.
-                        let b = base.unwrap_or(p);
-                        let near = gap <= b.size && (gap >= -(p.end - p.along).abs() - 0.3 * b.size || limits.is_some_and(|l| along >= l.2 - 0.3 * b.size));
-                        // A big operator (∑, ∫) TeX hangs from a baseline near its top, up to an em
-                        // above the line's (the extension font's); after it, its limits and the line
-                        // go on from the line's baseline.
-                        let off = if near && big_op(c) && base.is_some() {
-                            (across - b.across).abs() > 1.2 * b.size
-                        } else if near && script(size, &b) {
-                            // A limit set over or under a large operator (display style): near the
-                            // operator's own baseline too.
-                            (across - b.across).abs() > 0.6 * b.size && !(big_op(p.c) && (across - p.across).abs() <= 0.6 * b.size)
-                        } else if near && (script(p.size, &b) || big_op(p.c)) && base.is_some() {
-                            (across - b.across).abs() > 0.45 * b.size.max(size)
-                        } else {
-                            (across - p.across).abs() > tol
-                        };
-                        !same_dir
-                            || off
-                            || gap > 4.0 * p.size.max(size)
-                            || (gap < -1.5 * p.size.max(size) - (p.end - p.along).abs() && !backwards_ok)
-                    }
-                };
-                if breaks {
-                    runs.push(std::mem::take(&mut cur));
-                    cur_dir = dir;
-                    base = None;
-                    limits = None;
-                }
-                let (along, across, end) = project(&q, cur_dir);
-                let mut ng = G { along, across, end, key: along, ..ng };
-                let in_line = base.is_some_and(|b| script(ng.size, &b));
-                if big_op(ng.c) && base.is_some() {
-                    limits = Some((along, 0, end));
-                } else if let Some((at, n, op_end)) = limits.filter(|_| in_line) {
-                    // A limit: right after the operator, as drawn; stepping back under the one
-                    // before, the other limit.
-                    ng.key = at + (n + 1) as f32 * 1e-3 * ng.size;
-                    ng.under = last.is_some_and(|p| along < p.along - 0.3 * ng.size);
-                    limits = Some((at, n + 1, op_end));
-                } else {
-                    limits = None;
-                }
-                if !in_line && !(big_op(ng.c) && base.is_some()) {
-                    base = Some(ng);
-                }
-                cur.push(ng);
-                last = Some(ng);
+                items.push((G { c, quad: q, size, along: 0.0, across: 0.0, end: 0.0, style, hidden: g.invisible, key: 0.0, under: false }, dir));
             }
+        }
+        // The next character on that isn't a space, once looked for (below).
+        let (mut i, mut ink) = (0, 0);
+        while let Some(&(ng, dir)) = items.get(i) {
+            i += 1;
+            // The first glyph sets the direction: on a rotated page text runs down or up the
+            // page, and starting from left-to-right split its first glyph off.
+            if last.is_none() {
+                cur_dir = dir;
+            }
+            let (along, across, end) = project(&ng.quad, cur_dir);
+            let ng = G { along, across, end, key: along, ..ng };
+            let breaks = last.is_some_and(|p| breaks_after(p, &ng, dir, cur_dir, base, limits));
+            // Spaces that would start a line, where the line goes on after them, are dropped (their
+            // gap still parts the words): WPS sets the space after a colon or a closing bracket at
+            // 0.94 pt, at the line's top, and the line broke in two around it.
+            if breaks && ng.c.is_whitespace() && let Some(p) = last {
+                if ink < i {
+                    ink = items[i..].iter().position(|(g, _)| !g.c.is_whitespace()).map_or(items.len(), |k| i + k);
+                }
+                if let Some(&(next, dir)) = items.get(ink) {
+                    let (along, across, end) = project(&next.quad, cur_dir);
+                    if !breaks_after(p, &G { along, across, end, ..next }, dir, cur_dir, base, limits) {
+                        i = ink;
+                        continue;
+                    }
+                }
+            }
+            if breaks {
+                runs.push(std::mem::take(&mut cur));
+                cur_dir = dir;
+                base = None;
+                limits = None;
+            }
+            let (along, across, end) = project(&ng.quad, cur_dir);
+            let mut ng = G { along, across, end, key: along, ..ng };
+            let in_line = base.is_some_and(|b| script(ng.size, &b));
+            if big_op(ng.c) && base.is_some() {
+                limits = Some((along, 0, end));
+            } else if let Some((at, n, op_end)) = limits.filter(|_| in_line) {
+                // A limit: right after the operator, as drawn; stepping back under the one
+                // before, the other limit.
+                ng.key = at + (n + 1) as f32 * 1e-3 * ng.size;
+                ng.under = last.is_some_and(|p| along < p.along - 0.3 * ng.size);
+                limits = Some((at, n + 1, op_end));
+            } else {
+                limits = None;
+            }
+            if !in_line && !(big_op(ng.c) && base.is_some()) {
+                base = Some(ng);
+            }
+            cur.push(ng);
+            last = Some(ng);
         }
         if !cur.is_empty() {
             runs.push(cur);
