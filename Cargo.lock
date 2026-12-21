@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cli"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "clap",
  "flate2",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
