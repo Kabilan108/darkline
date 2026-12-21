@@ -691,6 +691,9 @@ print-off = Kapalı
 general = Genel
 language = Dil
 language-about = Uygulamanın menüleri, düğmeleri ve iletileri
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = Değişiklikleri otomatik kaydet
+auto-save-about = Düzenlemeyi bıraktıktan birkaç saniye sonra değişiklikler dosyalarına kaydedilir. Yeni belgeler, imzalı PDF'ler ve karartmalar yine Kaydet'i bekler.
 language-system = Sistem Varsayılanı
 language-system-is = Sistem Varsayılanı ({ $name })
 cut = Kes
@@ -3066,6 +3069,8 @@ change-group-color = Rengi değiştir
 ungroup-tabs = Gruplamayı kaldır
 close-tab-group = Grubu kapat
 open-in-group = Grupta aç
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = Grupta yeni sekme
 tab-group-name = Grup adı
 resize-tab-rail = Dikey sekme çubuğunu yeniden boyutlandır
 group-teal = Turkuaz

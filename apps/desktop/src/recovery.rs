@@ -920,7 +920,17 @@ pub(crate) fn local_datetime(secs: u64) -> (i32, u32, u32, u32, u32) {
         }
         utc_datetime(secs)
     }
-    #[cfg(not(any(unix, windows)))]
+    // The browser's own time zone (the system's), as its `Date` keeps it: the page has no other.
+    // UTC as worked out here for a time `Date` can't hold.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new(&(secs as f64 * 1000.0).into());
+        if d.get_time().is_nan() {
+            return utc_datetime(secs);
+        }
+        (d.get_full_year() as i32, d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
+    }
+    #[cfg(not(any(unix, windows, target_arch = "wasm32")))]
     {
         utc_datetime(secs)
     }

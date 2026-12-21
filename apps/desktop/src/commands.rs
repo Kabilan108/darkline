@@ -208,6 +208,16 @@ fn save_as(s: &mut App, tx: &mut Tx) {
     crate::edit::save_as_dialog(s, tx);
 }
 
+/// Save as's chords, in the browser (`web`) or the app: ⇧⌘S on macOS, Ctrl+Shift+S elsewhere,
+/// with Shift+Alt+S beside it off macOS (as Dark pages' and Split view's go there). In a browser
+/// off macOS Shift+Alt+S comes first: Edge keeps Ctrl+Shift+S for its Web Capture on Windows and
+/// Linux, so the page never hears it there (other browsers pass it on: it stays as the second).
+/// Ctrl+Alt+S would be AltGr+S on Windows, which types on many layouts (`keymap.rs`); F12 is
+/// Outline on Windows and the browser's developer tools.
+pub const fn save_as_keys(web: bool) -> Keys {
+    if web { per("mod+shift+s", "shift+alt+s, ctrl+shift+s", "shift+alt+s, ctrl+shift+s") } else { per("mod+shift+s", "ctrl+shift+s, shift+alt+s", "ctrl+shift+s, shift+alt+s") }
+}
+
 fn drive_save_as(_s: &mut App, _: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     crate::drive::save_as(_s);
@@ -687,6 +697,8 @@ fn table() -> Vec<Command> {
     #[allow(unused_mut)]
     let mut list = vec![
         item("File", msg::OPEN, same("mod+o"), |_, tx| open_dialog(tx)),
+        // A Start tab, as the tab strip's +: its recent files, Open… and a place to drop PDFs.
+        item("File", msg::MOBILE_NEW_TAB, same("mod+t"), |s, _| s.new_start_tab(None)).id_("new-tab"),
         // The files closed last, a submenu the menus fill (`menu.rs`); from the palette or a key,
         // the ≡ menu opens on it.
         plain("File", msg::OPEN_RECENT, crate::chrome::open_recent).when(|s| !s.recent.is_empty()),
@@ -710,7 +722,7 @@ fn table() -> Vec<Command> {
         plain("File", msg::DRIVE_MENU_SAVE_AS, drive_save_as).when(drive_save_as_offered).doc().needs(Needs::Drive),
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
-        item("File", msg::SAVE_AS, same("mod+shift+s"), save_as).doc(),
+        item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).doc(),
         plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).id_("save-as-pdfa").keywords_(msg::KW_PDFA).when(has_document).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
         // The browser's text recognition, which waits to be asked (src/ocr_web.rs).

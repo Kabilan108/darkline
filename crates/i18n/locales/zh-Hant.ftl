@@ -646,6 +646,9 @@ print-off = 關閉
 general = 一般
 language = 語言
 language-about = App 的選單、按鈕與訊息
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = 自動儲存變更
+auto-save-about = 停止編輯幾秒後，變更會儲存到其檔案。新文件、已簽署的 PDF 和塗黑仍需手動儲存。
 language-system = 系統預設
 language-system-is = 系統預設（{ $name }）
 cut = 剪下
@@ -2873,6 +2876,8 @@ change-group-color = 更改顏色
 ungroup-tabs = 解散群組
 close-tab-group = 關閉群組
 open-in-group = 在群組中打開
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = 在群組中新增標籤頁
 tab-group-name = 群組名稱
 resize-tab-rail = 調整垂直標籤頁列大小
 group-teal = 藍綠色

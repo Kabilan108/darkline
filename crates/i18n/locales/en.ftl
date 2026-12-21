@@ -1271,6 +1271,9 @@ general = General
 language = Language
 # Under "Language".
 language-about = The app’s menus, buttons and messages
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = Save changes automatically
+auto-save-about = A few seconds after you stop editing, your changes are saved to their file. New documents, signed PDFs and redactions still wait for Save.
 # The choice that follows the computer's language.
 language-system = System default
 # The Language button while it follows the computer; $name is the language in use (Deutsch).
@@ -4800,6 +4803,8 @@ ungroup-tabs = Ungroup
 close-tab-group = Close group
 # All apps, tab layout and groups.
 open-in-group = Open in group
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = New tab in group
 # All apps, tab layout and groups.
 tab-group-name = Group name
 # All apps, tab layout and groups.

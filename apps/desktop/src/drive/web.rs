@@ -577,6 +577,11 @@ pub fn send(path: &Path, bytes: &[u8]) -> bool {
     true
 }
 
+/// Drive's Save as (Drive)… name or its sign-in question is up, or a sign-in is under way.
+pub fn asking(s: &App) -> bool {
+    s.drive_name.is_some() || with(|d| !d.asks.is_empty() || d.signing)
+}
+
 /// Whether saves of `path` go to Drive.
 pub fn writable(path: &Path) -> bool {
     with(|d| d.places.get(path).is_some_and(|p| p.can_edit))

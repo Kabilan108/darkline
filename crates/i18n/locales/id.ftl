@@ -646,6 +646,9 @@ print-off = Nonaktif
 general = Umum
 language = Bahasa
 language-about = Menu, tombol, dan pesan aplikasi
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = Simpan perubahan secara otomatis
+auto-save-about = Beberapa detik setelah Anda berhenti mengedit, perubahan disimpan ke filenya. Dokumen baru, PDF bertanda tangan, dan redaksi tetap menunggu Simpan.
 language-system = Default sistem
 language-system-is = Default sistem ({ $name })
 cut = Potong
@@ -2874,6 +2877,8 @@ change-group-color = Ubah warna
 ungroup-tabs = Batalkan pengelompokan
 close-tab-group = Tutup grup
 open-in-group = Buka di grup
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = Tab baru di grup
 tab-group-name = Nama grup
 resize-tab-rail = Ubah ukuran bilah tab vertikal
 group-teal = Biru toska

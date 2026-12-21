@@ -52,6 +52,9 @@ const KNOWN: &[(&str, Kind)] = &[
     ("reopen-documents", Kind::Switch),
     // Off: the files closed last are neither kept nor shown (recents.rs).
     ("recent-files", Kind::Switch),
+    // Off by default: a file is written only when the person saves it, unless they switch this
+    // on (src/edit/autosave.rs).
+    ("auto-save", Kind::Switch),
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),
@@ -62,7 +65,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("agents.local", Kind::Switch),
     // `stable` or `dev`; unset, the build's own (src/updater).
     ("updates.channel", Kind::Text),
-    // Off: a new version waits for Update now (src/updater).
+    // On unless set off: a new version downloads by itself; off, it waits for Update now (src/updater).
     ("updates.download", Kind::Switch),
     // `quit`, `ask` or `now`: when a downloaded update installs (src/updater).
     ("updates.install", Kind::Text),

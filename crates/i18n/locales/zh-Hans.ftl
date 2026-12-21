@@ -646,6 +646,9 @@ print-off = 关
 general = 通用
 language = 语言
 language-about = 应用的菜单、按钮和消息
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = 自动保存更改
+auto-save-about = 停止编辑几秒后，更改会保存到其文件。新文档、已签名的 PDF 和涂黑仍需手动保存。
 language-system = 系统默认
 language-system-is = 系统默认（{ $name }）
 cut = 剪切
@@ -2857,6 +2860,8 @@ change-group-color = 更改颜色
 ungroup-tabs = 取消编组
 close-tab-group = 关闭组
 open-in-group = 在组中打开
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = 在组中新建标签页
 tab-group-name = 组名称
 resize-tab-rail = 调整垂直标签栏大小
 group-teal = 青绿色

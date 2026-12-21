@@ -4,6 +4,7 @@
 //! (`Document::with_overlay`), so nothing is written until the user saves.
 
 pub mod accessibility;
+pub mod autosave;
 pub mod bookmarks;
 pub mod crop;
 pub mod document;
@@ -159,6 +160,8 @@ pub enum Closing {
 /// The app's editing state.
 #[derive(Default)]
 pub struct Edit {
+    /// Edits waiting to be saved by themselves (Settings ▸ General's Auto-save).
+    pub(crate) autosave: autosave::AutoSave,
     pub panel: Panel,
     /// The reader's preferred sidebar panel (`Pages`, `Outline` or `Layers`), kept across tabs
     /// and restarts. When a document lacks this panel, `panel` falls back to `Pages` without

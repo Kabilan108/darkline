@@ -213,9 +213,10 @@ fn header(s: &App, k: &Kit, g: &TabGroup, count: usize, active: bool, vertical: 
     let dot = el().size(8.0, 8.0).radius(4.0).fill(accent);
     if compact { return (chip.justify_center().child(dot), length); }
     let fold = if !g.collapsed { &ic::CHEVRON_DOWN } else if rtl() { &ic::CHEVRON_LEFT } else { &ic::CHEVRON_RIGHT };
+    // As the strip's `+`: a Start tab, here in the group; the file picked from it stays in it.
     let plus = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small).help(t::open_in_group())
-        .on_press(move |s: &mut App, tx: &mut Tx| open_in(s, id, tx))
+        .control_size(ControlSize::Small).help(t::new_tab_in_group())
+        .on_press(move |s: &mut App| s.new_start_tab(Some(id)))
         .build(k).key(format!("open-in-{id}")).preserve_focus_on_press(true);
     chip = chip.px(5.0).child(icon(fold, 14.0).color(k.c.icon_muted)).child(dot)
         .child(text(name.clone()).font(k.ty.small_medium).color(k.c.text_strong).truncate().min_w(0.0).grow(1.0).shrink());

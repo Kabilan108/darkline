@@ -189,10 +189,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 {
                     sp.compare_pick = true;
                 }
-                // Images on an empty window: a new document of them (with a document open, images
+                // Images on an empty window or a Start tab: a new document of them (with a document open, images
                 // go on a page or in the sidebar, which take them first).
                 let (images, other): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) = files.iter().cloned().partition(|f| edit::image_pages::is_image(f));
-                if !images.is_empty() && s.tabs.is_empty() {
+                if !images.is_empty() && (s.tabs.is_empty() || s.start_active()) {
                     edit::image_pages::new_document(s, &images);
                 }
                 let pdfs: Vec<std::path::PathBuf> = other.iter().filter(|f| files::is_pdf_file(f)).cloned().collect();
@@ -208,7 +208,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                     s.open_path(first);
                 }
             })
-            .accepts_drag(|s: &App, paths: &[std::path::PathBuf]| s.tabs.is_empty() || paths.iter().any(|p| !edit::image_pages::is_image(p)));
+            .accepts_drag(|s: &App, paths: &[std::path::PathBuf]| s.tabs.is_empty() || s.start_active() || paths.iter().any(|p| !edit::image_pages::is_image(p)));
     }
     let root = root
         .on_key_up(keymap::key_up)

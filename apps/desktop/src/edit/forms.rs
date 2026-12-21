@@ -58,6 +58,13 @@ pub fn pill(s: &App) -> Option<String> {
     }
 }
 
+/// A text field has the keys (what's typed isn't its value until it's committed), or a choice's
+/// options are open: the form isn't at rest. A check box or button with the keys is.
+pub(super) fn typing(s: &App) -> bool {
+    let Some((tab, fi, _)) = s.edit.fm.focus else { return false };
+    s.edit.fm.choosing || s.tabs.iter().find(|t| t.id == tab).and_then(|t| t.edit.fields.get(fi)).is_some_and(|f| matches!(f.kind, Kind::Text { .. }))
+}
+
 /// The form fields and presence of scripts and signatures, read on the opening worker.
 pub fn load(doc: &reader_core::Document, path: &std::path::Path) -> (Vec<FormField>, bool, bool) {
     let Ok(d) = super::open_edit(doc, path) else { return (vec![], false, reader_ops::edit::EditDoc::has_doc_mdp(doc)) };

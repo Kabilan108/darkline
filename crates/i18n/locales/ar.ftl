@@ -787,6 +787,9 @@ print-off = غير مفعّل
 general = عام
 language = اللغة
 language-about = قوائم التطبيق وأزراره ورسائله
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = حفظ التغييرات تلقائيًا
+auto-save-about = بعد ثوانٍ من توقفك عن التحرير، تُحفظ تغييراتك في ملفها. أما المستندات الجديدة وملفات PDF الموقّعة والحجب فتبقى بانتظار الحفظ.
 language-system = الافتراضي للنظام
 language-system-is = الافتراضي للنظام ({ $name })
 cut = قص
@@ -3425,6 +3428,8 @@ change-group-color = تغيير اللون
 ungroup-tabs = إلغاء التجميع
 close-tab-group = إغلاق المجموعة
 open-in-group = الفتح في مجموعة
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = علامة تبويب جديدة في المجموعة
 tab-group-name = اسم المجموعة
 resize-tab-rail = تغيير حجم شريط علامات التبويب العمودي
 group-teal = أزرق مخضر

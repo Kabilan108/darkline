@@ -315,6 +315,8 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
     let hover = c.hover;
     let items = s.tabs.iter().zip(&ids).map(|(tab, id)| {
         let status = match (&tab.doc, &tab.error) {
+            // A Start tab isn't opening anything.
+            _ if tab.start => None,
             (_, Some(_)) => Some(TabItemStatus::Failed),
             (None, None) => Some(TabItemStatus::Busy),
             // Edited (rune-kit has no edited state yet: Unread's dot, said as "Edited").
@@ -358,12 +360,13 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                 if grouped { e.fill(hover) } else { e }
             })
     });
+    // A Start tab (its recent files, Open…, a drop), not the Open dialog straight away: ⌘O is that.
     let new_tab = IconButton::new(&ic::PLUS)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
-        .help(t::open_a_pdf())
-        .shortcut(crate::keymap::label("open"))
-        .on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
+        .help(t::mobile_new_tab())
+        .shortcut(crate::keymap::label("new-tab"))
+        .on_press(|s: &mut App| s.new_start_tab(None))
         .build(k)
         .key("new-tab").preserve_focus_on_press(true);
     let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
@@ -464,7 +467,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     let reveal = crate::settings::reveal_words();
     // What the tab can do: closing others or those to its right only when there are some, the
     // split and comparing only against another tab while one with a document is active.
-    let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some());
+    let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some()) && !s.tabs[i].start;
     let can_mute = tab_can_mute(s, id);
     let muted = crate::media::tab_muted(s, id);
     // An untitled document lives only in the cache: nothing on disk to open again.
@@ -483,7 +486,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .item_if(other, Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT))
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
-        .item_if(cfg!(feature = "fs"), Item::new("reveal", reveal).icon(&ic::FOLDER));
+        .item_if(cfg!(feature = "fs") && !s.tabs[i].start, Item::new("reveal", reveal).icon(&ic::FOLDER));
     let rows = crate::groups::tab_items(s, id, rows).group()
         .item(Item::new("orientation", crate::rail::orientation_label(s)).shortcut_of("toggle-vertical-tabs"))
         .done();

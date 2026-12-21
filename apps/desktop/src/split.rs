@@ -418,7 +418,11 @@ fn end_hidden(s: &mut App) {
 
 /// A tab's right-click ▸ Open in Split View: the active tab on the left, this one on the right.
 pub fn open_with(s: &mut App, id: u64) {
-    let Some(active) = s.tab().map(|t| t.id) else { return };
+    // A Start tab has no pages to show beside another's.
+    let Some(active) = s.tab().filter(|t| !t.start).map(|t| t.id) else { return };
+    if s.tabs.iter().any(|t| t.id == id && t.start) {
+        return;
+    }
     if active == id {
         toggle(s);
         return;
@@ -537,7 +541,7 @@ pub fn into_chooser(s: &mut App, i: usize) -> bool {
 /// The rows the chooser offers: the other open tabs, then This Document.
 fn choices(s: &App) -> Vec<Option<u64>> {
     let left = s.tab().map(|t| t.id);
-    let mut v: Vec<Option<u64>> = s.tabs.iter().filter(|t| Some(t.id) != left).map(|t| Some(t.id)).collect();
+    let mut v: Vec<Option<u64>> = s.tabs.iter().filter(|t| Some(t.id) != left && !t.start).map(|t| Some(t.id)).collect();
     let comparing = s.split.as_ref().is_some_and(|sp| sp.compare_pick);
     if s.tab().is_some_and(|t| t.doc.is_some()) && !comparing {
         v.push(None);
@@ -838,7 +842,7 @@ pub fn tear_out(s: &mut App, id: &str, at: Option<[f32; 2]>) {
     s.split_drop = None;
     let (Some(side), Ok(id)) = (side, id.parse::<u64>()) else { return };
     let beside = if s.tab().is_some_and(|t| t.id == id) { s.prev_tab } else { s.tab().map(|t| t.id) };
-    let Some(i) = beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b)) else { return };
+    let Some(i) = beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start)) else { return };
     s.activate(i);
     open_with(s, id);
     if side == 0 {

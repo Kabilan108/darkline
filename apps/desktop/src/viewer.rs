@@ -941,7 +941,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
         });
-    let Some((tab, v)) = shown else {
+    let Some((tab, v)) = shown.filter(|(tab, _)| !tab.start) else {
         return body.child(crate::start::view(app, k, None));
     };
     if let Some(err) = &tab.error {

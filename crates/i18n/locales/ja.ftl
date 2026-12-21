@@ -646,6 +646,9 @@ print-off = オフ
 general = 一般
 language = 言語
 language-about = アプリのメニュー、ボタン、メッセージ
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = 変更を自動で保存
+auto-save-about = 編集をやめて数秒たつと、変更がそのファイルに保存されます。新しい書類、署名済みの PDF、墨消しは引き続き［保存］を待ちます。
 language-system = システムデフォルト
 language-system-is = システムデフォルト（{ $name }）
 cut = カット
@@ -2884,6 +2887,8 @@ change-group-color = 色を変更
 ungroup-tabs = グループ化を解除
 close-tab-group = グループを閉じる
 open-in-group = グループで開く
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = グループに新しいタブ
 tab-group-name = グループ名
 resize-tab-rail = 縦タブバーのサイズを変更
 group-teal = ティール

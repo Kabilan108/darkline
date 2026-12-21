@@ -689,6 +689,9 @@ print-off = बंद
 general = सामान्य
 language = भाषा
 language-about = ऐप के मेन्यू, बटन और संदेश
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = बदलाव अपने-आप सहेजें
+auto-save-about = संपादन रोकने के कुछ सेकंड बाद आपके बदलाव उनकी फ़ाइल में सहेज दिए जाते हैं। नए दस्तावेज़, हस्ताक्षरित PDF और रिडैक्शन अब भी सहेजें का इंतज़ार करते हैं।
 language-system = सिस्टम डिफ़ॉल्ट
 language-system-is = सिस्टम डिफ़ॉल्ट ({ $name })
 cut = काटें
@@ -3077,6 +3080,8 @@ change-group-color = रंग बदलें
 ungroup-tabs = समूह से अलग करें
 close-tab-group = समूह बंद करें
 open-in-group = समूह में खोलें
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = समूह में नया टैब
 tab-group-name = समूह का नाम
 resize-tab-rail = लंबवत टैब बार का आकार बदलें
 group-teal = फ़िरोज़ी

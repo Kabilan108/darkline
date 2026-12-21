@@ -665,7 +665,8 @@ pub(crate) fn run(s: &mut App, r: Request) {
     };
     let out = match action {
         Action::Status => {
-            let docs: Vec<Value> = (0..s.tabs.len()).map(|i| info(s, i)).collect();
+            // A Start tab holds no document.
+            let docs: Vec<Value> = (0..s.tabs.len()).filter(|&i| !s.tabs[i].start).map(|i| info(s, i)).collect();
             Ok(Answer::Json(json!({"documents": docs, "stopped": false})))
         }
         Action::Open { path, inside, page } => {

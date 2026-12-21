@@ -856,12 +856,17 @@ pub fn rescan(s: &mut App, tx: &mut Tx) {
 /// was put off (it happens by itself once they're done).
 pub fn wait_to_save(s: &mut App, i: usize, to: &Option<PathBuf>) -> bool {
     let Some(id) = s.tabs.get(i).map(|t| t.id) else { return false };
-    let busy = (s.scan.run.is_some() && s.scan.tab == Some(id)) || s.scan.reading.iter().any(|(t, _)| *t == id) || s.scan.acks.iter().any(|(t, ..)| *t == id);
+    let busy = saving_waits(s, id);
     if busy {
         let closing = s.scan.save_after.as_ref().filter(|(t, ..)| *t == id).and_then(|(.., c)| *c);
         s.scan.save_after = Some((id, to.clone(), closing));
     }
     busy
+}
+
+/// A scan still coming into tab `id`, or its text still being read: a save waits for them.
+pub(crate) fn saving_waits(s: &App, id: u64) -> bool {
+    (s.scan.run.is_some() && s.scan.tab == Some(id)) || s.scan.reading.iter().any(|(t, _)| *t == id) || s.scan.acks.iter().any(|(t, ..)| *t == id)
 }
 
 /// Attach a pending close/quit continuation to a deferred scan save for tab `id`.

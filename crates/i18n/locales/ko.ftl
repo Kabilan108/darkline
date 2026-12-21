@@ -646,6 +646,9 @@ print-off = 끔
 general = 일반
 language = 언어
 language-about = 앱의 메뉴, 버튼 및 메시지
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = 변경 사항 자동 저장
+auto-save-about = 편집을 멈추고 몇 초가 지나면 변경 사항이 해당 파일에 저장됩니다. 새 문서, 서명된 PDF, 가리기는 계속 저장을 기다립니다.
 language-system = 시스템 기본값
 language-system-is = 시스템 기본값({ $name })
 cut = 오려두기
@@ -2875,6 +2878,8 @@ change-group-color = 색상 변경
 ungroup-tabs = 그룹 해제
 close-tab-group = 그룹 닫기
 open-in-group = 그룹에서 열기
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = 그룹에 새 탭
 tab-group-name = 그룹 이름
 resize-tab-rail = 세로 탭 표시줄 크기 조절
 group-teal = 청록색

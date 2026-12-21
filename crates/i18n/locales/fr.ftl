@@ -731,6 +731,9 @@ print-off = Désactivé
 general = Général
 language = Langue
 language-about = Menus, boutons et messages de l’application
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = Enregistrer les modifications automatiquement
+auto-save-about = Quelques secondes après la fin de vos modifications, elles sont enregistrées dans leur fichier. Les nouveaux documents, les PDF signés et les masquages attendent toujours Enregistrer.
 language-system = Par défaut du système
 language-system-is = Par défaut du système ({ $name })
 cut = Couper
@@ -3189,6 +3192,8 @@ change-group-color = Changer la couleur
 ungroup-tabs = Dégrouper
 close-tab-group = Fermer le groupe
 open-in-group = Ouvrir dans le groupe
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = Nouvel onglet dans le groupe
 tab-group-name = Nom du groupe
 resize-tab-rail = Redimensionner la barre d’onglets verticale
 group-teal = Bleu sarcelle

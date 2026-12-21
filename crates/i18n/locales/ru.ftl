@@ -740,6 +740,9 @@ print-off = Выкл.
 general = Основные
 language = Язык
 language-about = Меню, кнопки и сообщения приложения
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = Сохранять изменения автоматически
+auto-save-about = Через несколько секунд после последней правки изменения сохраняются в их файл. Новые документы, подписанные PDF и скрытие по-прежнему ждут команды «Сохранить».
 language-system = По умолчанию (системный)
 language-system-is = По умолчанию (системный) — { $name }
 cut = Вырезать
@@ -3275,6 +3278,8 @@ change-group-color = Изменить цвет
 ungroup-tabs = Разгруппировать
 close-tab-group = Закрыть группу
 open-in-group = Открыть в группе
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = Новая вкладка в группе
 tab-group-name = Название группы
 resize-tab-rail = Изменить размер вертикальной панели вкладок
 group-teal = Бирюзовый

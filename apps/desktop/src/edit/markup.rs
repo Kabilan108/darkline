@@ -143,7 +143,7 @@ pub struct State {
     placing: bool,
     /// The picked annotation's text, while its editor is open.
     pub note: TextEdit,
-    note_open: bool,
+    pub(super) note_open: bool,
     /// The note editor just opened: its field takes the keys on the next poll (`app::poll`).
     pub focus_note: bool,
 }
@@ -564,7 +564,6 @@ pub(super) fn discard_note(s: &mut App) {
     s.edit.mk.linger = None;
 }
 
-#[cfg(feature = "fs")]
 pub(crate) fn dragging(s: &App) -> bool {
     let mk = &s.edit.mk;
     mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.boxing.is_some()

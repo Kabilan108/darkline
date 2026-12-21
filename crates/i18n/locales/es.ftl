@@ -731,6 +731,9 @@ print-off = Desactivado
 general = General
 language = Idioma
 language-about = Los menús, botones y mensajes de la app
+# Settings > General: saves edits to the file they came from once editing pauses (off by default).
+auto-save = Guardar cambios automáticamente
+auto-save-about = Unos segundos después de dejar de editar, los cambios se guardan en su archivo. Los documentos nuevos, los PDF firmados y las redacciones siguen esperando a Guardar.
 language-system = Predeterminado del sistema
 language-system-is = Predeterminado del sistema ({ $name })
 cut = Cortar
@@ -3098,6 +3101,8 @@ change-group-color = Cambiar color
 ungroup-tabs = Desagrupar
 close-tab-group = Cerrar grupo
 open-in-group = Abrir en el grupo
+# Desktop: the + on a tab group's chip, a new tab (the start screen) in that group.
+new-tab-in-group = Nueva pestaña en el grupo
 tab-group-name = Nombre del grupo
 resize-tab-rail = Cambiar el tamaño de la barra de pestañas vertical
 group-teal = Turquesa

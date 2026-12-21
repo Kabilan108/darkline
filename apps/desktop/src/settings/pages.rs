@@ -107,6 +107,14 @@ fn general(s: &App, k: &Kit) -> El {
             .key("print-auto-orientation-switch");
         rows.push(setting(k, "print-auto-orientation", t::print_auto_orientation(), None, Some(switch)));
     }
+    // Off unless switched on: it writes the person's files without their asking each time.
+    let auto_save = Switch::new(crate::edit::autosave::enabled())
+        .label(t::auto_save())
+        .hide_label()
+        .on_toggle(|_: &mut App| crate::config::set(crate::edit::autosave::SETTING, (!crate::edit::autosave::enabled()).then_some(true)))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("auto-save-switch");
+    rows.push(setting(k, "auto-save", t::auto_save(), Some(t::auto_save_about()), Some(auto_save)));
     rows.push(settings_file(s, k));
     // Active content: document scripts, embedded audio/video, and interactive 3D (all on by default).
     let mut active = vec![crate::js::setting(s, k), crate::media::setting(s, k), crate::scene3d::setting(s, k)];
