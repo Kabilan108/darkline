@@ -104,7 +104,7 @@ optional = true
 [dependencies.wgpu]
 package = "rune-gpu"
 git = "https://github.com/anomalyco/rune"
-rev = "d525746df3cf35fdf6750bd2aba2d673360559ea"
+rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae"
 features = ["metal-backend"]
 optional = true
 default-features = false

@@ -51,7 +51,7 @@ reader-3d = { path = "../crates/pdf3d" }
 # Live handwriting frames, CPU/GPU material ink and its readback in the ink-materials suite.
 reader-ink = { path = "../crates/ink" }
 reader-ink-gpu = { path = "../crates/ink-gpu" }
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["metal-backend"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["metal-backend"] }
 # The phones' C interface (its library is `reader`).
 reader-ffi = { path = "../crates/ffi" }
 reader-js = { path = "../crates/js" }

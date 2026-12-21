@@ -13,4 +13,4 @@ doctest = false
 bytemuck = { version = "1", features = ["derive"] }
 reader-ink = { path = "../ink" }
 reader-plugin-gpu = { path = "../plugin-gpu" }
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["metal-backend"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["metal-backend"] }

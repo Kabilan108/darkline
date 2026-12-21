@@ -21,7 +21,7 @@ gpu = ["dep:reader-render-gpu", "dep:blake3"]
 reader-core = { path = "../core", default-features = false }
 reader-view-core = { path = "../view-core" }
 reader-render-gpu = { path = "../render-gpu", optional = true }
-rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = [
     "a11y-tree", "cpu-boot", "layer-effects", "partial-damage", "retained-paint",
 ] }
 blake3 = { version = "1", default-features = false, features = ["std", "pure"], optional = true }
@@ -35,6 +35,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 # Native desktop windowing features for running `examples/embed.rs`. Not compiled on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = [
     "desktop-shell", "embedded-fonts", "metal-backend", "metal-wgsl-compiler", "wayland-csd-title", "x11",
 ] }

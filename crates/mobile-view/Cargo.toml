@@ -14,12 +14,12 @@ reader-view-core = { path = "../view-core" }
 reader-ops = { path = "../ops", default-features = false }
 reader-export = { path = "../export", default-features = false, features = ["docx", "xlsx", "edit"] }
 reader-i18n = { path = "../i18n" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = [
     "a11y-tree", "cpu-boot", "embedded-fonts", "icons", "layer-effects", "partial-damage",
     "png", "retained-paint", "text-edit", "virtual-list",
 ] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["web-browser"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["web-browser"] }
