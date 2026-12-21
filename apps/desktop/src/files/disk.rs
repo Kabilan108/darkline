@@ -220,9 +220,16 @@ pub fn path_of(target: &Target) -> PathBuf {
     target.clone()
 }
 
+/// Windows' own recent files (Quick access, the jump list) learn of no file chosen here while
+/// the app keeps none itself (recents.rs). Elsewhere the flag does nothing.
+fn recents(mut options: FileDialogOptions) -> FileDialogOptions {
+    options.add_to_recent &= crate::recents::enabled();
+    options
+}
+
 /// The system's Save dialog; `then` when a place was chosen.
 pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Target, &mut Tx) + 'static) {
-    tx.save_file(options, move |s: &mut App, result, tx| {
+    tx.save_file(recents(options), move |s: &mut App, result, tx| {
         if let Ok(Some(path)) = result {
             then(s, path, tx);
         }
@@ -231,7 +238,7 @@ pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut 
 
 /// The system's folder picker; `then` when a folder was chosen.
 pub fn ask_folder(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, PathBuf, &mut Tx) + 'static) {
-    tx.open_folder(options, move |s: &mut App, result, tx| {
+    tx.open_folder(recents(options), move |s: &mut App, result, tx| {
         if let Ok(Some(path)) = result {
             then(s, path, tx);
         }
@@ -246,7 +253,7 @@ pub fn is_pdf_file(path: &Path) -> bool {
 
 /// The system's Open dialog; `then` with the files chosen (none when it was cancelled).
 pub fn ask_open(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Vec<PathBuf>, &mut Tx) + 'static) {
-    tx.open_files(super::native_open_options(options), move |s: &mut App, result, tx| then(s, result.ok().flatten().unwrap_or_default(), tx));
+    tx.open_files(recents(super::native_open_options(options)), move |s: &mut App, result, tx| then(s, result.ok().flatten().unwrap_or_default(), tx));
 }
 
 /// Files dropped on the window come by path (`on_drop_files`, in main.rs).

@@ -91,6 +91,10 @@ fn general(s: &App, k: &Kit) -> El {
     let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language))];
     #[cfg(feature = "fs")]
     rows.extend(default_app(k));
+    // The browser reopens no tabs (session::load_web): the switch is where a launch does.
+    #[cfg(feature = "fs")]
+    rows.push(reopen(k));
+    rows.push(recent_files(k));
     rows.push(settings_file(s, k));
     // Active content: document scripts, embedded audio/video, and interactive 3D (all on by default).
     let mut active = vec![crate::js::setting(s, k), crate::media::setting(s, k), crate::scene3d::setting(s, k)];
@@ -110,6 +114,31 @@ fn general(s: &App, k: &Kit) -> El {
         .child(section(k, "active-content", Some(t::settings_active_content()), active))
         .children(crate::updater::view::settings(s, k))
         .child(crate::edit::stamping::settings(s, k))
+}
+
+/// Whether a launch brings back the tabs left open (session.rs).
+#[cfg(feature = "fs")]
+fn reopen(k: &Kit) -> El {
+    let on = crate::session::reopens();
+    let switch = Switch::new(on)
+        .label(t::settings_reopen())
+        .hide_label()
+        .on_toggle(move |s: &mut App| crate::session::set_reopens(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("reopen-documents-switch");
+    setting(k, "reopen-documents", t::settings_reopen(), Some(t::settings_reopen_about()), Some(switch))
+}
+
+/// Whether the files closed last are kept and shown (recents.rs).
+fn recent_files(k: &Kit) -> El {
+    let on = crate::recents::enabled();
+    let switch = Switch::new(on)
+        .label(t::settings_recent_files())
+        .hide_label()
+        .on_toggle(move |s: &mut App| crate::recents::set_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("recent-files-switch");
+    setting(k, "recent-files", t::settings_recent_files(), Some(t::settings_recent_files_about()), Some(switch))
 }
 
 /// Tabs across the top or down the side, a choice that applies at once.
@@ -282,6 +311,9 @@ mod tests {
             assert!(rt.find("media-switch").is_some());
             assert!(rt.find("models-3d-switch").is_some());
             assert!(rt.find("open-3d-switch").is_none(), "auto-open hidden while 3D models are off");
+            // Beside them, the launch's and the recent files' switches (#529, #522).
+            assert_eq!(rt.find("reopen-documents-switch").is_some(), cfg!(feature = "fs"));
+            assert!(rt.find("recent-files-switch").is_some());
         });
     }
 }

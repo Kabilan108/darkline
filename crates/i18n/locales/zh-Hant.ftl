@@ -2075,6 +2075,10 @@ scene3d-zoom-in = 靠近模型
 scene3d-zoom-out = 遠離模型
 settings-3d-open = 自動開啟 3D 模型
 settings-3d-open-about = 文件標記為隨頁面開啟的模型，會在頁面開啟片刻後自動開啟。關閉時，需按一下才會開啟。
+settings-reopen = 啟動時重新開啟文件
+settings-reopen-about = 重新開啟上次仍開著的文件。關閉時，只會顯示你開啟的檔案；未儲存的變更仍會提供復原。
+settings-recent-files = 記住最近使用的檔案
+settings-recent-files-about = 在未開啟文件時以及「打開最近使用」中顯示最近關閉的檔案。關閉時，不再記住任何檔案，並會清除列表。
 
 mobile-scripts-setting = 執行文件腳本
 mobile-scripts-setting-about = 表單可以檢查輸入內容、計算總計並提出問題。腳本在隔離環境中執行：無法存取你的檔案，列印或打開連結前都會先詢問你。

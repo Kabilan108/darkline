@@ -47,6 +47,10 @@ const KNOWN: &[(&str, Kind)] = &[
     ("models-3d", Kind::Switch),
     // Off by default: models marked to open with their page wait for a click (src/scene3d).
     ("open-3d-automatically", Kind::Switch),
+    // Off: a launch opens only the files it's given, not the tabs left open (session.rs).
+    ("reopen-documents", Kind::Switch),
+    // Off: the files closed last are neither kept nor shown (recents.rs).
+    ("recent-files", Kind::Switch),
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),

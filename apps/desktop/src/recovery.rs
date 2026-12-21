@@ -1020,6 +1020,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #529: a launch that reopens no tabs (and keeps no recent files) still offers back the
+    /// unsaved changes a crash left: their journals are found on their own, not through the session.
+    #[test]
+    fn crash_journals_are_offered_without_reopening_tabs() {
+        let dir = temp_dir("no-reopen");
+        let pdf_path = dir.join("doc.pdf");
+        std::fs::write(&pdf_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+        let mut doc = edit::open(Arc::new(Bytes::open(&pdf_path).unwrap()), None, Some(&pdf_path)).unwrap();
+        doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        Journal::of(&doc, 0).unwrap().write(&dir).unwrap();
+        crate::config::with_test("version = 1\nreopen-documents = false\nrecent-files = false\n", || {
+            let saved = crate::session::Session { tabs: vec![crate::session::SavedTab { path: pdf_path.clone(), ..Default::default() }], ..Default::default() };
+            assert!(crate::session::for_launch(saved).tabs.is_empty());
+            let found = scan(&dir);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].journal.document_path(), pdf_path.as_path());
+            assert_eq!(found[0].journal.edits(), 1);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// D-12: sequential edits to the same document append incrementally through journal::Log and
     /// decode back with every operation intact.
     #[test]

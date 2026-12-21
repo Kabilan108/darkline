@@ -2744,10 +2744,11 @@ impl Test for SplitClip {
 }
 
 mod image_paste;
+mod launch_prefs;
 mod page_frames;
 mod present_frame;
 mod signatures;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste)]
+    vec![Box::new(DesktopUi), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs)]
 }

@@ -2171,6 +2171,10 @@ scene3d-zoom-in = Näher an das Modell
 scene3d-zoom-out = Weiter weg vom Modell
 settings-3d-open = 3D-Modelle automatisch öffnen
 settings-3d-open-about = Modelle, die laut Dokument mit ihrer Seite geöffnet werden sollen, öffnen sich kurz darauf von selbst. Ist die Option aus, warten sie auf einen Klick.
+settings-reopen = Dokumente beim Start wieder öffnen
+settings-reopen-about = Die zuletzt geöffneten Dokumente werden wieder geöffnet. Ist die Option aus, erscheinen nur die Dateien, die geöffnet werden; nicht gespeicherte Änderungen werden trotzdem zum Wiederherstellen angeboten.
+settings-recent-files = Zuletzt verwendete Dateien merken
+settings-recent-files-about = Zeigt die zuletzt geschlossenen Dateien, wenn kein Dokument geöffnet ist, und unter „Zuletzt geöffnet“. Ist die Option aus, wird nichts gemerkt und die Liste geleert.
 
 mobile-scripts-setting = Dokumentskripte ausführen
 mobile-scripts-setting-about = Formulare können Eingaben prüfen, Summen berechnen und Fragen stellen. Skripte laufen abgeschottet: Sie erreichen deine Dateien nicht, und vor dem Drucken oder Öffnen eines Links wirst du gefragt.

@@ -3391,6 +3391,14 @@ scene3d-zoom-out = Move away from model
 settings-3d-open = Open 3D models automatically
 # Under that switch.
 settings-3d-open-about = Models a document marks to open with their page open by themselves, a moment after it’s opened. Off, they wait for a click.
+# Settings ▸ General, a switch (desktop): whether a launch brings back the documents left open last time.
+settings-reopen = Reopen documents on launch
+# Under that switch. Unsaved changes are offered back after a crash whatever it says.
+settings-reopen-about = Bring back the documents left open last time. Off, only the files you open appear; unsaved changes are still offered back.
+# Settings ▸ General, a switch: whether the files closed last are kept and listed.
+settings-recent-files = Keep recent files
+# Under that switch; turning it off clears the list.
+settings-recent-files-about = Show the files you closed last when no document is open, and under Open recent. Off, none are kept and the list is cleared.
 # Settings ▸ Keyboard shortcuts: between a command's two shortcuts (Ctrl+Shift+P or Ctrl+K).
 shortcuts-or = or
 # Windows: a shortcut refused because Ctrl+Alt is AltGr there.

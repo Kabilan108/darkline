@@ -6,6 +6,9 @@
 //! a worker beside the session's restore, and a card is plain paper until its own comes. Without
 //! folders (the browser, which keeps no recent files across visits) they last as long as the page.
 //! An encrypted document gets none: its first page would sit unencrypted in the cache.
+//!
+//! Settings ▸ General can turn the list off (`recent-files`, on by default): then no file closed
+//! is added, and the list goes from the window, the session and the cache at once.
 
 use crate::app::App;
 use crate::background::Lane;
@@ -19,6 +22,41 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// A thumbnail's pixels: a 140 × 181 point card on a 2× screen (the shelf's smaller cards show
 /// the same, scaled down). The page covers it, its top kept, as a page fills a card.
 pub const THUMB: [u32; 2] = [280, 362];
+
+const SETTING: &str = "recent-files";
+
+/// Whether the files closed last are kept and shown.
+pub fn enabled() -> bool {
+    crate::config::switch(SETTING).unwrap_or(true)
+}
+
+/// The switch turned.
+pub fn set_enabled(s: &mut App, on: bool) {
+    crate::config::set(SETTING, (!on).then_some(false));
+    reread(s);
+}
+
+/// The setting read again: off, whatever is kept of the list goes.
+pub fn reread(s: &mut App) {
+    if !enabled() {
+        clear(s);
+    }
+}
+
+/// Forget the files closed last: the list, what the start screen knows of them, and their
+/// thumbnails in the cache (on the worker, after any it's still making). The session is saved
+/// again without them.
+fn clear(s: &mut App) {
+    let had = !s.recent.is_empty() || !s.recents.meta.is_empty();
+    s.recent.clear();
+    s.recents.meta.clear();
+    s.recents.shown.clear();
+    let dir = folder(s);
+    s.recents.send(dir, Job::Clear);
+    if had {
+        s.mark_dirty();
+    }
+}
 
 /// What the start screen knows of a recent file without reading it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +88,8 @@ enum Job {
     /// Draw `doc`'s first page for `path`, then remove every thumbnail but `keep`'s (the recent
     /// files' path keys).
     Make { path: PathBuf, doc: Document, keep: Vec<String> },
+    /// Remove every thumbnail.
+    Clear,
 }
 
 struct Done {
@@ -66,9 +106,9 @@ impl Recents {
         self.shown.get(self.meta.get(path)?.thumb.as_ref()?)
     }
 
-    fn send(&mut self, job: Job) {
+    /// `dir`: the thumbnails' folder (`folder`), for the worker's first job.
+    fn send(&mut self, dir: Option<PathBuf>, job: Job) {
         if self.lane.is_none() {
-            let dir = crate::app::app_dirs().map(|d| d.cache().join("recent"));
             let tx = self.tx.clone();
             self.lane = Lane::new("recent-thumbs", move |job| {
                 work(dir.as_deref(), job, &tx);
@@ -82,14 +122,25 @@ impl Recents {
     }
 }
 
+/// The app's thumbnails folder: the cache's `recent`.
+fn folder(s: &App) -> Option<PathBuf> {
+    s.dirs.as_ref().map(|d| d.cache().join("recent"))
+}
+
 /// The session's recent files' page counts and thumbnails (`session::Session::recent_meta`): kept,
 /// and their thumbnails loaded on a worker.
 pub fn restore(s: &mut App, saved: &[crate::session::RecentMeta]) {
+    // Off (perhaps in a settings file copied here): none of the list is left in the cache either.
+    if !enabled() {
+        clear(s);
+        return;
+    }
+    let dir = folder(s);
     let r = &mut s.recents;
     r.meta = saved.iter().filter(|m| s.recent.contains(&m.path)).map(|m| (m.path.clone(), Meta { pages: m.pages, thumb: m.thumb.clone() })).collect();
     let names: Vec<String> = r.meta.values().filter_map(|m| m.thumb.clone()).collect();
     if !names.is_empty() {
-        r.send(Job::Load(names));
+        r.send(dir, Job::Load(names));
     }
 }
 
@@ -103,6 +154,7 @@ pub fn saved(s: &App) -> Vec<crate::session::RecentMeta> {
 
 /// `tab` closed and went to the front of `s.recent`: its page count now, its thumbnail on a worker.
 pub fn closed(s: &mut App, tab: &Tab) {
+    let dir = folder(s);
     let recent = &s.recent;
     let r = &mut s.recents;
     r.meta.retain(|p, _| recent.contains(p));
@@ -112,7 +164,7 @@ pub fn closed(s: &mut App, tab: &Tab) {
         return;
     }
     let keep = recent.iter().map(|p| path_key(p)).collect();
-    r.send(Job::Make { path: tab.path.clone(), doc: doc.clone(), keep });
+    r.send(dir, Job::Make { path: tab.path.clone(), doc: doc.clone(), keep });
 }
 
 /// Thumbnails done on the worker: shown from this frame, and their names kept in the session.
@@ -158,6 +210,12 @@ fn work(dir: Option<&Path>, job: Job, tx: &Sender<Done>) {
                 }
             }
             let _ = tx.send(Done { path: Some(path), name, w, h, rgba });
+        }
+        Job::Clear => {
+            if let Some(dir) = dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return;
         }
     }
     crate::boot::wake();
@@ -225,5 +283,61 @@ fn version_key(path: &Path) -> String {
 
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use std::path::PathBuf;
+
+    /// A tab on `path`, without its document (nothing to draw a thumbnail of).
+    fn open(s: &mut App, path: &str) {
+        s.tabs.push(crate::tab::Tab::new(s.next_id, PathBuf::from(path)));
+        s.next_id += 1;
+    }
+
+    fn close(s: &mut App, path: &str) {
+        let i = s.tabs.iter().position(|t| t.path == std::path::Path::new(path)).expect("open");
+        s.close_tab(i);
+    }
+
+    /// #522: Keep recent files is on by default and lists each file closed; turned off, the list
+    /// goes from the window and the session, and closing a file adds nothing until it's back on.
+    /// #529: with Reopen documents on launch off, the session keeps no tabs to bring back.
+    #[test]
+    fn recent_files_and_reopen_switches() {
+        let mut s = crate::app::init_headless();
+        // No folders: no thumbnails folder for the worker, and no session written.
+        s.dirs = None;
+        s.tabs.clear();
+        crate::config::with_test("version = 1\n", || {
+            for p in ["/a.pdf", "/b.pdf", "/c.pdf"] {
+                open(&mut s, p);
+            }
+            close(&mut s, "/a.pdf");
+            close(&mut s, "/b.pdf");
+            assert_eq!(s.recent, [PathBuf::from("/b.pdf"), PathBuf::from("/a.pdf")]);
+            let saved = s.session();
+            assert_eq!((saved.tabs.len(), saved.recent.len()), (1, 2));
+
+            super::set_enabled(&mut s, false);
+            crate::session::set_reopens(&mut s, false);
+            assert_eq!((crate::config::switch("recent-files"), crate::config::switch("reopen-documents")), (Some(false), Some(false)));
+            assert!(s.recent.is_empty() && s.recents.meta.is_empty());
+            let saved = s.session();
+            assert!(saved.recent.is_empty() && saved.tabs.is_empty() && saved.split.is_none());
+            close(&mut s, "/c.pdf");
+            assert!(s.recent.is_empty(), "a file closed while the list is off is kept");
+
+            // Back on: the defaults again, nothing left in the file.
+            super::set_enabled(&mut s, true);
+            crate::session::set_reopens(&mut s, true);
+            assert_eq!(crate::config::export(), "version = 1\n");
+            open(&mut s, "/d.pdf");
+            assert_eq!(s.session().tabs.len(), 1);
+            close(&mut s, "/d.pdf");
+            assert_eq!(s.recent, [PathBuf::from("/d.pdf")]);
+        });
+    }
 }
 

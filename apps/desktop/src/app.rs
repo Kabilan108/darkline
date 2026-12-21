@@ -387,6 +387,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::js::reread(s);
     crate::media::reread(s);
     crate::scene3d::reread(s);
+    crate::recents::reread(s);
     crate::tools::load(s);
     crate::keymap::reread();
     let [opencode, local] = agents_prefs();
@@ -587,7 +588,7 @@ pub fn init_with(headless: bool) -> App {
     crate::launch::release();
     let args: Vec<PathBuf> = crate::boot::file_args(rune::extra_args()).into_iter().map(PathBuf::from).collect();
     // Restore the last session (headless runs only open what they are given).
-    let restored = if app.use_session() { app.dirs.as_ref().and_then(|d| session::load(d.state())).or_else(session::load_web) } else { None };
+    let restored = if app.use_session() { app.dirs.as_ref().and_then(|d| session::load_for_launch(d.state())).or_else(session::load_web) } else { None };
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
         crate::edit::restore_panel(&mut app, &sess.sidebar_panel);
@@ -1339,7 +1340,7 @@ impl App {
         tab.search.stop();
         if tab.edit.untitled {
             crate::edit::image_pages::forget(&tab.path);
-        } else if tab.error.is_none() {
+        } else if tab.error.is_none() && crate::recents::enabled() {
             self.recent.retain(|p| *p != tab.path);
             self.recent.insert(0, tab.path.clone());
             self.recent.truncate(RECENT);
@@ -1497,9 +1498,11 @@ impl App {
     }
 
     pub fn session(&self) -> Session {
-        // Untitled documents live in the cache until saved: not brought back.
-        let kept = || self.tabs.iter().filter(|t| !t.edit.untitled);
-        let active = self.tabs.iter().take(self.active).filter(|t| !t.edit.untitled).count();
+        // Untitled documents live in the cache until saved: not brought back. No tab is, when
+        // they don't reopen (Settings ▸ General): none is left in the session either.
+        let reopen = session::reopens();
+        let kept = || self.tabs.iter().filter(move |t| reopen && !t.edit.untitled);
+        let active = self.tabs.iter().take(self.active).filter(|t| reopen && !t.edit.untitled).count();
         Session {
             version: session::VERSION,
             active,

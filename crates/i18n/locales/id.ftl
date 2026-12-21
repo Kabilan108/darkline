@@ -2066,6 +2066,10 @@ scene3d-zoom-in = Mendekat ke model
 scene3d-zoom-out = Menjauh dari model
 settings-3d-open = Buka model 3D secara otomatis
 settings-3d-open-about = Model yang ditandai dokumen untuk dibuka bersama halamannya akan terbuka sendiri, sesaat setelah dokumen dibuka. Jika nonaktif, model menunggu klik.
+settings-reopen = Buka kembali dokumen saat memulai
+settings-reopen-about = Membuka kembali dokumen yang terakhir kali masih terbuka. Jika nonaktif, hanya file yang Anda buka yang muncul; perubahan yang belum disimpan tetap ditawarkan untuk dipulihkan.
+settings-recent-files = Ingat file terbaru
+settings-recent-files-about = Tampilkan file yang terakhir ditutup saat tidak ada dokumen yang terbuka, dan di Buka terbaru. Jika nonaktif, tidak ada yang diingat dan daftarnya dikosongkan.
 
 mobile-scripts-setting = Jalankan skrip dokumen
 mobile-scripts-setting-about = Formulir dapat memeriksa isian, menghitung total, dan mengajukan pertanyaan. Skrip berjalan terisolasi: skrip tidak dapat menjangkau file Anda, dan Anda selalu ditanya dulu sebelum mencetak atau membuka tautan.

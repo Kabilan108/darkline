@@ -6,6 +6,32 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION: u32 = 1;
 
+/// Settings ▸ General: whether a launch brings back the tabs left open (on by default).
+const REOPEN: &str = "reopen-documents";
+
+pub fn reopens() -> bool {
+    crate::config::switch(REOPEN).unwrap_or(true)
+}
+
+/// The switch turned: the session saved again, with the tabs or without them.
+pub fn set_reopens(s: &mut crate::app::App, on: bool) {
+    crate::config::set(REOPEN, (!on).then_some(false));
+    s.mark_dirty();
+}
+
+/// The saved session as a launch uses it: without its tabs (nor their split) when they don't
+/// reopen, and without the files closed last when none are kept. Unsaved changes don't live
+/// here: a crash's are offered back from their journals either way (recovery.rs).
+pub fn for_launch(mut s: Session) -> Session {
+    if !reopens() {
+        (s.tabs, s.split, s.active) = (Vec::new(), None, 0);
+    }
+    if !crate::recents::enabled() {
+        (s.recent, s.recent_meta) = (Vec::new(), Vec::new());
+    }
+    s
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct SavedTab {
     pub path: PathBuf,
@@ -224,6 +250,20 @@ pub fn save(state_dir: &Path, s: &Session) -> std::io::Result<()> {
     reader_core::private::write(&file(state_dir), &serde_json::to_vec_pretty(s).map_err(std::io::Error::other)?)
 }
 
+/// The saved session for a launch (`for_launch`). One that still keeps what the settings now say
+/// not to (turned off in a settings file edited or copied while the app was closed) is written
+/// again without it rather than left on disk until the next save: here, before any later save
+/// could be overtaken by it, and only that once (a few kilobytes).
+pub fn load_for_launch(state_dir: &Path) -> Option<Session> {
+    let s = load(state_dir)?;
+    let stale = (!reopens() && (!s.tabs.is_empty() || s.split.is_some())) || (!crate::recents::enabled() && (!s.recent.is_empty() || !s.recent_meta.is_empty()));
+    let s = for_launch(s);
+    if stale {
+        save_or_log(state_dir, &s);
+    }
+    Some(s)
+}
+
 pub fn save_or_log(state_dir: &Path, s: &Session) {
     if let Err(e) = save(state_dir, s) {
         tracing::warn!("can't save the session in {}: {e}", state_dir.display());
@@ -323,6 +363,26 @@ mod layout_tests {
 #[cfg(test)]
 mod saved_tests {
     use super::*;
+
+    /// #522, #529: a session saved before the switches were turned off (in a settings file
+    /// edited while the app was closed) loses the recent files and tabs on disk at the launch,
+    /// not only on screen.
+    #[test]
+    fn a_launch_with_the_switches_off_scrubs_the_saved_session() {
+        let state = std::env::temp_dir().join(format!("reader-session-scrub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let old = Session { version: VERSION, tabs: vec![SavedTab { path: "/a.pdf".into(), ..Default::default() }], recent: vec!["/b.pdf".into()], ..Default::default() };
+        save(&state, &old).unwrap();
+        crate::config::with_test("version = 1\n", || assert_eq!(load_for_launch(&state), Some(old.clone())));
+        assert_eq!(load(&state), Some(old), "the defaults rewrote the session");
+        crate::config::with_test("version = 1\nreopen-documents = false\nrecent-files = false\n", || {
+            let s = load_for_launch(&state).unwrap();
+            assert!(s.tabs.is_empty() && s.recent.is_empty());
+        });
+        let on_disk = load(&state).unwrap();
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(on_disk.tabs.is_empty() && on_disk.recent.is_empty());
+    }
 
     fn tab(per_row: u8, per_row_locked: bool) -> SavedTab {
         SavedTab { per_row, per_row_locked, zoom: 0.25, ..Default::default() }
