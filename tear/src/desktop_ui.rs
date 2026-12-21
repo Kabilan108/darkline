@@ -686,6 +686,14 @@ fn prime_links(rt: &mut Rt) -> Result<usize, String> {
 fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<Snap, String> {
     match action {
         Action::Open { fixture } => {
+            // A second launch sends its caller's directory and file, including for a tab
+            // that's already open. The same model checks both opening and reactivation.
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                let launch = reader_desktop::rune::LaunchArgs::new(vec!["--".into(), name(*fixture).into()], Some(dir.to_owned()));
+                reader_desktop::boot::open_args(&mut rt.state, launch);
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             rt.state.open_path(dir.join(name(*fixture)));
             settle(rt);
         }

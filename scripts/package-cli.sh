@@ -29,7 +29,8 @@ case "$platform" in
       install -Dm644 "$ROOT/apps/desktop/assets/icon/png/icon-$size.png" "$stage/icons/hicolor/${size}x${size}/apps/$ID.png"
     done
     install -Dm644 "$ROOT/apps/desktop/assets/icon/icon.svg" "$stage/icons/hicolor/scalable/apps/$ID.svg"
-    sed -e "s|@NAME@|$NAME|g" -e "s|@ID@|$ID|g" -e "s|@EXEC@|$APP|g" "$ROOT/packaging/linux/app.desktop" > "$stage/$ID.desktop"
+    . "$ROOT/scripts/linux-desktop-entry.sh"
+    desktop_entry "$APP" > "$stage/$ID.desktop"
     files="$files $APP $ID.desktop icons"
     ;;
   linux-x64-musl | linux-arm64-musl | darwin-x64 | darwin-arm64) ;;

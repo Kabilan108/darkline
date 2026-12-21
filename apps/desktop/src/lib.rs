@@ -360,6 +360,17 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         .on_quit_request(edit::on_quit_request)
 }
 
+/// The running window, shared by file launches and menu refreshes.
+static WINDOW_HANDLE: std::sync::OnceLock<rune::AppHandle<App>> = std::sync::OnceLock::new();
+
+#[cfg(any(windows, target_os = "linux"))]
+fn reopen() {
+    // Unlike a focus request, open consumes the launcher's activation token on Linux.
+    if let Some(window) = WINDOW_HANDLE.get() {
+        window.open();
+    }
+}
+
 /// The desktop application: the window, its menu bar and the event loop.
 pub fn run() {
 
@@ -372,7 +383,7 @@ pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
         std::process::exit(agents::local::bridge());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if !boot::primary() {
         return;
     }
@@ -477,6 +488,9 @@ pub fn run() {
             for f in files {
                 s.open_path(f.clone());
             }
+            // D-Bus Open delivers files without a secondary process's arguments.
+            #[cfg(target_os = "linux")]
+            reopen();
         })
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
             s.plugins.entries.clear();
@@ -519,9 +533,13 @@ pub fn run() {
     let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };
     // Minimised, the working set goes back to Windows (rest.rs).
     #[cfg(windows)]
-    let app = app.on_visibility(rest::on_visibility).on_open_args(boot::open_args);
-    // To put the user's changed shortcuts in the menu bar (`menu::refresh`).
-    menu::set_handle(app.handle());
+    let app = app.on_visibility(rest::on_visibility);
+    #[cfg(any(windows, target_os = "linux"))]
+    let app = app.on_open_args(|app, launch, _| {
+        boot::open_args(app, launch);
+        reopen();
+    });
+    let _ = WINDOW_HANDLE.set(app.handle());
     app.run();
     // A run that returns (headless, and Linux windows) exits next: no GPU build may outlive it.
     gpu::settle();

@@ -111,12 +111,21 @@ pub fn file_args(extra: &[String]) -> Vec<&str> {
         }
     }
     files.extend(extra.iter().skip(end + 1).map(String::as_str));
+    files.retain(|a| !file_uri(a.as_ref()));
     files
+}
+
+// On Linux Rune also delivers local file URIs, decoded, to on_open_files. Don't add
+// a second tab for the literal URI from the command line or a forwarded launch.
+fn file_uri(arg: &std::ffi::OsStr) -> bool {
+    cfg!(target_os = "linux") && arg.to_str().and_then(|s| rune::clipboard::uri_list::file_path(s.as_bytes())).is_some()
 }
 
 /// Only ordinary window launches share a session. Rune tools and scripts run independently;
 /// Explorer passes `--` before the path, so a file named like an option is still a file.
-#[cfg(windows)]
+/// Claim before restoring tabs: Rune serializes socket/pipe ownership and queues launches
+/// that arrive before the window registers its argument handler.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn primary() -> bool {
     if rune::is_headless() || std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a.as_encoded_bytes().starts_with(b"--")) {
         return true;
@@ -132,18 +141,17 @@ pub fn primary() -> bool {
     rune::single_instance(id)
 }
 
-#[cfg(windows)]
-pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs, tx: &mut rune::Tx) {
+#[cfg(any(windows, target_os = "linux"))]
+pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) {
     let cwd = launch.cwd.unwrap_or_default();
     let mut files = false;
     for arg in launch.args {
         if !files && arg == "--" {
             files = true;
-        } else if files || !arg.as_encoded_bytes().starts_with(b"--") {
+        } else if !file_uri(&arg) && (files || !arg.as_encoded_bytes().starts_with(b"--")) {
             app.open_path(cwd.join(arg));
         }
     }
-    tx.focus_window("main");
 }
 
 /// Called first thing in `main` (not for headless runs, which open synchronously).

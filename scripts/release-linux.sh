@@ -50,6 +50,9 @@ rustup target add "$musl" >&2
 toolchain=$(dirname "$(dirname "$(rustup which cargo)")")
 # Made here, so Docker doesn't make target/ as root.
 mkdir -p target/linux
+# The container may have neither git nor the checkout's .git directory (a worktree).
+export READER_COMMIT="${READER_COMMIT:-$(git rev-parse --short=10 HEAD 2>/dev/null || echo unknown)}"
+export READER_COMMIT_DATE="${READER_COMMIT_DATE:-$(git show -s --format=%cs HEAD 2>/dev/null || :)}"
 # build <image> <setup> <cargo arguments>: cargo in <image> as root, with its own CARGO_HOME
 # under target/linux (nothing of the user's), then the files handed back to the user.
 build() {
@@ -57,6 +60,7 @@ build() {
   shift 2
   docker run --rm -v "$ROOT:/src" -w /src -v "$toolchain:$toolchain:ro" \
     -e TOOLCHAIN="$toolchain/bin" -e HOST_ID="$(id -u):$(id -g)" -e CARGO_BUILD_JOBS -e RUSTC_WRAPPER= \
+    -e READER_VERSION -e READER_RELEASE_SEQUENCE -e READER_COMMIT -e READER_COMMIT_DATE \
     -e CARGO_HOME=/src/target/linux/cargo-home -e "CC_$(echo "$musl" | tr - _)=musl-gcc" \
     "$image" bash -euo pipefail -c "$setup"'
       export PATH="$TOOLCHAIN:$PATH"
@@ -68,7 +72,14 @@ build() {
 # Linked against, then dropped as unused (--as-needed): Rune loads libxkbcommon at run time.
 # Built sequentially so two fat-LTO links do not peak RAM together on 16 GB arm64 runners.
 build "$builder" 'dnf install -y -q libxkbcommon-devel' \
-  build --locked --profile "$PROFILE" -p reader-desktop --target-dir target/linux/gnu
+  build --locked --profile "$PROFILE" -p reader-desktop --target-dir target/linux/gnu \
+  --message-format=json-render-diagnostics > target/linux/desktop.json
+# --version also matches on a source build. Check what build.rs passed to rustc for
+# this invocation, not a possibly stale build/*/output from a previous release.
+if [ -n "${READER_VERSION:-}" ] && ! grep -Fq '["READER_RELEASE_BUILD","1"]' target/linux/desktop.json; then
+  echo "Desktop $v was built without update checks." >&2
+  exit 1
+fi
 build "$builder" 'dnf install -y -q libxkbcommon-devel' \
   build --locked --profile "$PROFILE" -p reader-cli --target-dir target/linux/gnu
 # The app without its optional GPU renderer still builds: nothing else compiles that feature
