@@ -336,8 +336,7 @@ pub fn export(doc: &Document, pages: &[usize], opts: &Options, images: Option<&d
         }
         #[cfg(feature = "xlsx")]
         (Format::Xlsx, _) => {
-            // The flow reading mode shows, so both read a document alike.
-            let f = flow(doc, pages, &Pass::sample(doc, cancel)?, cancel)?;
+            let f = flow_with_tables(doc, pages, &Pass::sample(doc, cancel)?, opts.tables, cancel)?;
             let (bytes, _, chars) = xlsx::write(&f, opts, cancel)?;
             go()?;
             out.write_all(&bytes)?;
@@ -517,8 +516,12 @@ pub fn figures(doc: &Document, pass: &Pass, cancel: &CancelToken) -> Result<Vec<
 /// `pages` (0-based, in order) flowed: their blocks in reading order with their sources, the
 /// document's measures from `pass`.
 pub fn flow(doc: &Document, pages: &[usize], pass: &Pass, cancel: &CancelToken) -> Result<Flow> {
-    let opts = Options::default();
-    let (drafts, failed_pages) = flow_drafts(doc, pages, pass, Tables::Auto, None, opts.threads, cancel)?;
+    flow_with_tables(doc, pages, pass, Tables::Auto, cancel)
+}
+
+fn flow_with_tables(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, cancel: &CancelToken) -> Result<Flow> {
+    let opts = Options { tables, ..Default::default() };
+    let (drafts, failed_pages) = flow_drafts(doc, pages, pass, tables, None, opts.threads, cancel)?;
     let page_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));
     let built = doc::build(drafts, pass.tagged, &opts, &[&pass.measures, &flow_edges(doc, pages)], false, cancel)?;
     let scan_ops = page_ops.saturating_add(built.scan_ops);

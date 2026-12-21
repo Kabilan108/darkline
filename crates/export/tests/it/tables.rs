@@ -435,3 +435,115 @@ fn single_rule_total_row_stays_in_stream_table() {
     }
     let _ = std::fs::remove_file(&path);
 }
+
+fn two_rule_pdf(first_rule: f32, last: (f32, &str, &str)) -> Vec<u8> {
+    let mut c = format!("30 {first_rule} m 450 {first_rule} l S\n30 621 m 450 621 l S\n");
+    for (y, name, value) in [
+        (700.0, "Metric", "Value"), (678.0, "Price earnings", "42.50"),
+        (656.0, "Price book", "5.20"), (634.0, "Sharpe ratio", "1.25"), last,
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, name);
+        text_at_size(&mut c, 10.0, 390.0, y, value);
+    }
+    page_pdf(&c)
+}
+
+#[test]
+fn internal_rules_keep_the_outer_rows() {
+    let (doc, path) = open_temp("internal-rules", &two_rule_pdf(667.0, (612.0, "Dividend yield", "0.50%")));
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    let mut lines = md.lines().filter(|line| line.starts_with("| ") && !line.starts_with("| ---"));
+    for label in ["Metric", "Price earnings", "Price book", "Sharpe ratio", "Dividend yield"] {
+        assert!(lines.next().unwrap().starts_with(&format!("| {label} |")), "{md}");
+    }
+
+    #[cfg(feature = "xlsx")]
+    for (tables, range) in [(Tables::Auto, "A1:B5"), (Tables::Stream, "A1:B5"), (Tables::Lattice, "A1:B2")] {
+        let opts = Options { format: Format::Xlsx, tables, ..Default::default() };
+        let mut bytes = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut bytes).unwrap();
+        assert_eq!(report.tables.len(), 1);
+        let (sheet, _) = xlsx_parts(&bytes);
+        assert!(sheet.contains(&format!("dimension ref=\"{range}\"")), "{tables:?}: {sheet}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn header_underline_does_not_count_as_a_body_divider() {
+    // Same spacing and columns. Only the first rule's position changes the boundary.
+    for (rule, label, in_table) in [(667.0, "Invoice ID", false), (689.0, "Total", true)] {
+        let (doc, path) = open_temp("second-rule", &two_rule_pdf(rule, (606.0, label, "10054")));
+        let opts = Options { tables: Tables::Stream, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("| Sharpe ratio | 1.25 |") && md.contains(label), "{md}");
+        assert_eq!(md.contains(&format!("| {label} | 10054 |")), in_table, "{md}");
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn two_disjoint_tables_do_not_drop_two_rule_hybrid_table() {
+    let mut c = String::new();
+    // 14pt 6-row ruled table above a 10pt 2-rule table.
+    c.push_str("30 760 m 500 760 l S
+30 600 m 500 600 l S
+");
+    for (idx, y) in [735.0, 711.0, 687.0, 663.0, 639.0, 615.0].into_iter().enumerate() {
+        text_at_size(&mut c, 14.0, 40.0, y, &format!("Summary Item {}", idx + 1));
+        text_at_size(&mut c, 14.0, 380.0, y, &format!("{}.00", (idx + 1) * 100));
+    }
+    c.push_str("30 506 m 450 506 l S
+30 440 m 450 440 l S
+");
+    for (y, name, val) in [
+        (520.0, "Metric", "Value"),
+        (487.0, "Alpha", "12.50"),
+        (454.0, "Beta", "34.20"),
+        (421.0, "Total", "46.70"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, name);
+        text_at_size(&mut c, 10.0, 390.0, y, val);
+    }
+    let (doc, path) = open_temp("two-disjoint-hybrid", &page_pdf(&c));
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 2, "second table must not vanish: {md}");
+    assert!(md.contains("| Alpha | 12.50 |") && md.contains("| Beta | 34.20 |"), "{md}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn two_identically_spaced_body_dividers_keep_grand_total() {
+    let mut c = String::new();
+    c.push_str("30 692 m 440 692 l S
+30 650 m 460 650 l S
+");
+    for (y, name, val) in [
+        (740.0, "Item", "Amount"),
+        (722.0, "Alpha", "10.00"),
+        (704.0, "Beta", "20.00"),
+        (680.0, "Subtotal", "30.00"),
+        (662.0, "Tax", "3.00"),
+        (638.0, "Total", "33.00"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, name);
+        text_at_size(&mut c, 10.0, 390.0, y, val);
+    }
+    let (doc, path) = open_temp("subtotal-and-total", &page_pdf(&c));
+    for tables in [Tables::Auto, Tables::Stream] {
+        let opts = Options { tables, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("| Subtotal | 30.00 |") && md.contains("| Total | 33.00 |"), "{tables:?}: {md}");
+    }
+    let _ = std::fs::remove_file(path);
+}
