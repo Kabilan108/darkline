@@ -170,7 +170,9 @@ pub unsafe extern "C" fn reader_edit_set_text_box(edit: *mut ReaderEdit, page: u
             let page = s.page(page)?;
             let a = s.annot(page, id)?;
             let m = a.markup.clone().filter(|m| matches!(m.shape, Shape::FreeText { .. })).ok_or_else(|| Fail(ReaderStatus::Unsupported, "it isn't a text box".into()))?;
-            let markup = Markup { shape: Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None, font: None }, color: st.color.map(f64::from), opacity: st.opacity as f64, contents: Some(t), ..m };
+            // One set to fit its rectangle stays so.
+            let fit = matches!(m.shape, Shape::FreeText { fit: true, .. });
+            let markup = Markup { shape: Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None, font: None, fit }, color: st.color.map(f64::from), opacity: st.opacity as f64, contents: Some(t), ..m };
             s.apply(vec![Op::EditMarkup { page, annot: a.annot, markup, date: annots::stamp().1 }])
         })
     })

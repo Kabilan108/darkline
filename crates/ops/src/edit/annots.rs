@@ -32,7 +32,8 @@ pub enum Shape {
     /// A text box: the markup's `contents` set in `rect`, wrapped at its width, `size` points
     /// high, in the markup's colour (Helvetica; letters it lacks in a font of the system's).
     /// `align`: 0 left, 1 centre, 2 right (`/Q`); `border_color` and `fill_color` draw its frame
-    /// and its background.
+    /// and its background. `fit`: the text is set to fit `rect`, at `size` or as much smaller as
+    /// its lines need to fit its width and height (`text_box_fit`).
     FreeText {
         rect: [f64; 4],
         size: f64,
@@ -45,6 +46,8 @@ pub enum Shape {
         /// The font its text is set in; none is Helvetica.
         #[serde(default)]
         font: Option<super::fonts::FontSpec>,
+        #[serde(default)]
+        fit: bool,
     },
     /// A squiggly underline over each line of marked text.
     Squiggly(Vec<[f64; 4]>),
@@ -129,8 +132,8 @@ impl Shape {
             Shape::Polygon(pts) => Shape::Polygon(pts.iter().map(p).collect()),
             Shape::PolyLine(pts) => Shape::PolyLine(pts.iter().map(p).collect()),
             Shape::PressureInk(st) => Shape::PressureInk(st.iter().map(|s| s.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2]]).collect()).collect()),
-            Shape::FreeText { rect, size, align, border_color, fill_color, font } => {
-                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone() }
+            Shape::FreeText { rect, size, align, border_color, fill_color, font, fit } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone(), fit: *fit }
             }
         })
     }
@@ -220,8 +223,8 @@ impl Shape {
                 let p = m(&[q[0], q[1]]);
                 [p[0], p[1], q[2]]
             }).collect()).collect()),
-            Shape::FreeText { rect, size, align, border_color, fill_color, font } => {
-                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone() }
+            Shape::FreeText { rect, size, align, border_color, fill_color, font, fit } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone(), fit: *fit }
             }
         })
     }
@@ -528,6 +531,51 @@ fn wrap(set: &mut Setter, text: &str, size: f64, width: f64) -> Result<Vec<Strin
         lines.push(line);
     }
     Ok(lines)
+}
+
+/// The least size a box's text is set at to fit it, in points: small, still readable. Text that
+/// doesn't fit at it runs over the box rather than losing a character.
+pub const FIT_MIN: f64 = 4.0;
+
+/// The size `text` is set at in a box that fits `rect`: `size` when its lines fit the box's width
+/// and height at it, else the largest tenth of a point below it, down to `FIT_MIN`, at which they
+/// do (a tenth so the box shown as typed and the saved one agree to the point).
+fn fit_size(set: &mut Setter, text: &str, rect: [f64; 4], size: f64) -> Result<f64> {
+    let (w, h) = (rect[2] - rect[0] - 2.0 * TEXT_PAD, rect[3] - rect[1] - 2.0 * TEXT_PAD);
+    let mut fits = |s: f64| -> Result<bool> {
+        let lines = wrap(set, text, s, w)?;
+        if lines.len() as f64 * s * 1.2 > h + 1e-6 {
+            return Ok(false);
+        }
+        for l in &lines {
+            if set.line(l).map_err(no_font)?.width * s / 1000.0 > w + 1e-6 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if size <= FIT_MIN || fits(size)? {
+        return Ok(size);
+    }
+    // The tenths below it, from the least: none fitting, the least.
+    let (least, most) = ((FIT_MIN * 10.0).ceil() as i64, (size * 10.0).ceil() as i64 - 1);
+    if most < least || !fits(least as f64 / 10.0)? {
+        return Ok(FIT_MIN);
+    }
+    // `lo` fits, `hi` doesn't (the size given, past the last tenth).
+    let (mut lo, mut hi) = (least, most.saturating_add(1));
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid as f64 / 10.0)? { lo = mid } else { hi = mid }
+    }
+    Ok(lo as f64 / 10.0)
+}
+
+/// The size `text` is set at in a text box that fits `rect` at `size` points or less (Helvetica,
+/// as `text_box_preview` sets it). Fails on a character no font has, as saving would.
+pub fn text_box_fit(text: &str, rect: [f64; 4], size: f64) -> Result<f64> {
+    let mut set = Setter::new(text, &helvetica, &helvetica_width, None);
+    fit_size(&mut set, text, rect, size)
 }
 
 /// A text box as it will be drawn, worked out while it's typed (`text_box_preview`).
@@ -916,7 +964,9 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
                 }
             }
         }
-        Shape::FreeText { rect, size, align, border_color, fill_color, .. } => {
+        Shape::FreeText { rect, size, align, border_color, fill_color, fit, .. } => {
+            let text = m.contents.as_deref().unwrap_or("");
+            let size = &if *fit { fit_size(set, text, *rect, *size)? } else { *size };
             // Its background and frame first, then the words over them.
             if let Some([fr, fg, fb]) = fill_color {
                 let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
@@ -931,7 +981,7 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
                 s.push_str("S\n");
             }
             let avail = rect[2] - rect[0] - 2.0 * TEXT_PAD;
-            let lines = wrap(set, m.contents.as_deref().unwrap_or(""), *size, avail)?;
+            let lines = wrap(set, text, *size, avail)?;
             // The text's directions in user space, from the page-space top-left.
             let base = [rect[0] + TEXT_PAD, rect[1] + TEXT_PAD + size * 0.8];
             let o = u(base);
@@ -958,6 +1008,16 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
         }
     }
     Ok(s)
+}
+
+/// A text box's default appearance: its font, `size` and colour.
+fn free_text_da(font: &Option<super::fonts::FontSpec>, size: f64, color: [f64; 3]) -> Obj {
+    let [r, g, b] = color.map(|c| c.clamp(0.0, 1.0));
+    let name = match font {
+        Some(super::fonts::FontSpec::Standard(f)) => standard_resource(*f),
+        _ => "Helv",
+    };
+    Obj::Str(format!("/{name} {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes())
 }
 
 /// A dash pattern for a stroke's width line (`/BS /D`'s numbers), empty when solid.
@@ -1042,6 +1102,8 @@ fn color_of(d: &EditDoc, a: &Dict) -> Option<[f64; 3]> {
 /// A text box's frame colour: ours (the standard ones have no `/C` of their own for a frame,
 /// whose `/C` is the background).
 const BORDER_COLOR: &[u8] = b"ReaderBorderColor";
+/// A text box set to fit its rectangle: the size it was given, the most its text is set at.
+const FIT_SIZE: &[u8] = b"ReaderFitSize";
 
 fn numbers(d: &EditDoc, o: &Obj) -> Vec<f64> {
     d.resolve(o).as_array().map(|a| a.iter().filter_map(|x| d.resolve(x).as_f64()).collect()).unwrap_or_default()
@@ -1098,10 +1160,11 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
                 return None;
             }
             let words: Vec<&str> = da.split_whitespace().collect();
-            let size = words.windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(12.0);
+            let fit = d.dget(a, FIT_SIZE).and_then(|s| s.as_f64()).filter(|s| s.is_finite() && *s > 0.0);
+            let size = fit.or_else(|| words.windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0)).unwrap_or(12.0);
             let align = d.dget(a, b"Q").and_then(|q| q.as_f64()).map(|q| q.clamp(0.0, 2.0) as u8);
             let font = words.first().and_then(|w| w.strip_prefix('/')).and_then(standard_by_resource).filter(|f| *f != super::fonts::StandardFont::Helvetica).map(super::fonts::FontSpec::Standard);
-            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C"), font }
+            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C"), font, fit: fit.is_some() }
         }
         b"Square" => {
             let h = width / 2.0;
@@ -1299,7 +1362,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let rect = g.user_rect(bounds(m));
     // A note keeps the icon it was given (another app's Comment, Key, Help …).
     let icon = base.get(b"Name").cloned().filter(|_| matches!(m.shape, Shape::Note(_)));
-    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE] {
+    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE, FIT_SIZE] {
         base.remove(k);
     }
     base.set("Type", Obj::name(b"Annot"));
@@ -1388,13 +1451,14 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set(PRESSURE, Obj::Array(strokes.iter().map(|st| Obj::Array(st.iter().map(|p| real(pressed(p[2]))).collect())).collect()));
             base.set("BS", Obj::Dict(bs));
         }
-        Shape::FreeText { size, align, border_color, fill_color, font, .. } => {
-            let [r, g, b] = m.color.map(|c| c.clamp(0.0, 1.0));
-            let name = match font {
-                Some(super::fonts::FontSpec::Standard(f)) => standard_resource(*f),
-                _ => "Helv",
-            };
-            base.set("DA", Obj::Str(format!("/{name} {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes()));
+        Shape::FreeText { size, align, border_color, fill_color, font, fit, .. } => {
+            base.set("DA", free_text_da(font, *size, m.color));
+            // The size a box set to fit was given (`/DA` has the size it's drawn at, below).
+            if *fit {
+                base.set(FIT_SIZE, real(*size));
+            } else {
+                base.remove(FIT_SIZE);
+            }
             match fill_color {
                 Some(c) => base.set("C", Obj::Array(c.iter().map(|v| real(v.clamp(0.0, 1.0))).collect())),
                 None => {
@@ -1434,6 +1498,12 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let mut set = Setter::new(m.contents.as_deref().unwrap_or(""), &encode, &width, None);
     if let Some(f) = &text_font {
         seed_text_font(&mut set, f)?;
+    }
+    // A box set to fit names the size its words are drawn at, so a reader that draws it again
+    // from `/DA` fits it too.
+    if let Shape::FreeText { rect, size, font, fit: true, .. } = &m.shape {
+        let now = fit_size(&mut set, m.contents.as_deref().unwrap_or(""), *rect, *size)?;
+        base.set("DA", free_text_da(font, now, m.color));
     }
     let base_name = if embedded { "Helv".to_string() } else { standard_resource(base_std).to_string() };
     let content = appearance(m, &u, &mut set, &base_name)?.into_bytes();

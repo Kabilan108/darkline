@@ -258,32 +258,117 @@ fn offer_primary(s: &App, tx: &mut rune::Tx) {
     tx.offer_primary_selection(move |_: &App| doc.selection_text(&sel).unwrap_or_default());
 }
 
-/// The page canvas has its own camera, so Rune's viewport autoscroll doesn't reach it.
-/// Use the same dead zone and speed curve, stepping on held frames even at a still pointer.
-#[cfg(windows)]
-fn autoscroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
-    // Drag scratch is f32. Keep fractional seconds separate even after days of uptime.
+// ---- Scrolling while dragging ----
+//
+// The page canvas has its own camera, so Rune's viewport autoscroll doesn't reach it. One curve
+// for every scroll a drag makes: a selection, a text mark, a redaction, a drawing, a text box or
+// anything moved held near or past the pages' edge, and Windows' middle button held off its
+// anchor. Still until the pointer is past where it starts, then GENTLE, rising smoothly to MOST
+// as it goes further: half a page of a 792-point page a second at 100%, never pages at a time.
+// It steps on held frames, the pointer still, the drag's end following it.
+
+/// The speeds, in view points a second.
+const GENTLE: f32 = 60.0;
+pub const MOST: f32 = 390.0;
+/// How far inside the pages' edge a drag starts them scrolling, and how much further (on past the
+/// edge) it reaches MOST, in view points. Further in, the pointer rests.
+const EDGE_START: f32 = 16.0;
+const EDGE_RAMP: f32 = 64.0;
+/// A drag's distance from where it was pressed before the edge scrolls: a press near the edge and
+/// a click's jitter don't.
+const EDGE_DRAG: f32 = 4.0;
+
+/// The speed for a pointer `depth` view points past where scrolling starts, reaching MOST at
+/// `span`: none at or before it, GENTLE just past it, then a smoothstep to MOST.
+fn ramp(depth: f32, span: f32) -> f32 {
+    if depth.is_nan() || depth <= 0.0 {
+        return 0.0;
+    }
+    let t = (depth / span).min(1.0);
+    GENTLE + (MOST - GENTLE) * t * t * (3.0 - 2.0 * t)
+}
+
+/// The edge scroll's speed along one axis for a pointer at `p` (view points from the pages'
+/// start) of `len`: toward the start negative, toward the end positive, none between.
+pub fn edge_speed(p: f32, len: f32) -> f32 {
+    let (near, far) = (EDGE_START - p, p - (len - EDGE_START));
+    if near > 0.0 { -ramp(near, EDGE_RAMP) } else if far > 0.0 { ramp(far, EDGE_RAMP) } else { 0.0 }
+}
+
+/// The pages scrolled `v` (view points a second) for the time since the last held frame, and the
+/// next frame asked for while they still move. The drag's scratch keeps when that was (f32: whole
+/// and fractional seconds apart, even after days of uptime); none: it starts now. `camera`: the
+/// drag only moves the pages (the middle button's), so a frame that doesn't needn't build the
+/// view; a drag that also draws or selects does.
+fn scroll_held(s: &mut App, d: &mut Drag, tx: &mut rune::Tx, v: [f32; 2], camera: bool) {
+    if v == [0.0, 0.0] {
+        d.set_data_xy([0.0, 0.0]);
+        d.set_data_rect([0.0; 4]);
+        if camera {
+            tx.live_only();
+        }
+        return;
+    }
     let now = tx.clock();
     let [seconds, fraction] = d.data_xy();
-    let dt = (now - f64::from(seconds) - f64::from(fraction)).clamp(0.0, 0.05) as f32;
+    let dt = if seconds == 0.0 && fraction == 0.0 { 0.0 } else { (now - f64::from(seconds) - f64::from(fraction)).clamp(0.0, 0.05) as f32 };
     d.set_data_xy([now.trunc() as f32, now.fract() as f32]);
+    // The view snaps to the device pixel: what a frame's step leaves over goes with the next
+    // (`data_rect`), so the pages keep the curve's speed (3.2 points a frame, snapped alone,
+    // went 3, under 50 view points a second short), and a step under half a pixel (slow, or a
+    // fast display) adds up until it moves them rather than being lost.
+    let [cx, cy, ..] = d.data_rect();
+    let step = [v[0] * dt + cx, v[1] * dt + cy];
+    let before = s.tab().map_or([0.0; 2], |t| t.view.scroll);
+    let moved = dt > 0.0 && s.pan(step[0], step[1]);
+    let (after, end) = s.tab().map_or(([0.0; 2], [0.0; 2]), |t| {
+        let l = &t.view.layout;
+        (t.view.scroll, [(l.width - s.viewport[0]).max(0.0), (l.height - s.viewport[1]).max(0.0)])
+    });
+    // Toward an end the pages have reached (to the device pixel the view snaps to), nothing goes on.
+    let px = 1.0 / s.scale.max(0.1);
+    let stopped = |a: usize| v[a] == 0.0 || (v[a] < 0.0 && after[a] <= 0.0) || (v[a] > 0.0 && after[a] >= end[a] - px);
+    let left = |a: usize| if stopped(a) { 0.0 } else { step[a] - (after[a] - before[a]) };
+    d.set_data_rect([left(0), left(1), 0.0, 0.0]);
+    if !moved && camera {
+        tx.live_only();
+    }
+    if !(stopped(0) && stopped(1)) {
+        tx.drag_repeat_next_frame();
+    }
+}
+
+/// A primary drag on the pages near or past their edge: the pages scroll toward it (`ramp`),
+/// before the drag's own handler hears it, so what it drags reaches the pointer on every frame.
+/// Nothing on the press or release, for a drag cancelled, with the window in the background, or a
+/// drawing or stamp turned by its handle (which goes by the angle).
+fn edge_scroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    let on = d.phase == Phase::Move
+        && !d.cancelled()
+        && s.window_focused
+        && d.dx.hypot(d.dy) >= EDGE_DRAG
+        && crate::edit::markup::edge_scrolls(s)
+        && s.tab().is_some_and(|t| t.doc.is_some() && !t.view.layout.is_empty() && t.view.pinch == 1.0);
+    let v = if on { [edge_speed(d.x, s.viewport[0]), edge_speed(d.y, s.viewport[1])] } else { [0.0, 0.0] };
+    if d.phase == Phase::Move {
+        scroll_held(s, d, tx, v, false);
+    }
+}
+
+/// Windows' middle button held: the pages scroll toward the pointer, by its distance from where
+/// it was pressed, past a still circle, on the edge scroll's curve.
+#[cfg(windows)]
+fn autoscroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    /// The still circle's radius, and how much further the pointer goes to reach MOST.
+    const STILL: f32 = 16.0;
+    const SPAN: f32 = 160.0;
     if d.phase != Phase::Move {
+        d.set_data_xy([0.0, 0.0]);
         tx.set_cursor((d.phase == Phase::Down).then_some(Cursor::AllScroll));
         return;
     }
-    let speed = |x: f32| if x.abs() <= 15.0 { 0.0 } else { x.signum() * (0.04 * x.abs().powf(2.2)).min(100_000.0) };
-    let (vx, vy) = (speed(d.dx), speed(d.dy));
-    if vx == 0.0 && vy == 0.0 {
-        tx.live_only();
-        return;
-    }
-    let before = s.tab().map(|t| t.view.scroll);
-    if dt == 0.0 || !s.pan(vx * dt, vy * dt) {
-        tx.live_only();
-    }
-    if dt == 0.0 || before != s.tab().map(|t| t.view.scroll) {
-        tx.drag_repeat_next_frame();
-    }
+    let speed = |x: f32| x.signum() * ramp(x.abs() - STILL, SPAN);
+    scroll_held(s, d, tx, [speed(d.dx), speed(d.dy)], true);
 }
 
 /// Hold Space and drag, or drag with the middle button off Windows: the pages follow the hand, as in
@@ -905,6 +990,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
             let button = tx.button();
             if !pan_drag(s, d, button, tx) && button == PointerButton::Primary {
+                edge_scroll(s, d, tx);
                 on_drag(s, d, tx);
             }
         })

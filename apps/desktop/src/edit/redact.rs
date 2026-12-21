@@ -37,7 +37,8 @@ fn tab_id(s: &App) -> u64 {
     s.tab().map_or(0, |t| t.id)
 }
 
-fn marks(s: &App) -> &[(usize, [f64; 4])] {
+/// The marked areas of the tab in view: page, page-space rectangle.
+pub fn marks(s: &App) -> &[(usize, [f64; 4])] {
     if s.edit.rd.tab == tab_id(s) { &s.edit.rd.marks } else { &[] }
 }
 

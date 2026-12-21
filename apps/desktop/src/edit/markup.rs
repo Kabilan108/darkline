@@ -24,13 +24,22 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 
 /// What the pointer is over with nothing armed: an annotation a drag moves, a picked text box's
-/// left or right edge (its width), a picked drawing's handle, or nothing.
+/// edge (its width, or its height), a picked drawing's handle, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
     Nothing,
     Movable,
-    Edge,
+    Edge(Edge),
     Handle(Handle),
+}
+
+/// A picked text box's edge a drag moves: its left or right (its width), or, for one whose text
+/// fits its rectangle, its foot (its height).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+    Left,
+    Right,
+    Foot,
 }
 
 /// A picked drawing's handles: a rectangle's, an ellipse's or ink's turn, above it; a line's or an arrow's
@@ -123,9 +132,8 @@ pub struct State {
     pub picked: Option<(usize, Ref)>,
     /// The picked annotation being dragged: where the press was and how far it has moved.
     moving: Option<([f64; 2], [f64; 2])>,
-    /// A picked text box's left (false) or right edge being dragged: which, and the box's
-    /// rectangle as it goes.
-    sizing: Option<(bool, [f64; 4])>,
+    /// A picked text box's edge being dragged: which, and the box's rectangle as it goes.
+    sizing: Option<(Edge, [f64; 4])>,
     /// A picked drawing's handle being dragged, and the shape as it goes (page space).
     handling: Option<(Handle, Shape)>,
     /// A drawing just turned, reshaped or moved (`apply_drawn`).
@@ -429,7 +437,7 @@ pub fn after_select(s: &mut App, phase: Phase) {
     }
 }
 
-fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
+pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
     let (page, r) = s.edit.mk.picked?;
     let ed = s.tab()?.edit.editor.as_ref()?;
     annots::list(&ed.doc, page).ok()?.into_iter().find(|a| a.annot == r).map(|a| (page, a))
@@ -567,6 +575,12 @@ pub(super) fn discard_note(s: &mut App) {
 pub(crate) fn dragging(s: &App) -> bool {
     let mk = &s.edit.mk;
     mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.boxing.is_some()
+}
+
+/// A drag on the pages scrolls them at their edge (`viewer::edge_scroll`): not while a drawing or a
+/// stamp is turned by its handle, which follows the pointer's angle about its middle.
+pub fn edge_scrolls(s: &App) -> bool {
+    !matches!(s.edit.mk.handling, Some((Handle::Turn, _))) && !super::stamping::turning(s)
 }
 
 /// Whether an open note bubble has typed text that differs from its saved contents.
@@ -853,8 +867,13 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             Phase::Move if s.edit.mk.sizing.is_some() => {
                 if let (Some((side, r)), Some((_, a))) = (s.edit.mk.sizing, picked_annot(s)) {
+                    // Room for a character across; a line of the least size its text fits at down.
                     let min = a.markup.as_ref().map_or(12.0, |m| if let Shape::FreeText { size, .. } = m.shape { size * 2.0 } else { 12.0 });
-                    let r = if side { [r[0], r[1], pt[0].max(r[0] + min), r[3]] } else { [pt[0].min(r[2] - min), r[1], r[2], r[3]] };
+                    let r = match side {
+                        Edge::Right => [r[0], r[1], pt[0].max(r[0] + min), r[3]],
+                        Edge::Left => [pt[0].min(r[2] - min), r[1], r[2], r[3]],
+                        Edge::Foot => [r[0], r[1], r[2], pt[1].max(r[1] + annots::FIT_MIN * 1.2 + 4.0)],
+                    };
                     s.edit.mk.sizing = Some((side, r));
                 }
                 true
@@ -874,14 +893,16 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                 None => false,
             },
             Phase::Up if s.edit.mk.sizing.is_some() => {
-                // The text wraps at the new width; the box is as tall as its lines then.
+                // The text wraps at the new width; the box is as tall as its lines then, or, one
+                // whose text fits it, as it was made, its text set to fit it again.
                 if let (Some((_, r)), Some((page, a))) = (s.edit.mk.sizing.take(), picked_annot(s))
                     && let Some(m) = a.markup.clone()
-                    && let Shape::FreeText { rect, size, align, border_color, fill_color, .. } = m.shape
+                    && let Shape::FreeText { rect, size, align, border_color, fill_color, fit, .. } = m.shape
                     && r != rect
-                    && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), r, size)
+                    && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), r, super::text_box::set_size(m.contents.as_deref().unwrap_or(""), r, size, fit))
                 {
-                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], r[1] + p.height], size, align, border_color, fill_color, font: None }, ..m };
+                    let bottom = if fit { r[3] } else { r[1] + p.height };
+                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], bottom], size, align, border_color, fill_color, font: None, fit }, ..m };
                     super::text_box::apply_moved(s, page, &a, &to.clone(), Op::EditMarkup { page, annot: a.annot, markup: to, date: annots::stamp().1 });
                 }
                 true
@@ -919,8 +940,9 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             true
         }
-        // A click puts the caret there, the box growing as it's typed in; a drag sets the width
-        // its text wraps at. Typed in place either way (`text_box`).
+        // A click puts the caret there, the box growing as it's typed in; a drag across sets the
+        // width its text wraps at, and across and down a box of that size its text fits (its
+        // outline follows the drag, `overlay`). Typed in place either way (`text_box`).
         Tool::TextBox => {
             match d.phase {
                 Phase::Down => {
@@ -936,11 +958,11 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                     }
                 }
                 Phase::Up => {
-                    if let Some((p, from, to)) = s.edit.mk.boxing.take() {
+                    // A drag cancelled places nothing; the tool stays on.
+                    if let Some((p, from, to)) = s.edit.mk.boxing.take().filter(|_| !d.cancelled()) {
                         s.edit.mk.tool = Tool::Select;
                         let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-                        let dragged = (to[0] - from[0]).abs() * z as f64 >= super::sign::DRAG;
-                        super::text_box::place(s, p, from, dragged.then_some(to[0]));
+                        super::text_box::place(s, p, from, super::text_box::dragged(from, to, s.edit.mk.size, z));
                     }
                 }
             }
@@ -1016,8 +1038,8 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     let t = mk.tool;
     if t == Tool::Select && !super::text_box::typing(s) {
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
-        if mk.sizing.is_some() {
-            return Some(Cursor::ResizeEw);
+        if let Some((side, _)) = mk.sizing {
+            return Some(if side == Edge::Foot { Cursor::ResizeNs } else { Cursor::ResizeEw });
         }
         match mk.handling.as_ref().map(|h| h.0) {
             Some(Handle::Turn) => return Some(Cursor::Grabbing),
@@ -1028,7 +1050,8 @@ pub fn cursor(s: &App) -> Option<Cursor> {
             return Some(Cursor::Move);
         }
         return match mk.hover {
-            Hover::Edge => Some(Cursor::ResizeEw),
+            Hover::Edge(Edge::Foot) => Some(Cursor::ResizeNs),
+            Hover::Edge(_) => Some(Cursor::ResizeEw),
             Hover::Movable => Some(Cursor::Move),
             Hover::Handle(Handle::Turn) => Some(Cursor::Grab),
             Hover::Handle(Handle::End(_)) => Some(Cursor::Crosshair),
@@ -1057,8 +1080,8 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         if let Some(h) = handle_at(s, page, pt) {
             return Some(Hover::Handle(h));
         }
-        if text_box_edge(s, page, pt).is_some() {
-            return Some(Hover::Edge);
+        if let Some((_, _, side)) = text_box_edge(s, page, pt) {
+            return Some(Hover::Edge(side));
         }
         hit(s, page, pt).filter(|a| !a.text_mark()).map(|_| Hover::Movable)
     })()
@@ -1066,16 +1089,24 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
     std::mem::replace(&mut s.edit.mk.hover, h) != h
 }
 
-/// The picked text box's left (false) or right edge under page point `pt` of `page`: the box,
-/// its rectangle, which edge.
-fn text_box_edge(s: &App, page: usize, pt: [f64; 2]) -> Option<(usize, (Ref, [f64; 4]), bool)> {
+/// The picked text box's edge under page point `pt` of `page`: its left or right, or the foot
+/// of one whose text fits it. The box, its rectangle, which edge.
+fn text_box_edge(s: &App, page: usize, pt: [f64; 2]) -> Option<(usize, (Ref, [f64; 4]), Edge)> {
     let (p, a) = picked_annot(s).filter(|(p, _)| *p == page)?;
-    let Shape::FreeText { rect, .. } = a.markup?.shape else { return None };
+    let Shape::FreeText { rect, fit, .. } = a.markup?.shape else { return None };
     let grab = (EDGE_GRAB / s.tab()?.view.layout.zoom) as f64;
-    if pt[1] < rect[1] - grab || pt[1] > rect[3] + grab {
+    if pt[1] < rect[1] - grab || pt[1] > rect[3] + grab || pt[0] < rect[0] - grab || pt[0] > rect[2] + grab {
         return None;
     }
-    let side = if (pt[0] - rect[2]).abs() <= grab { true } else if (pt[0] - rect[0]).abs() <= grab { false } else { return None };
+    let side = if (pt[0] - rect[2]).abs() <= grab {
+        Edge::Right
+    } else if (pt[0] - rect[0]).abs() <= grab {
+        Edge::Left
+    } else if fit && (pt[1] - rect[3]).abs() <= grab {
+        Edge::Foot
+    } else {
+        return None;
+    };
     Some((p, (a.annot, rect), side))
 }
 
@@ -1283,7 +1314,8 @@ pub fn choosing(s: &App) -> bool {
 }
 
 /// A size from the presets: the picked text box takes it (its width kept, as tall as its lines
-/// then), and new boxes after it.
+/// then; one whose text fits it keeps its size, its text at most this size), and new boxes after
+/// it.
 fn pick_size(s: &mut App, v: f64) {
     (s.edit.mk.size, s.edit.mk.size_open) = (v, false);
     if super::text_box::restyle(s, Some(v), None) {
@@ -1291,11 +1323,12 @@ fn pick_size(s: &mut App, v: f64) {
     }
     if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
-        && let Shape::FreeText { rect, size, align, border_color, fill_color, .. } = m.shape
+        && let Shape::FreeText { rect, size, align, border_color, fill_color, fit, .. } = m.shape
         && size != v
         && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), rect, v)
     {
-        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], rect[1] + p.height], size: v, align, border_color, fill_color, font: None };
+        let bottom = if fit { rect[3] } else { rect[1] + p.height };
+        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], bottom], size: v, align, border_color, fill_color, font: None, fit };
         super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { shape, ..m }, date: annots::stamp().1 });
     }
 }
@@ -1367,10 +1400,13 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     if let Some(size) = text_box {
         let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked(*v == size))).collect();
         rows = rows.item(Item::new("sizes", t::markup_text_size()).submenu(presets));
+        // To paste here or into another document (`text_box::copy`).
+        rows = rows.group().item(Item::new("copy", t::copy()).icon(&ic::COPY).shortcut_of("copy-text-box"));
     }
     let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
-    crate::own_menu::open(s, t::colour(), rows, at, |s, picked, _| match picked {
+    crate::own_menu::open(s, t::colour(), rows, at, |s, picked, tx| match picked {
         "words" => open_note(s),
+        "copy" => super::text_box::copy(s, tx),
         "delete" => delete_picked(s),
         "fill-none" => pick_fill(s, None),
         c if c.starts_with("fill-") => {
@@ -1654,6 +1690,14 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         };
         e = e.child(canvas(shape).key("markup-drawing").absolute(0.0, 0.0).size(w, h));
     }
+    // The text box being drawn: the box letting go makes, as the drag goes (`text_box::dragged`).
+    if let Some((p, from, to)) = mk.boxing
+        && p == i
+        && let Some((r, _)) = super::text_box::dragged(from, to, mk.size, z)
+    {
+        let [x0, y0, x1, y1] = r.map(|v| v as f32 * z);
+        e = e.child(el().key("text-box-drawing").absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).border(1.5, k.c.border_focus));
+    }
     e = super::sign::overlay(s, i, z, k, e);
     e = super::stamping::overlay(s, i, z, k, e);
     e = super::text_edit::overlay(s, i, z, k, e);
@@ -1700,13 +1744,16 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         let mut r = [a.rect[0] + off[0], a.rect[1] + off[1], a.rect[2] + off[0], a.rect[3] + off[1]];
         // A text box: its text goes with its frame as it's dragged or made wider, over the page
         // drawn without it where it was; and its width's handles, at its left and right.
-        let text_box = a.markup.as_ref().and_then(|m| if let Shape::FreeText { rect, size, .. } = m.shape { Some((m, rect, size)) } else { None });
-        if let Some((m, rect, size)) = text_box {
+        let text_box = a.markup.as_ref().and_then(|m| if let Shape::FreeText { rect, size, fit, .. } = m.shape { Some((m, rect, size, fit)) } else { None });
+        if let Some((m, rect, size, fit)) = text_box {
             r = mk.sizing.map_or([rect[0] + off[0], rect[1] + off[1], rect[2] + off[0], rect[3] + off[1]], |(_, r)| r);
             if r != rect
-                && let Some(d) = super::text_box::shown(s, m.contents.as_deref().unwrap_or(""), r, size, m.color, z)
+                && let Some(d) = super::text_box::shown(s, m.contents.as_deref().unwrap_or(""), r, size, fit, m.color, z)
             {
-                r[3] = r[1] + d.preview.height;
+                // One whose text fits it keeps the height it's given.
+                if !fit {
+                    r[3] = r[1] + d.preview.height;
+                }
                 let under = super::text_box::under(s, i, a.annot, rect, z);
                 e = super::text_box::draw(e, "text-box-moved", &d, under.as_deref());
             }
@@ -1751,9 +1798,10 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             });
             e = e.child(canvas(d).key("markup-handles").absolute(0.0, 0.0).size(w, h));
         }
-        if text_box.is_some() {
-            for (side, x) in [("left", x0), ("right", x0 + rw)] {
-                e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y0 + rh / 2.0 - 3.5).size(7.0, 7.0).radius(3.5).fill(k.c.bg_base).border(1.5, k.c.border_focus));
+        if let Some((.., fit)) = text_box {
+            let foot = fit.then_some(("foot", x0 + rw / 2.0, y0 + rh));
+            for (side, x, y) in [("left", x0, y0 + rh / 2.0), ("right", x0 + rw, y0 + rh / 2.0)].into_iter().chain(foot) {
+                e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y - 3.5).size(7.0, 7.0).radius(3.5).fill(k.c.bg_base).border(1.5, k.c.border_focus));
             }
         }
     }

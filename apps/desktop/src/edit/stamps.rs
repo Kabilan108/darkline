@@ -1114,7 +1114,11 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     foot = foot
         .child(note.grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key(cancel_key))
-        .child(Button::new(ok).variant(ButtonVariant::Submit).on_press(apply).build(k).key(ok_key));
+        .child({
+            // Return stamps the pages from anywhere in the dialog (a field's own Return too).
+            let b = Button::new(ok).variant(ButtonVariant::Submit);
+            if kind == Kind::Stamp { b.shortcut("↩").on_press(apply).build(k).key(ok_key).default_button() } else { b.on_press(apply).build(k).key(ok_key) }
+        });
     let h = body_height(s);
     let controls_scroll = col()
         .key("stamp-controls")

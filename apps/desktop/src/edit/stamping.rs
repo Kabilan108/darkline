@@ -4,8 +4,10 @@
 //! such as a company seal, kept in a library on this computer (reader-ops' edit/stamps.rs: a
 //! folder of the app's data, exported to and imported from one file). A stamp goes on a page as
 //! a /Stamp annotation: moved and resized as any stamp (sign.rs), turned by its round handle
-//! (every 15°; Shift: freely) or R, faded (Opacity…), kept again (Save to my stamps). Each is one
-//! edit, undone like the others.
+//! (every 15°; Shift: freely) or R, faded (Opacity…), kept again (Save to my stamps), or repeated
+//! on every other page where it is on its own (Repeat on all pages). Each is one edit, undone like
+//! the others. The library also leads to Edit ▸ Stamp… (Apply to all pages…), which writes words
+//! into the pages.
 
 use super::markup::{self, Tool};
 use crate::app::App;
@@ -245,11 +247,16 @@ fn say(s: &mut App, what: String) {
 
 // ---- Placing ----
 
-fn start_placing(s: &mut App, which: Which) {
+/// `which` waits to be placed: a click on a page, or Return for the middle of the page in view.
+/// Focus leaves the library's cell (or the New Stamp dialog) for the pages, which hear Return:
+/// given back to the library's ▾ as its popover closed, it took Return, opening the library
+/// again, and the stamp never went down.
+fn start_placing(s: &mut App, which: Which, tx: &mut Tx) {
     s.edit.sp.menu_open = false;
     super::sign::reset(s);
     s.edit.sp.placing = Some(which);
     s.edit.mk.picked = None;
+    tx.blur();
 }
 
 /// Stamp `which` as placed on page `page`: its look, filled in.
@@ -370,6 +377,19 @@ fn set_opacity(s: &mut App, v: f32) {
     {
         super::apply(s, Op::StampOpacity { page, annot, opacity: (v as f64).clamp(0.05, 1.0), date: annots::stamp().1 });
     }
+}
+
+/// Repeat on all pages: the picked stamp, as it is, on every other page at the same place on
+/// each (as a share of the page), in one edit; it stays picked.
+pub fn repeat_all(s: &mut App) {
+    let Some((page, annot, _, _)) = picked(s) else { return };
+    let pages = s.tab().and_then(|t| t.doc.as_ref()).map_or(0, |d| d.page_count());
+    let others: Vec<usize> = (0..pages).filter(|p| *p != page).collect();
+    if others.is_empty() {
+        return;
+    }
+    let (id, date) = annots::stamp();
+    super::apply(s, Op::RepeatStamp { page, annot, pages: others, id, date });
 }
 
 /// Save to my stamps: the picked stamp kept in the library, to place again.
@@ -499,7 +519,6 @@ pub fn placing(s: &App) -> bool {
 }
 
 /// A stamp's rotation handle is being dragged.
-#[cfg(feature = "fs")]
 pub(crate) fn turning(s: &App) -> bool {
     s.edit.sp.turn.is_some()
 }
@@ -553,13 +572,15 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: At) -> bool {
     true
 }
 
-/// The picked stamp's menu: Turn 90°, Opacity…, Save to my stamps, Delete.
+/// The picked stamp's menu: Turn 90°, Opacity…, Save to my stamps, Repeat on all pages, Delete.
 pub fn open_menu_at(s: &mut App, at: At) {
     let Some((_, _, _, p)) = picked(s) else { return };
+    let pages = s.tab().and_then(|t| t.doc.as_ref()).map_or(1, |d| d.page_count());
     let rows = Rows::new()
         .item(Item::new("turn", t::stamps_turn()).icon(&ic::OUTLINE_ROTATE_CLOCKWISE))
         .item(Item::new("opacity", t::stamps_opacity_menu()).icon(&ic::SLIDERS))
         .item_if(p.keepable, Item::new("keep", t::stamps_save_mine()).icon(&ic::GRID_PLUS))
+        .item_if(pages > 1, Item::new("repeat", t::stamps_repeat_all()).icon(&ic::OUTLINE_COPY))
         .group()
         .item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger())
         .done();
@@ -567,6 +588,7 @@ pub fn open_menu_at(s: &mut App, at: At) {
         "turn" => turn_by(s, 90.0),
         "opacity" => s.edit.sp.opacity_open = true,
         "keep" => keep(s),
+        "repeat" => repeat_all(s),
         "delete" => markup::delete_selected(s),
         _ => {}
     });
@@ -613,7 +635,10 @@ fn open_menu(s: &mut App) {
 fn popover(s: &App, k: &Kit, joined: bool) -> Popover {
     let open = s.edit.sp.menu_open;
     let trigger = crate::tools::arrow_button(k, "stamps-arrow", t::stamps_help(), open, joined, open_menu);
-    Popover::new("stamps-menu").label(t::stamps_library()).trigger(trigger).open(open).placement(Placement::BottomStart).on_close(|s: &mut App| s.edit.sp.menu_open = false)
+    // Closed for a stamp picked, the New Stamp dialog or Edit ▸ Stamp…, focus doesn't go back to
+    // the ▾ (`start_placing`): the pages, or the dialog, have it.
+    let back = s.edit.sp.placing.is_none() && s.edit.sp.create.is_none() && s.edit.st.open.is_none();
+    Popover::new("stamps-menu").label(t::stamps_library()).trigger(trigger).open(open).placement(Placement::BottomStart).focus_return(back).on_close(|s: &mut App| s.edit.sp.menu_open = false)
 }
 
 /// Stamp's ▾ in the toolbar.
@@ -643,7 +668,7 @@ fn cell(c: &Cell, i: usize, count: usize, k: &Kit) -> El {
         .size(CELL[0], CELL[1])
         .center()
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut App| start_placing(s, which.clone()))
+        .on_press(move |s: &mut App, tx: &mut Tx| start_placing(s, which.clone(), tx))
         .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
             let to = match ev.key {
                 Key::Left => i.checked_sub(1),
@@ -694,7 +719,16 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list).scroll_bar(k);
     let new = Button::new(t::stamps_new()).variant(ButtonVariant::Ghost).icon(&ic::PLUS).on_press(open_create).build(k).key("stamps-new");
-    let _ = popover(s, k, crate::tools::joined_pill(s, k, "stamps")).padding(10.0).child(col().gap(8.0).child(list).child(new)).build(k, layer);
+    // Words on every page: Edit ▸ Stamp…, where people who look for it here miss it.
+    let all = Button::new(t::stamps_apply_all()).variant(ButtonVariant::Ghost).icon(&crate::tools::STAMP).on_press(apply_all).build(k).key("stamps-apply-all");
+    let _ = popover(s, k, crate::tools::joined_pill(s, k, "stamps")).padding(10.0).child(col().gap(8.0).child(list).child(row().gap(4.0).flex_wrap().child(new).child(all))).build(k, layer);
+}
+
+/// Apply to all pages…: the library closed, Edit ▸ Stamp… open.
+fn apply_all(s: &mut App, tx: &mut Tx) {
+    s.edit.sp.menu_open = false;
+    s.edit.sp.placing = None;
+    super::stamps::open(s, super::stamps::Kind::Stamp, tx);
 }
 
 // ---- The New Stamp dialog ----
@@ -814,7 +848,7 @@ fn paste(_s: &mut App, tx: &mut Tx) {
 }
 
 /// Keep the dialog's stamp in the library, and have it wait to be placed.
-fn save(s: &mut App) {
+fn save(s: &mut App, tx: &mut Tx) {
     let Some(mode) = s.edit.sp.create.as_ref().map(|c| c.mode) else { return };
     let Some(design) = current(s) else {
         set_error(s, if mode == 0 { t::stamps_need_words() } else { t::stamps_need_image() }.into());
@@ -833,7 +867,7 @@ fn save(s: &mut App) {
         Ok(id) => {
             s.edit.sp.create = None;
             changed(s);
-            start_placing(s, Which::Mine(id));
+            start_placing(s, Which::Mine(id), tx);
         }
         Err(e) => set_error(s, e),
     }
@@ -936,7 +970,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     body = body.child(preview);
     let first = s.edit.sp.words.text.lines().next().unwrap_or("").to_string();
-    let label = TextInput::new(&s.edit.sp.label).label(t::stamps_name()).placeholder(if c.mode == 0 && !first.is_empty() { first } else { t::stamps_name().to_string() }).width(None).on_edit(|s: &mut App| &mut s.edit.sp.label).on_submit(|s: &mut App, _tx: &mut Tx| save(s));
+    let label = TextInput::new(&s.edit.sp.label).label(t::stamps_name()).placeholder(if c.mode == 0 && !first.is_empty() { first } else { t::stamps_name().to_string() }).width(None).on_edit(|s: &mut App| &mut s.edit.sp.label).on_submit(save);
     body = body.child(labelled(k, t::stamps_name(), label.build(k).key("stamps-label")));
     if let Some(e) = &c.error {
         body = body.child(crate::chrome::inline_error("stamps-error", e.clone(), k).w_full());
@@ -948,7 +982,8 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .center_y()
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sp.create = None).build(k).key("stamps-cancel"))
-        .child(Button::new(t::stamps_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("stamps-save"));
+        // Return saves it from anywhere in the dialog but the words, where it starts a new line.
+        .child(Button::new(t::stamps_save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(save).build(k).key("stamps-save").default_button());
     Dialog::new("new-stamp", t::stamps_new_title()).close_button(false).description(t::stamps_new_about()).width(BODY_W + 32.0).fit().open(true).on_close(|s: &mut App| s.edit.sp.create = None).child(body).child(foot).build(k, layer);
 }
 

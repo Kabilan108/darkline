@@ -1117,6 +1117,8 @@ stamps-cant-keep = Can’t keep the stamp: { $error }
 stamps-turn = Turn 90°
 stamps-opacity-menu = Opacity…
 stamps-save-mine = Save to my stamps
+stamps-repeat-all = Repeat on all pages
+stamps-apply-all = Apply to all pages…
 stamps-saved = Saved to your stamps.
 # Settings ▸ General ▸ Stamps.
 stamps-settings = Stamps

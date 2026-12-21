@@ -43,6 +43,7 @@ impl MobileView {
                         border_color: None,
                         fill_color: None,
                         font: None,
+                        fit: false,
                     },
                     color: self.swatch(t).pdf(),
                     opacity: 1.0,

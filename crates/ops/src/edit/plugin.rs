@@ -152,6 +152,7 @@ fn edit_op(page: usize, page_size: [f64; 2], value: &Value) -> Result<Op, String
                     border_color: Some(ink),
                     fill_color: None,
                     font: None,
+                    fit: false,
                 },
                 color: ink,
                 opacity: 1.0,

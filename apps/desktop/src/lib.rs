@@ -298,9 +298,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let layer: Vec<El> = layer.into_iter().map(|e| chrome::overlay(e, s.keyed)).collect();
     launch::mark("app.view.built");
     // The window lays out in the interface's language's direction (the pages keep the PDF's).
-    // A paste with no field focused (the browser's ⌘V, macOS's Edit ▸ Paste): what the clipboard
-    // holds, for an image on the page (edit/picture.rs).
-    rune_kit::root(root, layer).dir(i18n::direction()).on_paste_content(edit::picture::on_paste)
+    // A paste with no field focused (the browser's ⌘V, macOS's Edit ▸ Paste): a text box copied
+    // here while the clipboard holds its words (edit/text_box.rs), else what the clipboard holds,
+    // for an image on the page (edit/picture.rs).
+    rune_kit::root(root, layer).dir(i18n::direction()).on_paste_content(edit::text_box::on_paste)
 }
 
 

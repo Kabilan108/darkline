@@ -75,6 +75,9 @@ pub enum Op {
     /// Put a stamp on a page (see [`super::stamps`]): centred on `center` (page space), `width`
     /// points wide before it's turned `angle` degrees clockwise; `author` its `/T`.
     AddStamp { page: usize, center: [f64; 2], width: f64, angle: f64, look: super::stamps::Look, author: String, id: String, date: String },
+    /// Put stamp `annot` of page `page` (one placed here) on each of `pages` as it is, at the same
+    /// place on each as a share of the page (see [`super::stamps::repeat`]); `id` names the copies.
+    RepeatStamp { page: usize, annot: Ref, pages: Vec<usize>, id: String, date: String },
     /// Turn a stamp placed here to `angle` degrees clockwise, about its centre.
     TurnStamp { page: usize, annot: Ref, angle: f64, date: String },
     /// Draw a stamp placed here at `opacity` (0.05 to 1).
@@ -422,6 +425,7 @@ impl Op {
             Op::AddSignature { page, rect, sig, id, date } => super::sign::add(d, *page, *rect, sig, id, date).map(OpResult::Annot),
             Op::SetAnnotRect { page, annot, rect, date } => super::sign::set_rect(d, *page, *annot, *rect, date).map(|_| OpResult::None),
             Op::AddStamp { page, center, width, angle, look, author, id, date } => super::stamps::add(d, *page, *center, *width, *angle, look, author, id, date).map(OpResult::Annot),
+            Op::RepeatStamp { page, annot, pages, id, date } => super::stamps::repeat(d, *page, *annot, pages, id, date).map(OpResult::Refs),
             Op::TurnStamp { page, annot, angle, date } => super::stamps::turn(d, *page, *annot, *angle, date).map(|_| OpResult::None),
             Op::StampOpacity { page, annot, opacity, date } => super::stamps::set_opacity(d, *page, *annot, *opacity, date).map(|_| OpResult::None),
             Op::Group(ops) => {

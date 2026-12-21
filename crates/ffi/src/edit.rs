@@ -506,6 +506,7 @@ impl Session {
             // A stamp's opacity is redrawn where it is; placed or turned, its page (turning moves its bounds).
             Op::StampOpacity { page, annot, .. } => old(*page, *annot).map_or_else(|| vec![whole(*page)], |d| vec![d]),
             Op::AddStamp { page, .. } | Op::TurnStamp { page, .. } => vec![whole(*page)],
+            Op::RepeatStamp { pages: p, .. } => pages(p.clone()),
             Op::MoveImage { page, .. }
             | Op::RemoveImage { page, .. }
             | Op::MovePageImage { page, .. }
@@ -1386,7 +1387,7 @@ pub unsafe extern "C" fn reader_edit_add_text_box(edit: *mut ReaderEdit, page: u
         session(edit, state, |s| {
             let page = s.page(page)?;
             let (id, date) = annots::stamp();
-            s.apply(vec![Op::AddMarkup { page, markup: markup(Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None, font: None }, &st, Some(t)), id, date }])
+            s.apply(vec![Op::AddMarkup { page, markup: markup(Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None, font: None, fit: false }, &st, Some(t)), id, date }])
         })
     })
 }
@@ -1560,7 +1561,7 @@ pub unsafe extern "C" fn reader_edit_restyle_annot(edit: *mut ReaderEdit, page: 
             let texty = matches!(m.shape, Shape::Note(_) | Shape::FreeText { .. } | Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_));
             let keeps_width = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_) | Shape::FreeText { .. });
             let shape = match m.shape {
-                Shape::FreeText { rect, align, border_color, fill_color, font, .. } => Shape::FreeText { rect, size: st.width as f64, align, border_color, fill_color, font: font.clone() },
+                Shape::FreeText { rect, align, border_color, fill_color, font, fit, .. } => Shape::FreeText { rect, size: st.width as f64, align, border_color, fill_color, font: font.clone(), fit },
                 other => other,
             };
             let contents = if texty { t.or(m.contents) } else { m.contents };

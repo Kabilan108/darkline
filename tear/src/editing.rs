@@ -1,9 +1,12 @@
-//! The editing session (reader-ops' EditDoc): page edits, highlights, undo
-//! and redo, saved copies read back, and a crash restored from the recovery journal. The test
-//! keeps what a person expects the document to be (page by page: which page, its rotation, its
-//! highlights) and checks the real document against it after every step.
+//! The editing session (reader-ops' EditDoc): page edits, highlights, text boxes (some set to fit
+//! the box they're given, their words smaller as needed), stamps and a stamp repeated on every
+//! other page in one edit, undo and redo, saved copies read back, and a crash restored from the
+//! recovery journal. The test keeps what a person expects the document to be (page by page: which
+//! page, its rotation, its highlights, text boxes and stamps) and checks the real document against
+//! it after every step, and every box set to fit against what saving writes.
 
 use reader_ops::edit::annots::{self, Markup, Shape};
+use reader_ops::edit::stamps::{self, Design, Fill, Standard};
 use reader_ops::edit::journal::{Fit, Journal};
 use reader_ops::edit::{self, EditDoc, Op, Pick, SaveMode, SaveOptions};
 use reader_ops::Bytes;
@@ -26,6 +29,10 @@ pub struct PageM {
     pub w: u32,
     pub rot: i32,
     pub marks: usize,
+    #[serde(default)]
+    pub boxes: usize,
+    #[serde(default)]
+    pub stamps: usize,
 }
 
 /// A state undo comes back to: the pages and whether saving could still append an update.
@@ -44,6 +51,12 @@ pub enum Action {
     Duplicate { page: usize },
     Highlight { page: usize },
     Unmark { page: usize },
+    /// A text box: one that grows with its words, or one set to fit a small box (its words
+    /// smaller to fit).
+    TextBox { page: usize, fit: bool },
+    Stamp { page: usize },
+    /// The page's latest stamp put on every other page, as one edit.
+    Repeat { page: usize },
     Undo,
     Redo,
     SaveCopy { incremental: bool },
@@ -85,7 +98,9 @@ fn pages_of(doc: &EditDoc) -> Result<Vec<PageM>, Failure> {
             .unwrap_or(0.0) as u32;
         let rot = doc.inherited(r, b"Rotate").and_then(|o| doc.resolve(&o).as_f64()).unwrap_or(0.0) as i32;
         let marks = live_marks(doc, i)?;
-        out.push(PageM { w, rot: rot.rem_euclid(360), marks });
+        let list = annots::list(doc, i).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
+        let kind = |k: &str| list.iter().filter(|a| a.subtype == k).count();
+        out.push(PageM { w, rot: rot.rem_euclid(360), marks, boxes: kind("FreeText"), stamps: kind("Stamp") });
     }
     Ok(out)
 }
@@ -94,11 +109,71 @@ fn live_marks(doc: &EditDoc, page: usize) -> Result<usize, Failure> {
     Ok(annots::list(doc, page).map_err(|e| Failure::assert("list-annots", e.to_string()))?.iter().filter(|a| a.subtype == "Highlight").count())
 }
 
-/// What saving would write, opened again.
-fn written(doc: &EditDoc) -> Result<Vec<PageM>, Failure> {
+/// What saving would write, opened again; and whether every text box set to fit reads back as
+/// it was, its words drawn (`/DA`) at the size that fits them.
+fn written(doc: &EditDoc) -> Result<(Vec<PageM>, Result<(), String>), Failure> {
     let bytes = doc.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).map_err(|e| Failure::assert("to-bytes", e.to_string()))?;
     let again = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).map_err(|e| Failure::assert("reopen-bytes", e.to_string()))?;
-    pages_of(&again)
+    Ok((pages_of(&again)?, fits(doc, &again)))
+}
+
+fn fits(doc: &EditDoc, again: &EditDoc) -> Result<(), String> {
+    for p in 0..doc.page_count() {
+        let boxes = |d: &EditDoc| -> Result<Vec<annots::PageAnnot>, String> { Ok(annots::list(d, p).map_err(|e| e.to_string())?.into_iter().filter(|a| a.subtype == "FreeText").collect()) };
+        for (a, b) in boxes(doc)?.iter().zip(boxes(again)?) {
+            let (Some(m), Some(n)) = (&a.markup, &b.markup) else { return Err(format!("page {p}: a text box reads as no markup")) };
+            // A page turned since keeps the box's words as they were drawn, in its own frame (no
+            // annotation is drawn again for a turn): its shown rectangle is the turned one.
+            let turned = again.page(p).ok().and_then(|r| again.inherited(r, b"Rotate")).and_then(|o| again.resolve(&o).as_f64()).is_some_and(|r| (r as i64).rem_euclid(360) != 0);
+            if turned {
+                continue;
+            }
+            if m.shape != n.shape || m.contents != n.contents {
+                return Err(format!("page {p}: {:?} read back as {:?}", m.shape, n.shape));
+            }
+            let Shape::FreeText { rect, size, fit: true, .. } = m.shape else { continue };
+            let text = m.contents.as_deref().unwrap_or("");
+            let set = annots::text_box_fit(text, rect, size).map_err(|e| e.to_string())?;
+            let tall = annots::text_box_preview(text, rect, set).map_err(|e| e.to_string())?.height;
+            if set > size || set < annots::FIT_MIN || (set > annots::FIT_MIN && tall > rect[3] - rect[1] + 1e-6) || (size == 12.0 && set >= size) {
+                return Err(format!("page {p}: words set at {set} ({tall} tall) in a {rect:?} box given {size}"));
+            }
+            let da = match b.annot_dict(again) {
+                Some(da) => da,
+                None => return Err(format!("page {p}: a text box has no /DA")),
+            };
+            if !da.contains(&format!(" {set:.2} Tf")) {
+                return Err(format!("page {p}: /DA {da:?} doesn't name {set}, the size its words are drawn at"));
+            }
+        }
+    }
+    Ok(())
+}
+
+trait AnnotDa {
+    fn annot_dict(&self, d: &EditDoc) -> Option<String>;
+}
+
+impl AnnotDa for annots::PageAnnot {
+    fn annot_dict(&self, d: &EditDoc) -> Option<String> {
+        match d.get_dict(self.annot)?.get(b"DA")? {
+            reader_ops::pdf::Obj::Str(s) => Some(String::from_utf8_lossy(s).into_owned()),
+            _ => None,
+        }
+    }
+}
+
+/// Words for a text box: more than fit the small box at 12 points.
+const WORDS: &str = "Received with thanks, checked against the order and filed for the audit";
+
+fn text_box(fit: bool) -> Result<Markup, Failure> {
+    let rect = if fit {
+        [40.0, 120.0, 160.0, 150.0]
+    } else {
+        let p = annots::text_box_preview(WORDS, [40.0, 120.0, 260.0, 140.0], 12.0).map_err(|e| Failure::assert("text-box", e.to_string()))?;
+        [40.0, 120.0, 260.0, 120.0 + p.height]
+    };
+    Ok(Markup { shape: Shape::FreeText { rect, size: 12.0, align: None, border_color: None, fill_color: None, font: None, fit }, color: [0.1, 0.2, 0.6], contents: Some(WORDS.into()), ..Markup::default() })
 }
 
 fn highlight() -> Markup {
@@ -118,6 +193,7 @@ pub enum Reply {
     Refused(String),
     Replayed(usize),
     NoHighlight,
+    NoStamp,
 }
 
 /// The session as a reader sees it: the live highlights page by page, the document saving would
@@ -126,6 +202,8 @@ pub enum Reply {
 pub struct Shown {
     pub marks: Vec<usize>,
     pub written: Vec<PageM>,
+    /// Every text box set to fit reads back as it was, drawn at the size that fits it.
+    pub fits: Result<(), String>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub history: usize,
@@ -177,6 +255,42 @@ impl Host for SessionHost {
                 let Some(a) = list.iter().find(|a| a.subtype == "Highlight") else { return Ok(Reply::NoHighlight) };
                 app.doc.apply(Op::DeleteAnnots { items: vec![(page, a.annot)] }).map_err(|e| Failure::assert("unmark", e.to_string()))?;
             }
+            Action::TextBox { page, fit } => {
+                // Named as this app names what it makes (`annots::stamp`): only those read back as boxes.
+                let id = format!("reader-b{}", app.calls);
+                app.doc.apply(Op::AddMarkup { page, markup: text_box(fit)?, id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("text-box", e.to_string()))?;
+            }
+            Action::Stamp { page } => {
+                let fill = Fill { word: "Approved".into(), name: "Tear".into(), date: "2026-12-04".into(), page: page + 1, pages: app.doc.page_count() };
+                let look = stamps::resolve(&Design::Standard(Standard::Approved), &fill);
+                let id = format!("s{}", app.calls);
+                app.doc.apply(Op::AddStamp { page, center: [150.0, 200.0], width: 120.0, angle: 15.0, look, author: "Tear".into(), id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("stamp", e.to_string()))?;
+            }
+            Action::Repeat { page } => {
+                let list = annots::list(&app.doc, page).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
+                let Some(a) = list.iter().rev().find(|a| a.subtype == "Stamp") else { return Ok(Reply::NoStamp) };
+                let pages: Vec<usize> = (0..app.doc.page_count()).filter(|p| *p != page).collect();
+                let id = format!("r{}", app.calls);
+                let made = app.doc.apply(Op::RepeatStamp { page, annot: a.annot, pages: pages.clone(), id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("repeat", e.to_string()))?;
+                // The same size on each page, at the same share of it, kept on the page.
+                let (w, h) = (a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]);
+                let from = stamps::page_size(&app.doc, page).map_err(|e| Failure::assert("page-size", e.to_string()))?;
+                if let reader_ops::edit::OpResult::Refs(rs) = made {
+                    tear_host::expect_eq!("repeat-count", rs.len(), pages.len());
+                    for (q, r) in pages.iter().zip(rs) {
+                        let to = stamps::page_size(&app.doc, *q).map_err(|e| Failure::assert("page-size", e.to_string()))?;
+                        let got = annots::list(&app.doc, *q).map_err(|e| Failure::assert("list-annots", e.to_string()))?.into_iter().find(|x| x.annot == r).ok_or_else(|| Failure::assert("repeat-on-page", format!("page {q} lacks its copy")))?;
+                        let g = got.rect;
+                        let keeps = |c: f64, half: f64, size: f64| c.clamp(half, (size - half).max(half));
+                        let want = [keeps((a.rect[0] + a.rect[2]) / 2.0 / from[0] * to[0], w / 2.0, to[0]), keeps((a.rect[1] + a.rect[3]) / 2.0 / from[1] * to[1], h / 2.0, to[1])];
+                        if ((g[2] - g[0]) - w).abs() > 0.05 || ((g[3] - g[1]) - h).abs() > 0.05 || ((g[0] + g[2]) / 2.0 - want[0]).abs() > 0.05 || ((g[1] + g[3]) / 2.0 - want[1]).abs() > 0.05 {
+                            return Err(Failure::assert("repeat-place", format!("page {q}: {g:?}, from page {page}'s {:?}", a.rect)));
+                        }
+                    }
+                } else {
+                    return Err(Failure::assert("repeat-result", "no copies listed"));
+                }
+            }
             Action::Undo => {
                 if app.bug && app.doc.can_undo() {
                     let _ = app.doc.undo_many(2);
@@ -219,7 +333,8 @@ impl Host for SessionHost {
     fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
         let shown = (|| {
             let marks = (0..app.doc.page_count()).map(|i| live_marks(&app.doc, i)).collect::<Result<_, _>>()?;
-            Ok(Shown { marks, written: written(&app.doc)?, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
+            let (written, fits) = written(&app.doc)?;
+            Ok(Shown { marks, written, fits, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
         })();
         Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
     }
@@ -238,7 +353,7 @@ impl Test for EditingTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "editing".into(),
-            description: Some("The editing session: pages, highlights, undo/redo, saves and journal recovery".into()),
+            description: Some("The editing session: pages, highlights, text boxes set to fit, stamps repeated on every page, undo/redo, saves and journal recovery".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -250,7 +365,7 @@ impl Test for EditingTest {
     }
 
     fn state(&self) -> State {
-        State { pages: WIDTHS.iter().map(|&w| PageM { w, rot: 0, marks: 0 }).collect(), rewrite: false, undo: vec![], redo: vec![] }
+        State { pages: WIDTHS.iter().map(|&w| PageM { w, rot: 0, marks: 0, ..Default::default() }).collect(), rewrite: false, undo: vec![], redo: vec![] }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
@@ -262,6 +377,12 @@ impl Test for EditingTest {
             c.push(Choice::exact(Action::Highlight { page: i }).weight(2));
             if p.marks > 0 {
                 c.push(Choice::exact(Action::Unmark { page: i }));
+            }
+            c.push(Choice::exact(Action::TextBox { page: i, fit: true }));
+            c.push(Choice::exact(Action::TextBox { page: i, fit: false }));
+            c.push(Choice::exact(Action::Stamp { page: i }));
+            if p.stamps > 0 && n > 1 {
+                c.push(Choice::exact(Action::Repeat { page: i }));
             }
             if n > 1 {
                 c.push(Choice::exact(Action::Delete { page: i }));
@@ -305,6 +426,9 @@ impl Test for EditingTest {
                 s.rewrite = true;
             }
             Action::Highlight { page } => s.pages[*page].marks += 1,
+            Action::TextBox { page, .. } => s.pages[*page].boxes += 1,
+            Action::Stamp { page } => s.pages[*page].stamps += 1,
+            Action::Repeat { page } => s.pages.iter_mut().enumerate().filter(|(i, _)| i != page).for_each(|(_, p)| p.stamps += 1),
             Action::Unmark { page } => {
                 s.pages[*page].marks -= 1;
                 // Deleting an annotation removes data: an appended update would keep it.
@@ -342,6 +466,7 @@ impl Test for EditingTest {
         let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
         match (sent.decode::<Action>()?, reply) {
             (Action::Unmark { page }, Reply::NoHighlight) => Err(Failure::assert("unmark-finds-highlight", format!("page {page} shows no highlight"))),
+            (Action::Repeat { page }, Reply::NoStamp) => Err(Failure::assert("repeat-finds-stamp", format!("page {page} shows no stamp"))),
             (Action::SaveCopy { incremental }, Reply::Saved { mode, pages }) => {
                 expect_eq!("save-mode", mode, if incremental { "incremental" } else { "rewrite" });
                 if incremental {
@@ -373,6 +498,7 @@ impl Test for EditingTest {
         let expected: Vec<usize> = s.pages.iter().map(|p| p.marks).collect();
         expect_eq!("live-highlights", shown.marks, expected);
         expect_eq!("written-document", shown.written, s.pages);
+        shown.fits.map_err(|e| Failure::assert("text-boxes-fit", e))?;
         expect_eq!("history", shown.history, s.undo.len());
         expect_eq!("can-undo", shown.can_undo, !s.undo.is_empty());
         expect_eq!("can-redo", shown.can_redo, !s.redo.is_empty());

@@ -1715,7 +1715,7 @@ impl Run<'_> {
                 let border_color = m.get("border_color").and_then(Value::as_str).map(colour).transpose()?;
                 let fill_color = m.get("fill_color").or_else(|| m.get("fill")).and_then(Value::as_str).map(colour).transpose()?;
                 let font = self.mark_font(m)?;
-                Shape::FreeText { rect: m.get("rect").and_then(rect).ok_or("a text_box needs rect")?, size: m.get("font_size").and_then(Value::as_f64).unwrap_or(12.0).clamp(4.0, 144.0), align, border_color, fill_color, font }
+                Shape::FreeText { rect: m.get("rect").and_then(rect).ok_or("a text_box needs rect")?, size: m.get("font_size").and_then(Value::as_f64).unwrap_or(12.0).clamp(4.0, 144.0), align, border_color, fill_color, font, fit: false }
             }
             other => return Err(format!("no mark kind {other:?}: highlight, underline, strike, squiggly, note, ink, square, circle, caret, line, arrow, polygon, polyline or text_box")),
         };

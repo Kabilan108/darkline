@@ -601,6 +601,9 @@ pub struct AnnotateAddArgs {
     /// A text box's alignment: left, center or right.
     #[arg(long)]
     pub align: Option<String>,
+    /// A text box's words set to fit its rectangle: at its size, or smaller as its lines need.
+    #[arg(long)]
+    pub fit: bool,
     /// A line's ending: none, open_arrow, closed_arrow, square, circle, diamond, butt, slash.
     #[arg(long)]
     pub start_end: Option<String>,
@@ -1033,6 +1036,7 @@ fn shape_of(a: &AnnotateAddArgs) -> Result<Shape, Fail> {
                 border_color: a.border_color.as_deref().map(rgb).transpose()?.flatten(),
                 fill_color: a.fill.as_deref().map(rgb).transpose()?.flatten(),
                 font: font_spec(&a.font, &a.font_file, a.font_index)?,
+                fit: a.fit,
             }
         }
         other => return Err(Fail::usage(format!("--type `{other}` is not highlight, underline, strike, squiggly, note, ink, square, circle, line, arrow, polygon, polyline, caret or freetext"))),

@@ -765,14 +765,15 @@ fn table() -> Vec<Command> {
         item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(crate::edit::can_redo),
         separator("Edit").popup_only_(),
         item("Edit", msg::COPY, same("mod+c"), |s, _| s.copy()).popup_only_().when(copies_pages),
-        // An image on the page in view (edit/picture.rs). ⌘V reads the clipboard on purpose, so an
-        // image kept here pastes even when the system's clipboard reads back nothing; the browser
-        // serves ⌘V with its own paste event instead (Rune's root paste: no permission prompt). A
-        // focused field takes ⌘V first either way.
+        // A text box copied here (edit/text_box.rs), else an image on the page in view
+        // (edit/picture.rs). ⌘V reads the clipboard on purpose, so an image kept here pastes even
+        // when the system's clipboard reads back nothing; the browser serves ⌘V with its own paste
+        // event instead (Rune's root paste: no permission prompt). A focused field takes ⌘V first
+        // either way.
         #[cfg(not(target_arch = "wasm32"))]
-        item("Edit", msg::PASTE, same("mod+v"), crate::edit::picture::paste_command).popup_only_().when(crate::edit::picture::pastes),
+        item("Edit", msg::PASTE, same("mod+v"), crate::edit::text_box::paste_command).popup_only_().when(crate::edit::picture::pastes),
         #[cfg(target_arch = "wasm32")]
-        plain("Edit", msg::PASTE, crate::edit::picture::paste_command).popup_only_().system_(same("mod+v")).when(crate::edit::picture::pastes),
+        plain("Edit", msg::PASTE, crate::edit::text_box::paste_command).popup_only_().system_(same("mod+v")).when(crate::edit::picture::pastes),
         item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
         item("Edit", msg::TAKE_SNAPSHOT, per("ctrl+cmd+4", "ctrl+shift+a", "ctrl+shift+a"), |s, _| crate::snapshot::open(s)).after_("copy:").id_("take-snapshot").tool("snapshot", &crate::tools::SNAPSHOT).when(has_document).doc(),
         item("Edit", msg::SELECT_ALL, same("mod+a"), select_all).popup_only_().when(has_document),
@@ -1097,6 +1098,9 @@ fn table() -> Vec<Command> {
         key(Picked, msg::MARKUP_MOVE_UP, same("shift+up"), |s, _| crate::edit::markup::nudge(s, [0.0, -10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-up-far"),
         key(Picked, msg::MARKUP_MOVE_DOWN, same("shift+down"), |s, _| crate::edit::markup::nudge(s, [0.0, 10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-down-far"),
         key(Markup, msg::ADD_TEXT_BOX, same("enter"), |s, _| crate::edit::markup::place_in_view(s)).when(crate::edit::markup::boxing).instead(&["grid-open", "choose", "scan-next-page"]).id_("place-text-box"),
+        // A picked text box copied, to paste into this document or another (Edit ▸ Paste,
+        // edit/text_box.rs); a focused field keeps ⌘C.
+        key(Picked, msg::COPY, same("mod+c"), crate::edit::text_box::copy).when(crate::edit::text_box::copies).instead(&["copy"]).id_("copy-text-box"),
         // A stamp (or signature) picked: Option or Alt with the arrows resizes it, R turns one placed
         // here; one waiting to be placed goes in the middle with Return.
         key(Picked, msg::PICKED_GROW, same("alt+right, alt+up"), |s, _| crate::edit::stamping::grow(s, 1.05)).when(crate::edit::stamping::picked_movable).instead(&["forward", "previous-page", "outline-unfold-all"]).id_("picked-grow"),

@@ -850,7 +850,7 @@ impl EditDoc {
                     *fills = true;
                     level >= 2 && !changes.is_empty() && changes.iter().all(|change| change.is_fill())
                 }
-                Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::AddStamp { .. }
+                Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::AddStamp { .. } | Op::RepeatStamp { .. }
                 | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. }
                 | Op::AddSignature { .. } => level == 3,
                 Op::Group(ops) => ops.iter().all(|op| permitted(op, level, fills)),
