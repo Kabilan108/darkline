@@ -811,9 +811,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::scene3d::poll(s);
     // Its page scrolled away, its decode outlasting the poster's hold, a model opening by itself.
     changed |= crate::scene3d::frame(s, tx);
-    #[cfg(windows)]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
     {
         changed |= crate::ocr_models::news();
+    }
+    // The recogniser's models arrived: the pages in view that found none are asked for again now,
+    // not when the view next changes.
+    if crate::ocr::models_changed(s) {
+        changed |= tiles::sync(s);
     }
     while let Ok(o) = s.opened_rx.try_recv() {
         s.on_opened(o);

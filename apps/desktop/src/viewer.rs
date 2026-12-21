@@ -768,7 +768,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::edit::forms::pill(app));
     notes.extend(crate::scan::pill(app));
     notes.extend(crate::reading::images::pill(app));
-    #[cfg(windows)]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
     notes.extend(crate::ocr_models::pill());
     // An agent's pill is the lowest, an overlay of its own (it leaves fading: `agents::view::pill`).
     let agent = crate::agents::view::pill(app, k, foot);

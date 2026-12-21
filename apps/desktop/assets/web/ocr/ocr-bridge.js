@@ -14,11 +14,9 @@
 //   __readerOcrBase, __readerOcrManifest, __readerOcrWorkerUrl, __readerOcrWasmUrl,
 //   __readerOcrProfile.
 
-import { DEFAULT_MODEL_BASE, clearStorage, getStorageTier, hasFiles, loadFiles, packBytes, resolvePack, seedMemory } from "./ocr-storage.js";
+import { DEFAULT_MODEL_BASE, clearStorage, getStorageTier, hasFiles, loadFiles, resolvePack, seedMemory } from "./ocr-storage.js";
 
 const MIB = 1024 * 1024;
-/** What ocr_bg.wasm weighs when it hasn't been fetched yet (the release build is ~2.6 MB). */
-const WASM_ESTIMATE = 2_700_000;
 /** How long a P2 worker gets to stop before it is ended for a page in view. */
 const PREEMPT_MS = 250;
 /** A page's median time, times this, is the least a page may take before the watchdog ends it. */
@@ -140,12 +138,6 @@ export class OcrBridge {
     } finally {
       this.storageTier ??= await getStorageTier().catch(() => null);
     }
-  }
-
-  /** What a download of this pack will take: its files, and the module when that isn't known. */
-  async estimateDownloadBytes(pack = this.pack) {
-    const files = packBytes(this.packOptions(pack));
-    return files + (this.wasmBytes ?? WASM_ESTIMATE);
   }
 
   /** Compiles ocr_bg.wasm once: every worker after the first starts from the cached module. */

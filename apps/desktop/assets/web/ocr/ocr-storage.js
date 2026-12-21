@@ -51,11 +51,6 @@ export const MODEL_PACKS = {
   orientation: { det: pair(M.tinyDet, M.tinyDetYml), rec: pair(M.tinyRec, M.tinyRecYml), orientation: M.docOri },
 };
 
-/** Total uncompressed byte size of a resolved pack's files. */
-export function packBytes(options = {}) {
-  return resolvePack(options).files.reduce((sum, file) => sum + (file.bytes ?? 0), 0);
-}
-
 // Always derived from this module's own URL so the main thread (checkCached) and workers
 // (loadFile) agree on the exact same Cache Storage bucket name.
 const SCOPE = (() => {

@@ -1205,10 +1205,6 @@ recovery-some-apply = { $all ->
 ocr-preparing = Preparing text recognition (first run)…
 ocr-running = Recognising text…
 ocr-failed = Text in this page couldn’t be recognised
-# The browser: the pill that asks before text recognition first downloads; $size is its size (5.9 MB).
-ocr-web-consent = Download text recognition? Runs on this device. { $size }, once. Nothing from this document is sent.
-ocr-web-download = Download { $size }
-ocr-web-not-now = Not now
 # While it downloads, before its size is known; then with $loaded and $total, sizes (1.2 MB / 5.9 MB).
 ocr-web-downloading = Downloading text recognition
 ocr-web-downloading-size = Downloading text recognition { $loaded } / { $total }
@@ -1227,6 +1223,8 @@ ocr-web-save-failed = Couldn’t save searchable PDF
 ocr-web-find = Recognise text
 # File menu items (the browser): recognise every scanned page now; save a copy with the recognised text in it.
 ocr-recognize-all = Recognise all pages
+# The desktop's File menu: recognise the page in view again, whatever text it has (a screenshot on it, a damaged text layer).
+ocr-recognize-page = Recognise text on this page
 ocr-save-searchable = Save searchable PDF…
 # A link's address in a pill, when it won't be opened.
 link-not-opened = { $address } (not opened)
@@ -2872,6 +2870,8 @@ ocr-models-failed = Couldn’t download text recognition: { $reason }. Try again
 ocr-models-row-failed = Couldn’t download: { $reason }.
 ocr-models-offline = no internet connection
 ocr-models-stopped = the download stopped (curl { $code })
+# Linux: the models come over the system's curl, which isn't there.
+ocr-models-no-curl = curl isn’t installed
 ocr-models-damaged = a file arrived damaged
 
 ## Agents working in the window (OpenCode, and other apps through MCP).

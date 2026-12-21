@@ -1702,10 +1702,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(content),
-        )
-        // The browser's download offer, in flow below the pages: the pages' viewport shrinks by
-        // its height, so it never covers page content.
-        .children(crate::ocr_view::consent_row(s, k));
+        );
     let f = col()
         .key("frame")
         .grow(1.0)

@@ -532,6 +532,22 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+/// Text recognition's model files, empty, as crates/ocr/scripts/fetch-models.sh names them: the
+/// app finds them in place and fetches nothing (a trial never touches the network), and none
+/// loads, so on Linux there's no recogniser (macOS has Vision).
+fn placeholder_models(dir: &Path) -> PathBuf {
+    let models = dir.join("ocr-models");
+    for line in include_str!("../../crates/ocr/scripts/fetch-models.sh").lines() {
+        let mut w = line.strip_prefix("fetch PP-OCRv6_small_").unwrap_or_default().split_whitespace();
+        if let (Some(kind), Some(file)) = (w.next(), w.next()) {
+            let folder = models.join(format!("PP-OCRv6_small_{kind}"));
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(folder.join(file), b"");
+        }
+    }
+    models
+}
+
 fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     // Rune's folders (config, data, cache, state, logs) under this trial's own root, and pages on
     // the CPU. Both are read by the app while it starts, on this thread.
@@ -539,6 +555,7 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     unsafe {
         std::env::set_var("RUNE_DIRS_ROOT", dir.join("dirs"));
         std::env::set_var("READER_GPU", "0");
+        std::env::set_var("READER_OCR_MODELS", placeholder_models(&dir));
     }
     reader_desktop::init_headless_process();
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2745,6 +2762,7 @@ impl Test for SplitClip {
 
 mod image_paste;
 mod launch_prefs;
+mod ocr_page;
 mod outline_picks;
 mod page_frames;
 mod print_orientation;
@@ -2753,5 +2771,5 @@ mod signatures;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(print_orientation::Printing), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide)]
+    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(print_orientation::Printing), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide)]
 }

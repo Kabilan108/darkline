@@ -84,9 +84,13 @@ impl Engine for WindowsEngine {
 
     fn recognize(&self, image: ImageRef<'_>, options: &OcrOptions, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
         cancel.check()?;
+        let from = |tag: &str| OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(tag))?);
         let engine = match options.languages.iter().find_map(|l| recognizer_for(l)) {
-            Some(tag) => OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(tag)).map_err(platform)?),
-            None => OcrEngine::TryCreateFromUserProfileLanguages(),
+            Some(tag) => from(tag),
+            // The profile's languages, else the first installed recognizer: a profile whose
+            // languages have no OCR component (a Swedish display language, English's installed)
+            // makes the first fail though Windows can read the page.
+            None => OcrEngine::TryCreateFromUserProfileLanguages().or_else(|e| installed().first().map_or(Err(e), |tag| from(tag))),
         }
         .map_err(|_| OcrError::NoEngine("Windows has no OCR language installed for this request".into()))?;
         // Windows reads images up to MaxImageDimension a side: a larger one is averaged down by

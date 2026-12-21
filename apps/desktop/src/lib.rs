@@ -71,7 +71,8 @@ pub mod ocr;
 // The browser prompt's states, shared by every build (src/ocr_types.rs), and its pill.
 pub mod ocr_types;
 pub mod ocr_view;
-#[cfg(windows)]
+// Text recognition's models, fetched when a scan first needs them (Windows and Linux).
+#[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
 pub mod ocr_models;
 pub mod outline;
 pub mod own_menu;

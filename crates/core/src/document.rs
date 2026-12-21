@@ -618,7 +618,7 @@ impl Document {
         let mut analysis = analyze(size, &content);
         let mut tp = TextPage::from_glyphs(page, size, &content.glyphs);
         let images: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
-        let invisible: Vec<Rect> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| g.quad.bbox()).collect();
+        let invisible: Vec<(Rect, &str)> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| (g.quad.bbox(), g.text.as_str())).collect();
         self.inner.regions.lock().unwrap().insert(page, crate::ocr::plan(size, &tp, &images, &invisible));
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
@@ -744,7 +744,9 @@ impl Document {
 
     /// Recognise `page` (its [`Document::ocr_regions`], or all of it with `force`) and join the
     /// words to its text layer, so text, selection and search include them. Pages with nothing
-    /// to recognise get an empty result. Already-recognised pages return the stored result.
+    /// to recognise get an empty result. Already-recognised pages return the stored result, unless
+    /// `force` asks for the page again (another recogniser may read it better: Windows' own, then
+    /// PP-OCR once its models are here); the cache still answers for the same recogniser.
     pub fn recognize(&self, page: usize, r: &dyn Recognizer, params: OcrParams, cancel: &CancelToken) -> Result<Arc<OcrPage>> {
         self.recognize_cached(page, r, params, None, cancel)
     }
@@ -757,7 +759,7 @@ impl Document {
     pub fn recognize_cached(&self, page: usize, r: &dyn Recognizer, params: OcrParams, cache: Option<&crate::ocr::OcrCacheRef>, cancel: &CancelToken) -> Result<Arc<OcrPage>> {
         let cache = cache.filter(|_| !self.is_encrypted());
         if let Some(done) = self.ocr_page(page)
-            && (!params.force || done.regions.iter().any(|g| g.whole_page))
+            && !params.force
         {
             return Ok(done);
         }
@@ -819,7 +821,10 @@ impl Document {
         let out = Arc::new(out);
         self.inner.ocr.lock().unwrap().insert(page, out.clone());
         self.inner.text.lock().unwrap().pages.remove(&page);
-        self.inner.analysis.lock().unwrap().remove(&page);
+        // What the page draws is the same: only whether its text has recognised words changes.
+        if let Some(a) = self.inner.analysis.lock().unwrap().get_mut(&page) {
+            a.ocr = out.word_count() > 0;
+        }
         self.inner.index.invalidate(page);
         out
     }

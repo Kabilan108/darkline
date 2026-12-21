@@ -43,7 +43,8 @@ enum Event {
     Started(Key),
     Finished(Key, usize, f32),
     Nothing(Key),
-    Unavailable(Key, String),
+    /// With the models' generation (`ENGINE_GEN`) the recogniser was looked for in.
+    Unavailable(Key, String, u64),
     Failed(Key, String),
     Cancelled(Key),
 }
@@ -52,7 +53,13 @@ enum Event {
 struct Shared {
     queue: VecDeque<(Document, usize)>,
     wanted: HashSet<Key>,
-    running: Vec<(Key, CancelToken)>,
+    /// Each with its job's number: a page can be read by two workers at once (asked for while
+    /// automatic recognition reads it).
+    running: Vec<(Key, u64, CancelToken)>,
+    jobs: u64,
+    /// Pages the person asked to recognise whole (`recognize_page`), whatever text they have,
+    /// until they're done.
+    forced: HashSet<Key>,
 }
 
 /// Pages recognised at once. Two, though they cost memory: with Vision a second worker reads
@@ -84,7 +91,7 @@ impl Default for Ocr {
         let (tx, events) = channel();
         // One engine for both workers (built on first use), and the cache in the app's cache folder.
         let engine: Arc<Mutex<Option<Result<OcrEngine, String>>>> = Arc::default();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         crate::ocr_models::set_engine(engine.clone());
         let dir = crate::app::app_dirs().map(|d| d.cache().join("ocr"));
         let cache = dir.clone().map(|d| OcrCache::new(d, OcrCache::DEFAULT_MAX_BYTES));
@@ -136,7 +143,8 @@ impl Ocr {
         let mut sh = self.shared.0.lock().unwrap();
         sh.queue.retain(|(d, _)| d.id() != doc);
         sh.wanted.retain(|k| k.0 != doc);
-        for (k, c) in &sh.running {
+        sh.forced.retain(|k| k.0 != doc);
+        for (k, _, c) in &sh.running {
             if k.0 == doc {
                 c.cancel();
             }
@@ -180,7 +188,7 @@ fn shared_engine(engine: &Mutex<Option<Result<OcrEngine, String>>>) -> Result<Oc
     if let Some(Ok(e)) = slot.as_ref() {
         return Ok(e.clone());
     }
-    match OcrEngine::platform_default(bundled_models().as_deref(), Vec::new(), false).map_err(|e| e.to_string()) {
+    match OcrEngine::platform_default(models_dir().as_deref(), Vec::new(), false).map_err(|e| e.to_string()) {
         Ok(e) => {
             *slot = Some(Ok(e.clone()));
             Ok(e)
@@ -300,15 +308,18 @@ fn worker(
     let mut recognised = false;
     let trace = std::env::var_os(crate::brand::env_var("TRACE")).is_some();
     loop {
-        let (doc, page, cancel) = {
+        let (doc, page, force, job, cancel) = {
             let (lock, cv) = &*shared;
             let mut s = lock.lock().unwrap();
             loop {
                 if let Some((doc, page)) = s.queue.pop_front() {
                     if s.wanted.contains(&(doc.id(), page)) {
                         let cancel = CancelToken::new();
-                        s.running.push(((doc.id(), page), cancel.clone()));
-                        break (doc, page, cancel);
+                        s.jobs += 1;
+                        let job = s.jobs;
+                        s.running.push(((doc.id(), page), job, cancel.clone()));
+                        let force = s.forced.contains(&(doc.id(), page));
+                        break (doc, page, force, job, cancel);
                     }
                     let _ = tx.send(Event::Cancelled((doc.id(), page)));
                     continue;
@@ -331,15 +342,18 @@ fn worker(
             }
         };
         let key = (doc.id(), page);
-        let event = match doc.ocr_regions(page) {
-            Ok(r) if r.is_empty() => Event::Nothing(key),
-            Ok(_) => {
-                // Windows: PP-OCR's models come with the first scan that needs them.
-                #[cfg(windows)]
+        // Asked for, the whole page is recognised whatever text it has (`OcrParams::force`).
+        let params = OcrParams { force, ..OcrParams::default() };
+        let event = match if force { Ok(true) } else { doc.ocr_regions(page).map(|r| !r.is_empty()) } {
+            Ok(false) => Event::Nothing(key),
+            Ok(true) => {
+                // Windows and Linux: PP-OCR's models come with the first scan that needs them.
+                #[cfg(any(windows, target_os = "linux"))]
                 crate::ocr_models::needed();
                 // Without a recogniser the page isn't started (no "Recognising…" pill).
+                let generation = ENGINE_GEN.load(Ordering::Acquire);
                 match shared_engine(&engine) {
-                    Err(e) => Event::Unavailable(key, e),
+                    Err(e) => Event::Unavailable(key, e, generation),
                     Ok(engine) => {
                         recognised = true;
                         job_started.store(true, Ordering::Relaxed);
@@ -353,9 +367,9 @@ fn worker(
                         }
                         // One retry: a recogniser can fail once (the Neural Engine busy, memory
                         // pressure) and work the next time.
-                        let mut result = doc.recognize_cached(page, &engine, OcrParams::default(), cache.as_ref(), &cancel);
+                        let mut result = doc.recognize_cached(page, &engine, params, cache.as_ref(), &cancel);
                         if matches!(&result, Err(e) if e.kind != reader_core::ErrorKind::Cancelled) && !cancel.is_cancelled() {
-                            result = doc.recognize_cached(page, &engine, OcrParams::default(), cache.as_ref(), &cancel);
+                            result = doc.recognize_cached(page, &engine, params, cache.as_ref(), &cancel);
                         }
                         if let (Some(m), Ok(_)) = (&marker, &result) {
                             let _ = reader_core::private::dir(m.parent().unwrap_or(Path::new("."))).and_then(|_| reader_core::private::write(m, b""));
@@ -366,7 +380,7 @@ fn worker(
                         match result {
                             Ok(o) => Event::Finished(key, o.word_count(), o.ms),
                             Err(e) if e.kind == reader_core::ErrorKind::Cancelled => Event::Cancelled(key),
-                            Err(e) if e.kind == reader_core::ErrorKind::Unsupported => Event::Unavailable(key, e.to_string()),
+                            Err(e) if e.kind == reader_core::ErrorKind::Unsupported => Event::Unavailable(key, e.to_string(), generation),
                             Err(e) => Event::Failed(key, e.to_string()),
                         }
                     }
@@ -374,12 +388,20 @@ fn worker(
             }
             Err(e) => Event::Failed(key, e.to_string()),
         };
-        shared.0.lock().unwrap().running.retain(|(k, _)| *k != key);
+        {
+            let mut s = shared.0.lock().unwrap();
+            s.running.retain(|(_, j, _)| *j != job);
+            // Asked for once: read, it isn't forced again. Cancelled (scrolled away) or without a
+            // recogniser, it is when it comes back or the models do.
+            if force && !matches!(event, Event::Cancelled(_) | Event::Unavailable(..)) {
+                s.forced.remove(&key);
+            }
+        }
         match &event {
             // Cold path, always logged: the page shows as not recognised.
             Event::Failed(_, msg) => tracing::error!("OCR: page {} not recognised: {msg}", page + 1),
             // Once a launch: every scanned page would say the same.
-            Event::Unavailable(_, msg) if !UNAVAILABLE_LOGGED.swap(true, Ordering::Relaxed) => tracing::info!("OCR: no recogniser here, scans keep no text: {msg}"),
+            Event::Unavailable(_, msg, _) if !UNAVAILABLE_LOGGED.swap(true, Ordering::Relaxed) => tracing::info!("OCR: no recogniser here, scans keep no text: {msg}"),
             Event::Cancelled(_) if trace => eprintln!("trace: {:>7.1} ms OCR page {} cancelled", crate::app::process_ms(), page + 1),
             _ => {}
         }
@@ -420,16 +442,28 @@ pub(crate) fn trim_heap() {
     }
 }
 
-/// PP-OCR models shipped with the app, if any: inside the macOS bundle
-/// (`Contents/Resources/ocr-models`) or a Linux package (`<prefix>/share/<BUNDLE_ID>/ocr-models`,
-/// next to `<prefix>/bin`) or the ones the app fetched on Windows (`ocr-models` beside it, `ocr_models`);
-/// otherwise reader-ocr looks in `$READER_OCR_MODELS` or `~/.cache/reader-ocr/models`. On macOS
+/// Where PP-OCR models shipped with the app would be: beside it (where the app fetches them on
+/// Windows, `ocr_models`), inside the macOS bundle (`Contents/Resources/ocr-models`) or a Linux
+/// package (`<prefix>/share/<BUNDLE_ID>/ocr-models`, next to `<prefix>/bin`).
+pub(crate) fn bundled_dirs() -> Vec<PathBuf> {
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return Vec::new() };
+    let mut out = vec![dir.join("ocr-models")];
+    if let Some(root) = dir.parent() {
+        out.extend([root.join("Resources/ocr-models"), root.join("share").join(crate::brand::BUNDLE_ID).join("ocr-models")]);
+    }
+    out
+}
+
+/// The models the recogniser loads. On Windows and Linux the first folder that holds all of them
+/// (`ocr_models::found`: bundled, else reader-ocr's own, where Linux fetches them), so a bundle
+/// folder left empty or half-filled never hides a download; elsewhere a bundle's folder.
+/// `None`: reader-ocr looks in `$READER_OCR_MODELS` or `~/.cache/reader-ocr/models`. On macOS
 /// Apple Vision needs no models.
-fn bundled_models() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let root = dir.parent()?;
-    [dir.join("ocr-models"), root.join("Resources/ocr-models"), root.join("share").join(crate::brand::BUNDLE_ID).join("ocr-models")].into_iter().find(|d| d.is_dir())
+fn models_dir() -> Option<PathBuf> {
+    #[cfg(any(windows, target_os = "linux"))]
+    return crate::ocr_models::found();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    bundled_dirs().into_iter().find(|d| d.is_dir())
 }
 
 static WAKER: Mutex<Option<rune::Waker>> = Mutex::new(None);
@@ -443,6 +477,11 @@ pub fn wake() {
     if let Some(w) = WAKER.lock().unwrap().as_ref() {
         w();
     }
+}
+
+/// The models changed since the pages in view were last asked for (`visible` catches up).
+pub fn models_changed(s: &App) -> bool {
+    s.ocr.seen_engine_gen != ENGINE_GEN.load(Ordering::Acquire)
 }
 
 /// The recogniser's models arrived or changed: pages that found none try again.
@@ -460,7 +499,7 @@ pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
     let generation = ENGINE_GEN.load(Ordering::Acquire);
     if s.ocr.seen_engine_gen != generation {
         s.ocr.seen_engine_gen = generation;
-        s.ocr.state.retain(|_, st| *st != State::Unavailable);
+        s.ocr.state.retain(|_, st| !matches!(st, State::Unavailable | State::Failed));
     }
     let id = doc.id();
     let n = doc.page_count();
@@ -468,14 +507,16 @@ pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
     let (lock, cv) = &*s.ocr.shared;
     let mut sh = lock.lock().unwrap();
     sh.wanted = vis.clone().chain(near.iter().copied()).map(|p| (id, p)).collect();
-    for (k, c) in &sh.running {
+    for (k, _, c) in &sh.running {
         if !sh.wanted.contains(k) {
             c.cancel();
         }
     }
     let mut added = false;
-    // A page already analysed and known to need no OCR (it has a text layer) isn't queued.
-    let needs = |p: usize| doc.ocr_regions_known(p).is_none_or(|r| !r.is_empty());
+    // A page already analysed and known to need no OCR (it has a text layer) isn't queued, unless
+    // the person asked for it.
+    let forced = sh.forced.clone();
+    let needs = |p: usize| forced.contains(&(id, p)) || doc.ocr_regions_known(p).is_none_or(|r| !r.is_empty());
     for p in vis.clone().rev() {
         if let Entry::Vacant(e) = s.ocr.state.entry((id, p)) {
             if !needs(p) {
@@ -526,7 +567,12 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
             Event::Nothing(k) => {
                 s.ocr.state.insert(k, State::Nothing);
             }
-            Event::Unavailable(k, _) => {
+            // Looked for before the models arrived: asked for again, as `visible` does.
+            Event::Unavailable(k, _, generation) if generation != ENGINE_GEN.load(Ordering::Acquire) => {
+                s.ocr.state.remove(&k);
+                changed.push(k);
+            }
+            Event::Unavailable(k, _, _) => {
                 s.ocr.state.insert(k, State::Unavailable);
                 changed.push(k);
             }
@@ -545,6 +591,38 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
     changed
 }
 
+/// File ▸ Recognise text on this page: the page in view recognised whole, whatever text it has,
+/// which automatic recognition leaves alone (a screenshot on a text page, a text layer that reads
+/// as nonsense). Its words join the page's text as a scan's do.
+pub fn recognize_page(s: &mut App) {
+    let Some((doc, page)) = s.tab().and_then(|t| Some((t.doc.clone()?, t.view.vis.current))) else { return };
+    let key = (doc.id(), page);
+    // Being recognised already: automatic recognition reads whole pages too.
+    if s.ocr.state.get(&key) == Some(&State::Running) {
+        return;
+    }
+    {
+        let (lock, cv) = &*s.ocr.shared;
+        let mut sh = lock.lock().unwrap();
+        sh.forced.insert(key);
+        sh.wanted.insert(key);
+        sh.queue.retain(|(d, p)| (d.id(), *p) != key);
+        sh.queue.push_front((doc.clone(), page));
+        cv.notify_all();
+    }
+    s.ocr.state.insert(key, State::Queued);
+    #[cfg(any(windows, target_os = "linux"))]
+    crate::ocr_models::needed();
+    doc.hash_file_in_background();
+    wake();
+}
+
+/// The page in view draws an image (a scan, a screenshot): the only pages `recognize_page` is
+/// offered on, so text documents keep their menu as it was. Never reads a page itself.
+pub fn can_recognize_page(s: &App) -> bool {
+    s.tab().and_then(|t| t.doc.as_ref()?.cached_analysis(t.view.vis.current)).is_some_and(|a| a.images > 0)
+}
+
 // -------------------------------------------------------------------------------------------------
 // The browser build's prompt (src/ocr_web.rs). On a desktop, recognition is automatic and there is
 // nothing to ask: these keep the shared view and commands free of cfg branches.
@@ -555,8 +633,6 @@ pub fn web_prompt(_s: &App) -> Option<WebOcrPrompt> {
     None
 }
 
-pub fn accept_download(_s: &mut App) {}
-pub fn dismiss_download(_s: &mut App) {}
 pub fn cancel_download(_s: &mut App) {}
 pub fn cancel_batch(_s: &mut App) {}
 pub fn retry_error(_s: &mut App) {}

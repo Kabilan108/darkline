@@ -75,14 +75,19 @@ pub fn web_prompt(_s: &App) -> Option<WebOcrPrompt> {
     None
 }
 
-pub fn accept_download(_s: &mut App) {}
-pub fn dismiss_download(_s: &mut App) {}
 pub fn cancel_download(_s: &mut App) {}
 pub fn cancel_batch(_s: &mut App) {}
 pub fn retry_error(_s: &mut App) {}
 pub fn dismiss_error(_s: &mut App) {}
 pub fn toggle_error_details(_s: &mut App) {}
 pub fn recognize_all(_s: &mut App) {}
+pub fn recognize_page(_s: &mut App) {}
+pub fn models_changed(_s: &App) -> bool {
+    false
+}
+pub fn can_recognize_page(_s: &App) -> bool {
+    false
+}
 pub fn recognize_for_search(_s: &mut App) {}
 pub fn save_searchable_pdf(_s: &mut App, _tx: &mut rune::Tx) {}
 

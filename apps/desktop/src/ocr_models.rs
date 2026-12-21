@@ -1,11 +1,15 @@
-//! Text recognition's models on Windows (PP-OCRv6 small, 31 MB), fetched by the app the first time
-//! a scanned page needs them, or from Settings, rather than by the setup. Until they're here,
-//! Windows' own recognizer reads the page (reader-ocr's order). Each file comes from Anomaly's
-//! release service over Windows' own `curl.exe`, is checked against the SHA-256
-//! crates/ocr/scripts/fetch-models.sh pins (`build.rs`),
-//! and only then moved into place: beside the app (`ocr-models`, where `ocr::bundled_models` and the
-//! CLI look, and which uninstalling takes), or reader-ocr's own folder when the app's isn't writable.
+//! Text recognition's models on Windows and Linux (PP-OCRv6 small, 31 MB), fetched by the app the
+//! first time a scanned page needs them, or from Settings, rather than by the setup or the package.
+//! Until they're here, Windows' own recognizer reads the page (reader-ocr's order); Linux has none
+//! of its own. Each file comes from Anomaly's release service over the system's curl (Windows'
+//! own `curl.exe`), is checked against the SHA-256 crates/ocr/scripts/fetch-models.sh pins
+//! (`build.rs`), and only then moved into place. On Windows that's beside the app (`ocr-models`,
+//! where `ocr::bundled_dirs` and the CLI look, and which uninstalling takes), or reader-ocr's own
+//! folder when the app's isn't writable; on Linux always reader-ocr's own folder
+//! (`~/.cache/reader-ocr/models`): the app's is the package's, or a read-only AppImage.
+//! Models a package already carries (`<prefix>/share/<BUNDLE_ID>/ocr-models`) are used as they are.
 
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +23,7 @@ include!(concat!(env!("OUT_DIR"), "/ocr_models.rs"));
 
 /// The four files' bytes, for the percentage.
 const TOTAL: u64 = 31_191_354;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, PartialEq)]
@@ -57,10 +62,6 @@ pub fn set_engine(engine: Engine) {
     let _ = ENGINE.set(engine);
 }
 
-fn beside_app() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("ocr-models"))
-}
-
 /// reader-ocr's own folder. Asked of reader-ocr itself, so the app's download and the
 /// recogniser's lookup can never disagree on it.
 fn own_folder() -> PathBuf {
@@ -71,8 +72,19 @@ fn here(dir: &Path) -> bool {
     FILES.iter().all(|(model, file, _, _)| dir.join(model).join(file).is_file())
 }
 
+/// The first of `dirs` that holds every model file.
+fn first_with_models(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter().find(|d| here(d))
+}
+
+/// The folder the recogniser loads the models from: one the app or a package carries, else
+/// reader-ocr's own, whichever holds all of them first. `None` until they're here.
+pub fn found() -> Option<PathBuf> {
+    first_with_models(crate::ocr::bundled_dirs().into_iter().chain([own_folder()]))
+}
+
 pub fn status() -> Status {
-    STATUS.lock().unwrap().get_or_insert_with(|| if beside_app().is_some_and(|d| here(&d)) || here(&own_folder()) { Status::Ready } else { Status::Missing }).clone()
+    STATUS.lock().unwrap().get_or_insert_with(|| if found().is_some() { Status::Ready } else { Status::Missing }).clone()
 }
 
 /// A scanned page needs recognising: fetch the models if they're missing (not again after a
@@ -102,14 +114,18 @@ pub fn start() {
                 Ok(dir) => tracing::info!("text recognition's models fetched into {} in {:.1} s", dir.display(), t.elapsed().as_secs_f32()),
                 Err(e) => tracing::warn!("couldn't fetch text recognition's models: {e}"),
             }
+            let arrived = r.is_ok();
             *STATUS.lock().unwrap() = Some(match r {
                 Ok(_) => Status::Ready,
                 Err(e) => Status::Failed(e),
             });
-            if let Some(engine) = ENGINE.get() {
-                *engine.lock().unwrap() = None;
+            // Here: the recogniser is built again with them, and the pages that found none try again.
+            if arrived {
+                if let Some(engine) = ENGINE.get() {
+                    *engine.lock().unwrap() = None;
+                }
+                crate::ocr::notify_models_changed();
             }
-            crate::ocr::notify_models_changed();
             tell();
         });
     if let Err(e) = worker {
@@ -121,9 +137,10 @@ pub fn start() {
     }
 }
 
-/// Where the models go: beside the app when it can write there.
+/// Where the models go on Windows: beside the app when it can write there.
+#[cfg(windows)]
 fn target() -> PathBuf {
-    if let Some(dir) = beside_app()
+    if let Some(dir) = crate::ocr::bundled_dirs().into_iter().next()
         && std::fs::create_dir_all(&dir).is_ok()
         && std::fs::write(dir.join(".probe"), b"").is_ok()
     {
@@ -131,6 +148,20 @@ fn target() -> PathBuf {
         return dir;
     }
     own_folder()
+}
+
+/// Where the models go on Linux: reader-ocr's own folder, the user's.
+#[cfg(not(windows))]
+fn target() -> PathBuf {
+    own_folder()
+}
+
+/// The system's curl: Windows' own (System32, never one earlier on the PATH), else the PATH's.
+fn curl() -> PathBuf {
+    #[cfg(windows)]
+    return std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join(r"System32\curl.exe");
+    #[cfg(not(windows))]
+    PathBuf::from("curl")
 }
 
 /// curl's arguments to fetch `url` into `part`: over HTTPS only, redirects included; at most
@@ -145,7 +176,7 @@ fn curl_args(part: &Path, url: &str) -> Vec<std::ffi::OsString> {
 
 fn fetch() -> Result<PathBuf, String> {
     let dir = target();
-    let curl = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join(r"System32\curl.exe");
+    let curl = curl();
     let mut done = 0u64;
     for (model, file, sha, remote) in FILES {
         let to = dir.join(model).join(file);
@@ -154,14 +185,14 @@ fn fetch() -> Result<PathBuf, String> {
         }
         let part = to.with_file_name(format!("{file}.part"));
         let url = format!("{BASE}/{sha}/{remote}");
-        let mut child = std::process::Command::new(&curl)
-            .args(curl_args(&part, &url))
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", curl.display()))?;
+        let mut command = std::process::Command::new(&curl);
+        command.args(curl_args(&part, &url)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => t::ocr_models_no_curl().to_string(),
+            _ => format!("{}: {e}", curl.display()),
+        })?;
         let exit = loop {
             if let Some(exit) = child.try_wait().map_err(|e| e.to_string())? {
                 break exit;
@@ -213,6 +244,29 @@ mod tests {
         for (flag, value) in [("--proto", Some("=https")), ("--proto-redir", Some("=https")), ("--max-filesize", None), ("--max-time", None), ("--connect-timeout", None)] {
             assert!(has(flag, value), "{flag} {value:?} in {a:?}");
         }
+    }
+
+    /// A package's folder that's there but empty, or holds only some of the files, doesn't hide
+    /// the models fetched into reader-ocr's own (Linux), and a complete one is used as it is.
+    #[test]
+    fn the_models_load_from_the_first_folder_that_holds_them_all() {
+        let root = std::env::temp_dir().join(format!("reader-ocr-models-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fill = |dir: &std::path::Path, files: &[(&str, &str, &str, &str)]| {
+            for (model, file, _, _) in files {
+                std::fs::create_dir_all(dir.join(model)).unwrap();
+                std::fs::write(dir.join(model).join(file), b"").unwrap();
+            }
+        };
+        let (package, half, own) = (root.join("share/ocr-models"), root.join("half"), root.join("cache/models"));
+        std::fs::create_dir_all(&package).unwrap();
+        fill(&half, &super::FILES[..2]);
+        fill(&own, &super::FILES);
+        assert_eq!(super::first_with_models([package.clone(), half.clone(), own.clone()]), Some(own.clone()));
+        assert_eq!(super::first_with_models([package.clone(), half.clone()]), None);
+        fill(&package, &super::FILES);
+        assert_eq!(super::first_with_models([package.clone(), half, own]), Some(package));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The policy's On-device models: each file comes from Anomaly's release service over HTTPS,

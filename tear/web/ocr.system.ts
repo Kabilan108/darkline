@@ -5,7 +5,9 @@
  * trial tries has to keep the promises the page makes: a text PDF fetches nothing and starts no
  * worker; a page in view finishes before a batch; a cancelled job never comes back; a worker that
  * crashes or overruns is ended and replaced; a page past the memory high-water mark ends its
- * worker; and a corrupt or missing model is a typed failure you can retry.
+ * worker; a corrupt or missing model is a typed failure you can retry; and, as the app does, a
+ * scanned page downloads the models by itself (nothing to accept), while a download the person
+ * cancelled stays stopped until they ask again.
  *
  *   tear/web/run.sh --test web-ocr                      # the orders it can find
  *   tear/web/run.sh --test web-ocr --plant-bug          # and what they catch
@@ -60,6 +62,12 @@ const BUGS: Record<string, { why: string; from: string; to: string }> = {
     from: "  preempt(priority) {\n    if (priority > 0) return;",
     to: "  preempt(priority) {\n    return;",
   },
+  // The download's Cancel is the only say the person has now that nothing asks first.
+  "cancel-keeps-downloading": {
+    why: "cancelDownload forgets the download without stopping it",
+    from: "  cancelDownload() {\n    this.download?.abort();\n    this.download = null;\n  }",
+    to: "  cancelDownload() {\n    this.download = null;\n  }",
+  },
   // A cancelled job's late result must never be applied.
   "cancelled-jobs-still-return": {
     why: "a cancelled job's result is applied",
@@ -105,7 +113,18 @@ const t = {
     t.log.push({ type: "cached", value: t.cached });
     return t.cached;
   },
+  // A scanned page, as the app meets it (ocr_web.rs): the cache is checked, and models not kept
+  // yet download at once, with nothing to accept.
+  async scan() {
+    await t.checkCached();
+    if (!t.cached) t.prepare();
+    return true;
+  },
+  cancelDownload() { t.bridge.cancelDownload(); t.log.push({ type: "cancelDownload" }); return true; },
   prepare() {
+    t.prepared = false;
+    t.prepareError = null;
+    t.log.push({ type: "prepare" });
     t.bridge.prepare({ pack: "tiny", onProgress: ({ loaded, total }) => t.log.push({ type: "progress", loaded, total }) })
       .then(() => { t.prepared = true; t.log.push({ type: "prepared" }); },
             (error) => { t.prepareError = { code: error?.code ?? "error", message: String(error?.message ?? error) }; t.log.push({ type: "prepareFailed", code: t.prepareError.code }); });
@@ -137,8 +156,8 @@ const t = {
 window.__t = t;
 </script>`;
 
-type Mode = "zero" | "priority" | "cancel" | "crash" | "memory" | "models" | "corrupt" | "offline";
-const MODES: Mode[] = ["zero", "priority", "cancel", "crash", "memory", "models", "corrupt", "offline"];
+type Mode = "zero" | "priority" | "cancel" | "crash" | "memory" | "models" | "corrupt" | "offline" | "auto";
+const MODES: Mode[] = ["zero", "priority", "cancel", "crash", "memory", "models", "corrupt", "offline", "auto"];
 
 const PROFILES: Record<Mode, Record<string, number | boolean>> = {
   zero: {},
@@ -149,6 +168,7 @@ const PROFILES: Record<Mode, Record<string, number | boolean>> = {
   models: {},
   corrupt: {},
   offline: {},
+  auto: {},
 };
 
 const SCENARIOS: Record<Mode, string> = {
@@ -160,11 +180,14 @@ const SCENARIOS: Record<Mode, string> = {
   models: "models",
   corrupt: "corrupt",
   offline: "offline",
+  auto: "models",
 };
 
 type Do =
   | { kind: "reset"; scenario: string; profile: Record<string, number | boolean>; mode: Mode }
   | { kind: "checkCached" }
+  | { kind: "scan" }
+  | { kind: "cancelDownload" }
   | { kind: "prepare" }
   | { kind: "job"; id: number; priority: number }
   | { kind: "cancel"; id: number }
@@ -181,6 +204,7 @@ interface Entry {
   name?: string;
   loaded?: number;
   total?: number;
+  value?: boolean;
 }
 
 interface Stats {
@@ -202,6 +226,7 @@ interface Snap {
   prepared: boolean;
   prepareError: { code: string; message: string } | null;
   bridge: boolean;
+  download: boolean;
   busy: number;
 }
 
@@ -246,9 +271,12 @@ interface State {
   cancelSent: boolean;
   waited: boolean;
   sent: number[];
+  /** auto: the person cancelled the download, then asked again (Recognise text, Try again). */
+  stopped: boolean;
+  asked: boolean;
 }
 
-const MODEL_MODES: Mode[] = ["models", "corrupt", "offline"];
+const MODEL_MODES: Mode[] = ["models", "corrupt", "offline", "auto"];
 
 export default test<Act, State, { page: typeof page }, ["cdn"]>({
   id: "web-ocr",
@@ -258,7 +286,7 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
   hosts: { page },
   services: ["cdn"],
   links: { page: ["cdn"] },
-  state: () => ({ mode: null, doneModes: [], replied: 0, wrongServed: false, cancelSent: false, waited: false, sent: [] }),
+  state: () => ({ mode: null, doneModes: [], replied: 0, wrongServed: false, cancelSent: false, waited: false, sent: [], stopped: false, asked: false }),
   choices(w): Choice<Act>[] {
     const out: Choice<Act>[] = [];
     const snap = w.snapshots.page as Snap | undefined;
@@ -329,6 +357,15 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
       if (!has("queued", 30)) out.push(choice({ page: { kind: "job", id: 30, priority: 0 } }, 16));
       else if (has("result", 30) && !has("queued", 31)) out.push(choice({ page: { kind: "job", id: 31, priority: 0 } }, 16));
       finish(has("result", 31));
+    } else if (mode === "auto") {
+      if (!has("cached", undefined) && sentCount === 0) {
+        out.push(choice({ page: { kind: "scan" } }, 20));
+        return out;
+      }
+      // Cancelled while it comes, or not; asked again once the cancel has landed, or not yet.
+      if (snap?.download && !w.state.stopped) out.push(choice({ page: { kind: "cancelDownload" } }, 6));
+      if (w.state.stopped && !w.state.asked && snap?.prepareError?.code === "cancelled") out.push(choice({ page: { kind: "prepare" } }, 4));
+      finish(Boolean(snap?.prepared) || (w.state.stopped && !w.state.asked && snap?.prepareError?.code === "cancelled" && w.state.waited));
     } else if (MODEL_MODES.includes(mode)) {
       if (snap?.prepareError === null && snap?.prepared === false && sentCount === 0) out.push(choice({ page: { kind: "prepare" } }, 20));
       finish(Boolean(snap?.prepared) || snap?.prepareError !== null);
@@ -363,6 +400,15 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
         w.state.wrongServed = false;
         w.state.cancelSent = false;
         w.state.waited = false;
+        w.state.stopped = false;
+        w.state.asked = false;
+      } else if (action.page.kind === "cancelDownload") {
+        w.state.stopped = true;
+        w.state.cancelSent = true;
+        w.state.sent.push(-1);
+      } else if (action.page.kind === "prepare" && w.state.stopped) {
+        w.state.asked = true;
+        w.state.sent.push(-1);
       } else if (action.page.kind === "cancel") {
         w.state.cancelSent = true;
         w.state.sent.push(-1);
@@ -447,5 +493,12 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
       assert(w.state.replied > 0, "offline-after-a-request");
     }
     if (mode === "models" && snap.prepared) assert(w.state.replied > 0, "a-download-asks-the-host");
+    if (mode === "auto" && log.some((entry) => entry.type === "cached" && entry.value === false) && !w.state.stopped) {
+      assert(snap.download || snap.prepared || snap.prepareError !== null, "a-scan-downloads-the-models-by-itself");
+    }
+    if (mode === "auto" && w.state.stopped && !w.state.asked) {
+      assert(!snap.prepared, "a-cancelled-download-stays-stopped");
+      assert(!snap.download, "a-cancelled-download-is-let-go");
+    }
   },
 });

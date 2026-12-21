@@ -180,6 +180,10 @@ objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGC
 # Linux updates: the release key's signature over the release's SHA256SUMS (src/updater/linux.rs),
 # as Hex checks its Linux executables'.
 ed25519-dalek = { version = "3", default-features = false }
+# Text recognition's models (src/ocr_models.rs), as on Windows: checked against their SHA-256, and
+# put where reader-ocr reads them (`default_models_dir`).
+reader-ocr = { path = "../../crates/ocr" }
+sha2 = "0.11"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }

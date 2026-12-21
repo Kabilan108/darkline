@@ -1,12 +1,11 @@
 //! The browser build's side of text recognition: the states its prompt shows and the errors it can
 //! report, shared by every build so the view and the commands need no `cfg` of their own.
 
-/// What the browser build says about text recognition when it needs the person: to download the
-/// models, how far it is, what it is recognising, or what went wrong.
+/// What the browser build says about text recognition: how far the models' download is (it
+/// starts by itself on the first scanned page, as on the desktop), what it is recognising, or
+/// what went wrong.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WebOcrPrompt {
-    /// The models aren't here yet; `bytes` is the download.
-    Consent { bytes: u64 },
     Downloading { loaded: u64, total: u64 },
     /// A batch (Recognise All, a save or a search), `done` pages of `total`.
     Batch { done: usize, total: usize, saving: bool },

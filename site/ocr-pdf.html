@@ -82,7 +82,7 @@
           "name": "Does the browser app load the models every time?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. The models are not part of the app. They are downloaded only after you agree, checked, and kept in your browser for later."
+            "text": "No. The models are not part of the app. They are downloaded the first time you view a scanned page, checked, and kept in your browser for later. A PDF that has its own text downloads nothing."
           }
         },
         {
@@ -90,7 +90,7 @@
           "name": "Where do the models come from?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "From Anomaly’s release server. Each file is checked against its SHA256 hash before use. macOS and iOS need no models, and on Linux you install them yourself."
+            "text": "From Anomaly’s release server. Each file is checked against its SHA256 hash before use. macOS and iOS need no models, and on Linux the models your package includes are used as they are."
           }
         }
       ]
@@ -188,9 +188,9 @@ pre .c{color:var(--soft);}
       <dl class="list">
         <div><dt>macOS and iOS</dt><dd>Apple Vision, part of the system. Nothing to download.</dd></div>
         <div><dt>Windows</dt><dd>Windows’ own text recognition at first, then Darkline’s models, downloaded once (about 31 MB) the first time you view a scanned page.</dd></div>
-        <div><dt>Linux</dt><dd>Darkline’s models, only if you install them yourself. Nothing is downloaded.</dd></div>
+        <div><dt>Linux</dt><dd>Darkline’s models, downloaded once (about 31 MB) the first time you view a scanned page, unless your package includes them.</dd></div>
         <div><dt>Android</dt><dd>Darkline’s models, downloaded once the first time you scan with the camera.</dd></div>
-        <div><dt>Browser</dt><dd>A separate worker in the tab. Its models are downloaded only after you agree, then kept for use offline.</dd></div>
+        <div><dt>Browser</dt><dd>A separate worker in the tab. Its models are downloaded once, the first time you view a scanned page, then kept for use offline. You can cancel the download.</dd></div>
       </dl>
       <p>Darkline’s models are open PaddleOCR models. They come from Anomaly’s release server, each file is checked against its SHA256 hash, and Darkline never fetches models from anywhere else.</p>
     </section>
@@ -220,9 +220,9 @@ darkline scan -o archive.pdf</code></pre>
       <h3>Are my scans uploaded?</h3>
       <p>No. Text recognition runs on your device, in the app or in the browser tab. Only the models are downloaded, once, on the platforms that need them.</p>
       <h3>Does the browser app load the models every time?</h3>
-      <p>No. The models are not part of the app. They are downloaded only after you agree, checked, and kept in your browser for later.</p>
+      <p>No. The models are not part of the app. They are downloaded the first time you view a scanned page, checked, and kept in your browser for later. A PDF that has its own text downloads nothing.</p>
       <h3>Where do the models come from?</h3>
-      <p>From Anomaly’s release server. Each file is checked against its SHA256 hash before use. macOS and iOS need no models, and on Linux you install them yourself.</p>
+      <p>From Anomaly’s release server. Each file is checked against its SHA256 hash before use. macOS and iOS need no models, and on Linux the models your package includes are used as they are.</p>
     </section>
   </div>
 </main>

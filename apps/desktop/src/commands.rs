@@ -43,6 +43,8 @@ enum Needs {
     Quit,
     /// The browser's text recognition, asked for (src/ocr_web.rs); a desktop's is automatic.
     WebOcr,
+    /// A desktop's own text recognition (src/ocr.rs), for a page the person asks to recognise.
+    NativeOcr,
     /// The browser's Google Drive files (src/drive).
     Drive,
 }
@@ -56,6 +58,7 @@ impl Needs {
             Needs::Agents => cfg!(feature = "agents"),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
             Needs::WebOcr => cfg!(all(not(feature = "ocr-native"), target_arch = "wasm32")),
+            Needs::NativeOcr => cfg!(feature = "ocr-native"),
             Needs::Drive => cfg!(target_arch = "wasm32"),
         }
     }
@@ -713,6 +716,9 @@ fn table() -> Vec<Command> {
         // The browser's text recognition, which waits to be asked (src/ocr_web.rs).
         plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).doc().needs(Needs::WebOcr),
         plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).doc().needs(Needs::WebOcr),
+        // A desktop's recognition is automatic, for scans; this reads the page in view whole when
+        // it draws an image, whatever text it has (a screenshot, a text layer that reads as nonsense).
+        plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).when(crate::ocr::can_recognize_page).doc().needs(Needs::NativeOcr),
         separator("File"),
         plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
         plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).tool("encrypt", &ic::LOCK),

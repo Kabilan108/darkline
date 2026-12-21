@@ -107,20 +107,43 @@ const SCAN_MAX_TEXT: f32 = 0.10;
 /// A page with this many of its own characters beside its images (a caption, a heading, a
 /// paragraph next to a screenshot) has a text layer.
 const TEXT_BESIDE_IMAGES: usize = 20;
-/// Glyphs drawn invisibly (render mode 3) over a page's images: this many or more is an OCR
-/// layer a scanner or archive already added, which is used as it is.
-const LAYER_MIN_GLYPHS: usize = 5;
+/// Glyphs drawn invisibly (render mode 3) over a page's images, readable and outnumbering broken
+/// ones: this many or more is an OCR layer a scanner or archive already added, which is used as
+/// it is. As many as make a text layer beside images: fewer is a stamp ("Scanned", "Page 1") over
+/// the picture of the page, not its words.
+const LAYER_MIN_GLYPHS: usize = TEXT_BESIDE_IMAGES;
+
+/// Whether a character is text to search and copy: not U+FFFD, a control, a noncharacter or a
+/// private-use code point, which is what a font without a usable ToUnicode map gives its glyphs.
+fn readable(c: char) -> bool {
+    let u = c as u32;
+    !(c == '\u{FFFD}' || c.is_control() || matches!(u, 0xE000..=0xF8FF | 0xF_0000..=0x10_FFFF | 0xFDD0..=0xFDEF) || u & 0xFFFE == 0xFFFE)
+}
+
+/// A glyph of the page's own that is text: not synthetic, readable, not a space.
+fn usable(c: &TextChar) -> bool {
+    !c.synthetic && !c.c.is_whitespace() && readable(c.c)
+}
+
+/// A word of the page's own that reads as one, as `plan` counts a layer: more letters and digits
+/// than broken glyphs (a comma left mapped in a word of private-use glyphs isn't one).
+fn readable_word(chars: &[TextChar]) -> bool {
+    let words = chars.iter().filter(|c| usable(c) && c.c.is_alphanumeric()).count();
+    let broken = chars.iter().filter(|c| !c.synthetic && !readable(c.c)).count();
+    words > broken
+}
 
 /// What automatic OCR recognises on a page: the whole page when it needs it, nothing otherwise.
 ///
 /// A page needs it when it is mostly image (images cover more than half of it), has no usable
 /// text of its own (under 20 characters beside its images, and glyphs over them covering under
 /// 10% of their area: none, or a stamp or page number on the picture) and no OCR layer already
-/// (fewer than 5 invisible glyphs over its images).
+/// (fewer than 20 readable invisible glyphs over its images, or more broken than readable ones:
+/// U+FFFD, controls, private-use code points). Broken glyphs aren't text of its own either.
 /// Born-digital pages, with a text layer, are never recognised automatically, figures and
 /// screenshots on them included; `OcrParams::force` recognises a whole page on request.
-/// `invisible`: glyph boxes drawn in render mode 3.
-pub fn plan(size: Size, text: &TextPage, images: &[Rect], invisible: &[Rect]) -> Vec<OcrRegion> {
+/// `invisible`: the boxes and text of glyphs drawn in render mode 3.
+pub fn plan(size: Size, text: &TextPage, images: &[Rect], invisible: &[(Rect, &str)]) -> Vec<OcrRegion> {
     let page = Rect::new(0.0, 0.0, size.w, size.h);
     // Merge overlapping image placements (a picture drawn as strips, a mask under an image).
     let mut rects: Vec<Rect> = Vec::new();
@@ -137,9 +160,17 @@ pub fn plan(size: Size, text: &TextPage, images: &[Rect], invisible: &[Rect]) ->
     }
     // The page's own glyphs over its images (invisible ones count too: an OCR layer is text).
     let in_images = |g: &Rect| rects.iter().map(|r| g.intersect(r).area()).sum::<f32>();
-    let own: f32 = text.chars.iter().filter(|c| !c.synthetic).map(|c| in_images(&c.quad.bbox())).sum();
-    let beside = text.chars.iter().filter(|c| !c.synthetic && !c.c.is_whitespace() && !rects.iter().any(|r| r.contains(c.quad.bbox().center()))).count();
-    let layered = invisible.iter().filter(|g| rects.iter().any(|r| r.contains(g.center()))).count() >= LAYER_MIN_GLYPHS;
+    let own: f32 = text.chars.iter().filter(|c| usable(c)).map(|c| in_images(&c.quad.bbox())).sum();
+    let beside = text.chars.iter().filter(|c| usable(c) && !rects.iter().any(|r| r.contains(c.quad.bbox().center()))).count();
+    let (mut words, mut broken) = (0, 0);
+    for (_, t) in invisible.iter().filter(|(g, _)| rects.iter().any(|r| r.contains(g.center()))) {
+        if !t.chars().all(readable) {
+            broken += 1;
+        } else if t.chars().any(char::is_alphanumeric) {
+            words += 1;
+        }
+    }
+    let layered = words >= LAYER_MIN_GLYPHS && words > broken;
     if layered || beside >= TEXT_BESIDE_IMAGES || own >= SCAN_MAX_TEXT * image_area {
         return Vec::new();
     }
@@ -171,13 +202,15 @@ impl TextPage {
 
     /// This page's text with OCR words joined in:
     /// - OCR words that overlap the page's own words (IoU > 0.5) or whose middle falls on one
-    ///   of its glyphs are dropped, so live text over an image isn't doubled;
+    ///   of its glyphs are dropped, so live text over an image isn't doubled; spaces, broken
+    ///   glyphs (U+FFFD, private-use: a layer without a usable ToUnicode map) and words mostly
+    ///   made of them don't count, as they are no text the words would double;
     /// - each OCR block goes into reading order where it sits: before the first native line
     ///   that starts below its top and overlaps it horizontally (else the first line below it,
     ///   else the end).
     pub fn with_ocr(&self, ocr: &OcrPage) -> TextPage {
-        let native_words: Vec<Rect> = self.words.iter().map(|w| w.bbox).collect();
-        let glyphs: Vec<Rect> = self.chars.iter().filter(|c| !c.synthetic).map(|c| c.quad.bbox()).collect();
+        let native_words: Vec<Rect> = self.words.iter().filter(|w| readable_word(&self.chars[w.chars.clone()])).map(|w| w.bbox).collect();
+        let glyphs: Vec<Rect> = self.chars.iter().filter(|c| usable(c)).map(|c| c.quad.bbox()).collect();
         let lines: Vec<OcrLine> = ocr
             .lines
             .iter()

@@ -1,6 +1,6 @@
-//! The browser build's text recognition prompt (`ocr::web_prompt`): the download offer as an
-//! in-flow bar at the frame's foot, and a pill for how far a download or a batch is and what went
-//! wrong. Every build has it; only the browser's `web_prompt` ever returns one.
+//! The browser build's text recognition prompt (`ocr::web_prompt`): a pill for how far the models'
+//! download (which starts by itself on the first scanned page) or a batch is, and what went wrong.
+//! Every build has it; only the browser's `web_prompt` ever returns one.
 
 use crate::app::App;
 use crate::chrome::{Details, Failed, TNUM};
@@ -9,55 +9,10 @@ use reader_i18n::t;
 use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-/// The download offer as an in-flow bar at the foot of the frame (`chrome::frame`), so it shrinks
-/// the page's viewport instead of covering the foot of a page.
-pub fn consent_row(s: &App, k: &Kit) -> Option<El> {
-    match crate::ocr::web_prompt(s)? {
-        WebOcrPrompt::Consent { bytes } => Some(consent_row_el(bytes, k)),
-        _ => None,
-    }
-}
-
-/// `consent_row`'s bar, from the download's size alone (the layout test builds it this way).
-fn consent_row_el(bytes: u64, k: &Kit) -> El {
-    let shown = crate::edit::document::size_text(bytes);
-    let label = t::ocr_web_consent(&shown);
-    let lead = words(label.clone(), k);
-    let trail = row()
-        .gap(6.0)
-        .center_y()
-        .shrink_by(0.0)
-        .child(Button::new(t::ocr_web_download(&shown)).variant(ButtonVariant::Submit).control_size(ControlSize::Small).on_press(crate::ocr::accept_download).build(k).key("ocr-web-download"))
-        .child(Button::new(t::ocr_web_not_now()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Small).on_press(crate::ocr::dismiss_download).build(k).key("ocr-web-not-now"));
-    col()
-        .key("ocr-web-consent")
-        .role("region")
-        .label(label)
-        .w_full()
-        .min_h(crate::chrome::ROW_H)
-        .fill(k.c.bg_base)
-        .child(el().w_full().h(1.0).fill(k.c.border_muted))
-        .child(
-            row()
-                .w_full()
-                .min_h(crate::chrome::ROW_H - 1.0)
-                .px(12.0)
-                .py(4.0)
-                .gaps(4.0, 8.0)
-                .center_y()
-                .justify_between()
-                .flex_wrap()
-                .child(lead)
-                .child(trail),
-        )
-}
-
-/// The prompt's pill, for the viewer's pill row (`chrome::pills`' `below`). The download offer
-/// is the frame's row instead (`consent_row`): it must not cover a page.
+/// The prompt's pill, for the viewer's pill row (`chrome::pills`' `below`).
 pub fn pill(prompt: WebOcrPrompt, k: &Kit) -> Option<El> {
     let size = crate::edit::document::size_text;
     Some(match prompt {
-        WebOcrPrompt::Consent { .. } => return None,
         WebOcrPrompt::Downloading { loaded, total } => {
             let label = if total > 0 { t::ocr_web_downloading_size(size(loaded.min(total)), size(total)) } else { t::ocr_web_downloading().to_string() };
             let share = if total > 0 { loaded as f32 / total as f32 } else { 0.0 };
@@ -133,56 +88,41 @@ mod tests {
     use super::*;
     use rune::{Cx, Env, Runtime};
 
-    /// A frame-like column: the pages grow into what the foot bar leaves, as `chrome::frame` lays
-    /// them out.
-    fn layout(bytes: u64, size: (f32, f32)) -> Runtime<u64> {
-        fn view(bytes: &u64, _: &mut Cx<u64>) -> El {
+    /// The pill row over the pages, as `viewer::pane` stacks it at the pages' foot.
+    fn layout(prompt: WebOcrPrompt, size: (f32, f32)) -> Runtime<WebOcrPrompt> {
+        fn view(prompt: &WebOcrPrompt, _: &mut Cx<WebOcrPrompt>) -> El {
             let k = crate::chrome::kit(false);
-            col().w_full().h_full().child(
-                col()
-                    .key("frame-clip")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .child(col().key("document").w_full().grow(1.0).min_h(0.0).child(el().key("page").w_full().grow(1.0).fill(k.c.bg_deep)))
-                    .child(consent_row_el(*bytes, k)),
-            )
+            col().w_full().h_full().justify_end().pb(12.0).children(pill(prompt.clone(), k))
         }
-        let mut rt = Runtime::new(bytes, view, size, Env::new(false, 1.0));
+        let mut rt = Runtime::new(prompt, view, size, Env::new(false, 1.0));
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
         rt
     }
 
-    fn rect(rt: &Runtime<u64>, key: &str) -> [f32; 4] {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map_or_else(|| panic!("{key} is laid out"), |e| e.rect)
-    }
-
-    fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
-        a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
-    }
-
-    /// The offer's bar sits below the pages and never over them, on a desktop window and a narrow
-    /// phone: its buttons are inside it, apart, and in the accessibility tree.
+    /// The download's pill (its Cancel the only say the person has, now that nothing asks first)
+    /// and the error pill's fix keep their buttons whole and inside the window, on a phone and a
+    /// desktop window, with their details open too.
     #[test]
-    fn the_download_offer_is_an_in_flow_bar_below_the_pages() {
-        for size in [(1280.0, 800.0), (360.0, 780.0)] {
-            let rt = layout(5_700_000, size);
-            let page = rect(&rt, "document");
-            let row = rect(&rt, "ocr-web-consent");
-            let download = rect(&rt, "ocr-web-download");
-            let not_now = rect(&rt, "ocr-web-not-now");
-            assert!(page[3] > 0.0, "{size:?}: the pages have no height ({page:?})");
-            assert!(row[1] >= page[1] + page[3] - 0.01, "{size:?}: the offer ({row:?}) overlaps the page's foot ({page:?})");
-            assert!(row[3] >= crate::chrome::ROW_H - 0.01 && row[1] + row[3] <= size.1 + 0.01, "{size:?}: the offer ({row:?}) isn't a bar at the frame's foot ({size:?})");
-            for (name, b) in [("Download", download), ("Not now", not_now)] {
-                assert!(b[2] > 0.0 && b[3] > 0.0, "{size:?}: {name} has no size ({b:?})");
-                assert!(b[0] >= row[0] && b[0] + b[2] <= row[0] + row[2] && b[1] >= row[1] && b[1] + b[3] <= row[1] + row[3], "{size:?}: {name} ({b:?}) is outside the bar ({row:?})");
-            }
-            assert!(!overlaps(download, not_now), "{size:?}: the buttons overlap ({download:?}, {not_now:?})");
-            let tree = rt.accessibility_json().to_string();
-            for key in ["ocr-web-consent", "ocr-web-download", "ocr-web-not-now"] {
-                assert!(tree.contains(&format!("\"key\":\"{key}\"")), "{size:?}: {key} is missing from the accessibility tree: {tree}");
+    fn the_download_and_error_pills_keep_their_buttons_in_the_window() {
+        let error = |details_open| WebOcrPrompt::Error { kind: WebOcrErrorKind::DownloadOffline, detail: "NetworkError when attempting to fetch resource.".into(), details_open };
+        let cases = [
+            (WebOcrPrompt::Downloading { loaded: 1_200_000, total: 5_700_000 }, &["ocr-web-downloading-cancel"][..]),
+            (WebOcrPrompt::Batch { done: 3, total: 120, saving: false }, &["ocr-web-batch-cancel"][..]),
+            (error(false), &["ocr-web-retry", "ocr-web-error-details", "ocr-web-error-close"][..]),
+            (error(true), &["ocr-web-retry", "ocr-web-error-details", "ocr-web-error-close"][..]),
+        ];
+        for size in [(360.0, 780.0), (640.0, 700.0), (1280.0, 800.0)] {
+            for (prompt, keys) in &cases {
+                let rt = layout(prompt.clone(), size);
+                let mut seen: Vec<[f32; 4]> = Vec::new();
+                for key in *keys {
+                    let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(*key)).map_or_else(|| panic!("{size:?} {prompt:?}: {key} is laid out"), |e| e.rect);
+                    assert!(r[2] > 0.0 && r[3] > 0.0, "{size:?} {prompt:?}: {key} has no size ({r:?})");
+                    assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= size.0 + 0.01 && r[1] + r[3] <= size.1 + 0.01, "{size:?} {prompt:?}: {key} ({r:?}) leaves the window");
+                    assert!(!seen.iter().any(|o| r[0] < o[0] + o[2] && o[0] < r[0] + r[2] && r[1] < o[1] + o[3] && o[1] < r[1] + r[3]), "{size:?} {prompt:?}: {key} ({r:?}) overlaps another button");
+                    seen.push(r);
+                }
             }
         }
     }
