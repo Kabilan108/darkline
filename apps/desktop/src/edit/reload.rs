@@ -94,6 +94,11 @@ impl Reload {
             s.edit.ol.applied = None;
             s.edit.fm.hover = None;
         }
+        // The outline rows picked on this tab name its old entries, in view or behind.
+        if s.edit.ol.pick_tab == Some(tab_id) {
+            s.edit.ol.picks.clear();
+            s.edit.ol.anchor = None;
+        }
         if s.edit.fm.focus.is_some_and(|f| f.0 == tab_id) {
             s.edit.fm.focus = None;
             s.edit.fm.choosing = false;

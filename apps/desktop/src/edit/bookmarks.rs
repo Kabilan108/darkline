@@ -26,6 +26,11 @@ pub struct State {
     /// The `(tab_id, outline_row)` last revealed in the outline sidebar (using the visible row's
     /// stable outline index so folding/unfolding other branches never yanks the scroll position).
     pub last_revealed: Option<(u64, u32)>,
+    /// Rows picked together with Ctrl (⌘) or Shift, as file managers do (empty: just `selected`),
+    /// where a Shift run starts, and the tab they were picked on (`crate::outline::picks`).
+    pub picks: std::collections::BTreeSet<usize>,
+    pub anchor: Option<usize>,
+    pub pick_tab: Option<u64>,
     /// The row being renamed, and what is typed.
     pub renaming: Option<usize>,
     pub name: TextEdit,
@@ -53,6 +58,9 @@ impl Default for State {
             selected: None,
             selected_at: None,
             last_revealed: None,
+            picks: Default::default(),
+            anchor: None,
+            pick_tab: None,
             renaming: None,
             name: TextEdit::default(),
             preview: None,
@@ -288,10 +296,20 @@ pub fn rename_cancel(s: &mut App) {
     s.mark_dirty();
 }
 
+/// Delete the picked rows (with their children), or the one row `target` names, as one edit:
+/// one undo brings them all back.
 pub fn delete(s: &mut App) {
-    let Some(i) = target(s) else { return };
+    let picks: Vec<usize> = crate::outline::picks(s).iter().copied().collect();
+    let rows = if picks.is_empty() { target(s).into_iter().collect() } else { picks };
+    let Some(&i) = rows.first() else { return };
     let Some(mut items) = entries(s) else { return };
-    if outline::remove(&mut items, i).is_some() {
+    // Last first, so the rows above keep their places; a child goes before its parent, so a
+    // parent picked with its child takes out only what's left of it.
+    let mut removed = false;
+    for &r in rows.iter().rev() {
+        removed |= outline::remove(&mut items, r).is_some();
+    }
+    if removed {
         let n = outline::flatten(&items).len();
         commit(s, items, (n > 0).then(|| i.min(n - 1)));
     }
@@ -320,6 +338,23 @@ pub fn drop_row(s: &mut App, from: usize, to: usize) {
     let (shown, rows) = (&t.ov.shown, &t.outline);
     let at = |i: usize| shown.get(i).map(|&r| r as usize);
     let Some(f) = at(from) else { return };
+    // A picked row takes the others picked with it, as file managers drag their selection.
+    let picks = crate::outline::picks(s);
+    if picks.len() > 1 && picks.contains(&f) {
+        let moved: Vec<usize> = picks.iter().copied().collect();
+        let (above, below) = if to > from { (at(to), at(to + 1)) } else { (to.checked_sub(1).and_then(at), at(to)) };
+        let Some(mut items) = entries(s) else { return };
+        if let Some(rows) = outline::move_rows_between(&mut items, &moved, above, below) {
+            let landed = rows.iter().find(|(r, _)| *r == f).map(|&(_, to)| to);
+            commit(s, items, landed);
+            // Still picked where they landed.
+            let id = s.tab().map(|t| t.id);
+            let ol = &mut s.edit.ol;
+            ol.picks = moved.iter().filter_map(|m| rows.iter().find(|(r, _)| r == m).map(|&(_, to)| to)).collect();
+            (ol.anchor, ol.pick_tab) = (landed, id);
+        }
+        return;
+    }
     let under = shown[from + 1..].iter().take_while(|&&r| rows[r as usize].depth > rows[f].depth).count();
     if to > from && to <= from + under {
         return;
@@ -333,11 +368,54 @@ pub fn drop_row(s: &mut App, from: usize, to: usize) {
 
 /// Point the picked bookmark at the view.
 pub fn retarget(s: &mut App) {
-    let (Some(i), Some((page, top))) = (target(s), view(s)) else { return };
+    if let Some(i) = target(s) {
+        retarget_row(s, i);
+    }
+}
+
+fn retarget_row(s: &mut App, i: usize) {
+    let Some((page, top)) = view(s) else { return };
     let Some(mut items) = entries(s) else { return };
     let Some(e) = outline::path(&items, i).and_then(|p| outline::at_mut(&mut items, &p)) else { return };
     e.target = Target::Page(View { page, left: None, top: Some(top as f64), zoom: None });
     commit(s, items, Some(i));
+}
+
+/// A row's right-click menu (the Menu key's and Shift+F10's too). On one of several rows picked it
+/// acts on them all; another row is picked first, alone, as Finder and Explorer pick it, without
+/// going to it.
+pub fn row_menu(s: &mut App, r: usize, p: rune::PointerPress) {
+    use crate::own_menu::{Item, Rows};
+    let picks = crate::outline::picks(s);
+    let n = picks.len();
+    let many = n > 1 && picks.contains(&r);
+    if !many {
+        crate::outline::pick_one(s, r);
+        select(s, Some(r));
+        s.mark_dirty();
+    }
+    let rows = if many {
+        Rows::new().item(Item::new("delete", t::delete_bookmarks(n as u64)).shortcut_of("delete-bookmark").danger()).done()
+    } else {
+        Rows::new()
+            .item(Item::new("rename", t::rename_bookmark()).shortcut_of("rename-bookmark"))
+            .item(Item::new("retarget", t::set_bookmark_to_current_view()))
+            .group()
+            .item(Item::new("delete", t::delete_bookmark()).shortcut_of("delete-bookmark").danger())
+            .done()
+    };
+    crate::own_menu::open(s, t::outline(), rows, p, move |s, picked, _| match picked {
+        "rename" => rename(s, r),
+        "retarget" => retarget_row(s, r),
+        // The rows the menu was opened for, even if the view moved since (the pin expires).
+        "delete" if many => delete(s),
+        "delete" => {
+            crate::outline::pick_one(s, r);
+            select(s, Some(r));
+            delete(s);
+        }
+        _ => {}
+    });
 }
 
 /// Make an outline, from the contents pages' links when they're clearly there, else the
@@ -530,5 +608,5 @@ pub fn fold(s: &mut App, open: bool, all: bool) {
 
 /// A bookmark to act on: one picked, or the one the reader is in.
 pub fn has_bookmark(s: &App) -> bool {
-    s.tab().is_some_and(|t| t.doc.is_some()) && target(s).is_some() && preview(s).is_none()
+    s.tab().is_some_and(|t| t.doc.is_some()) && (target(s).is_some() || !crate::outline::picks(s).is_empty()) && preview(s).is_none()
 }

@@ -283,6 +283,11 @@ sync-scrolling = Синхронная прокрутка
 match-pages = Синхронизировать страницы
 rename-bookmark = Переименовать закладку
 delete-bookmark = Удалить закладку
+delete-bookmarks = { $count ->
+    [one] Удалить { $count } закладку
+    [few] Удалить { $count } закладки
+   *[other] Удалить { $count } закладок
+}
 set-bookmark-to-current-view = Установить закладку на текущий вид
 indent-bookmark = Увеличить отступ
 outdent-bookmark = Уменьшить отступ
@@ -1820,6 +1825,8 @@ fold-or-parent = Свернуть или перейти к родителю
 unfold-or-child = Развернуть или перейти к первому вложенному
 fold-all-inside = Свернуть всё внутри
 unfold-all-inside = Развернуть всё внутри
+add-entry-above = Добавить предыдущий пункт
+add-entry-below = Добавить следующий пункт
 delete-selected = Удалить выбранное
 remove-last-mark = Убрать последнюю пометку
 previous-choice = Предыдущий вариант

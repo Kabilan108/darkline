@@ -288,6 +288,10 @@ sync-scrolling = Sincronizar rolagem
 match-pages = Igualar páginas
 rename-bookmark = Renomear favorito
 delete-bookmark = Apagar favorito
+delete-bookmarks = { $count ->
+    [one] Apagar { $count } favorito
+   *[other] Apagar { $count } favoritos
+}
 set-bookmark-to-current-view = Definir favorito para a visualização atual
 indent-bookmark = Recuar favorito
 outdent-bookmark = Retirar recuo do favorito
@@ -1796,6 +1800,8 @@ fold-or-parent = Recolher, ou ir para o item acima
 unfold-or-child = Expandir, ou ir para o primeiro item dentro
 fold-all-inside = Recolher tudo dentro
 unfold-all-inside = Expandir tudo dentro
+add-entry-above = Adicionar o item anterior
+add-entry-below = Adicionar o próximo item
 delete-selected = Apagar a seleção
 remove-last-mark = Remover a última marca
 previous-choice = Opção anterior

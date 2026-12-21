@@ -1061,6 +1061,8 @@ fn table() -> Vec<Command> {
         key(Outline, msg::UNFOLD_OR_CHILD, same("right"), |s, _| bookmarks::fold(s, true, false)).id_("outline-unfold"),
         key(Outline, msg::FOLD_ALL_INSIDE, same("alt+left"), |s, _| bookmarks::fold(s, false, true)).instead(&["back"]).id_("outline-fold-all"),
         key(Outline, msg::UNFOLD_ALL_INSIDE, same("alt+right"), |s, _| bookmarks::fold(s, true, true)).instead(&["forward"]).id_("outline-unfold-all"),
+        key(Outline, msg::ADD_ENTRY_ABOVE, same("shift+up"), |s, tx| crate::outline::extend(s, tx, false)).id_("outline-extend-up"),
+        key(Outline, msg::ADD_ENTRY_BELOW, same("shift+down"), |s, tx| crate::outline::extend(s, tx, true)).id_("outline-extend-down"),
         // What's picked on the page, and the tools.
         key(TextEdit, msg::SELECTION_MENU, per("", "shift+f10, contextmenu", "shift+f10, contextmenu"), |s, _| crate::edit::markup::typing_menu_from_keys(s)).when(crate::edit::text_box::typing).listed().menu_key().instead(&["selection-menu", "picked-menu"]).id_("text-box-menu"),
         key(Picked, msg::SELECTION_MENU, per("", "shift+f10, contextmenu", "shift+f10, contextmenu"), |s, _| crate::edit::markup::menu_from_keys(s)).listed().menu_key().instead(&["selection-menu"]).id_("picked-menu"),

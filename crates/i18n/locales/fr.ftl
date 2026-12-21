@@ -288,6 +288,10 @@ sync-scrolling = Synchroniser le défilement
 match-pages = Aligner les pages
 rename-bookmark = Renommer le signet
 delete-bookmark = Supprimer le signet
+delete-bookmarks = { $count ->
+    [one] Supprimer { $count } signet
+   *[other] Supprimer { $count } signets
+}
 set-bookmark-to-current-view = Définir le signet sur la vue actuelle
 indent-bookmark = Indenter le signet
 outdent-bookmark = Désindenter le signet
@@ -1796,6 +1800,8 @@ fold-or-parent = Replier, ou aller au parent
 unfold-or-child = Déplier, ou aller au premier enfant
 fold-all-inside = Tout replier à l’intérieur
 unfold-all-inside = Tout déplier à l’intérieur
+add-entry-above = Ajouter l’entrée précédente
+add-entry-below = Ajouter l’entrée suivante
 delete-selected = Supprimer la sélection
 remove-last-mark = Retirer la dernière marque
 previous-choice = Choix précédent

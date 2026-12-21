@@ -499,6 +499,11 @@ match-pages = Match pages
 rename-bookmark = Rename bookmark
 # Bookmarks menu item.
 delete-bookmark = Delete bookmark
+# Right-click menu on several picked outline entries: deletes them all; $count is how many.
+delete-bookmarks = { $count ->
+    [one] Delete { $count } bookmark
+   *[other] Delete { $count } bookmarks
+}
 # Bookmarks menu item: points the bookmark at the page and place in view now.
 set-bookmark-to-current-view = Set bookmark to current view
 # Bookmarks menu item: makes the bookmark a child of the one above.
@@ -3249,6 +3254,9 @@ fold-or-parent = Fold, or go to the parent
 unfold-or-child = Unfold, or go to the first child
 fold-all-inside = Fold everything inside
 unfold-all-inside = Unfold everything inside
+# The outline with the keyboard on it: Shift+Up and Shift+Down pick the entry above or below as well.
+add-entry-above = Add the entry above
+add-entry-below = Add the entry below
 delete-selected = Delete what’s selected
 remove-last-mark = Remove the last mark
 previous-choice = Previous choice

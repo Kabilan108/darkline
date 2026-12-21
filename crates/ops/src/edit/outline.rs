@@ -357,6 +357,76 @@ pub fn move_between(items: &mut Vec<Entry>, from: usize, above: Option<usize>, b
     Some(flat_of(items, &to))
 }
 
+/// A drop of several rows at once, as `move_between` drops one: rows `from` (any order), each
+/// with its children, land together in their order where `above` and `below` say. A row under
+/// another one moved goes with it rather than on its own. Returns each moved row's row before and
+/// after, children included; none when they'd land inside one of them (a cycle).
+pub fn move_rows_between(items: &mut Vec<Entry>, from: &[usize], above: Option<usize>, below: Option<usize>) -> Option<Vec<(usize, usize)>> {
+    let n = flatten(items).len();
+    let mut rows: Vec<usize> = from.iter().copied().filter(|&r| r < n).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    // Each moved subtree: its first row and how many rows it is.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for r in rows {
+        if spans.last().is_some_and(|&(s, k)| r < s + k) {
+            continue;
+        }
+        let p = path(items, r)?;
+        spans.push((r, 1 + rows_under(at_mut(items, &p)?)));
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    let inside = |r: usize| spans.iter().any(|&(s, k)| r >= s && r < s + k);
+    // Where they go, in the tree as it is: a list (by its parent's path) and a place in it.
+    let first_child = match (above, below) {
+        (Some(a), Some(b)) => path(items, b)?.len() > path(items, a)?.len(),
+        _ => false,
+    };
+    let (parent, at): (Option<usize>, usize) = match above {
+        None => (None, 0),
+        Some(a) if first_child => (Some(a), 0),
+        Some(a) => {
+            let ap = path(items, a)?;
+            let parent = (ap.len() > 1).then(|| flat_of(items, &ap[..ap.len() - 1]));
+            (parent, ap[ap.len() - 1] + 1)
+        }
+    };
+    if parent.is_some_and(inside) {
+        return None;
+    }
+    // A stand-in marks the place while the rows come out (each row after it moves down one).
+    let mut mp = match parent {
+        None => Vec::new(),
+        Some(p) => path(items, p)?,
+    };
+    let list = if mp.is_empty() { &mut *items } else { &mut at_mut(items, &mp)?.children };
+    let at = at.min(list.len());
+    list.insert(at, Entry::default());
+    mp.push(at);
+    let mark = flat_of(items, &mp);
+    let shifted: Vec<(usize, usize)> = spans.iter().map(|&(s, k)| (if s >= mark { s + 1 } else { s }, k)).collect();
+    let mut taken = Vec::with_capacity(shifted.len());
+    for &(s, _) in shifted.iter().rev() {
+        taken.push(remove(items, s)?);
+    }
+    taken.reverse();
+    // The marker's row now: less every moved row above it.
+    let mark = mark - shifted.iter().filter(|&&(s, _)| s < mark).map(|&(_, k)| k).sum::<usize>();
+    let mp = path(items, mark)?;
+    let i = *mp.last()?;
+    siblings_mut(items, &mp)?.splice(i..=i, taken);
+    let mut moved = Vec::new();
+    let mut ep = mp;
+    for (j, &(s, k)) in spans.iter().enumerate() {
+        *ep.last_mut()? = i + j;
+        let to = flat_of(items, &ep);
+        moved.extend((0..k).map(|d| (s + d, to + d)));
+    }
+    Some(moved)
+}
+
 /// The row of the entry at `path`.
 fn flat_of(items: &[Entry], path: &[usize]) -> usize {
     let mut row = 0;

@@ -288,6 +288,10 @@ sync-scrolling = Sincronizar desplazamiento
 match-pages = Igualar páginas
 rename-bookmark = Renombrar marcador
 delete-bookmark = Eliminar marcador
+delete-bookmarks = { $count ->
+    [one] Eliminar { $count } marcador
+   *[other] Eliminar { $count } marcadores
+}
 set-bookmark-to-current-view = Definir marcador en la vista actual
 indent-bookmark = Sangrar marcador
 outdent-bookmark = Reducir sangría del marcador
@@ -1795,6 +1799,8 @@ fold-or-parent = Contraer, o ir al superior
 unfold-or-child = Expandir, o ir al primer hijo
 fold-all-inside = Contraer todo lo de dentro
 unfold-all-inside = Expandir todo lo de dentro
+add-entry-above = Añadir la entrada anterior
+add-entry-below = Añadir la entrada siguiente
 delete-selected = Eliminar la selección
 remove-last-mark = Quitar la última marca
 previous-choice = Opción anterior

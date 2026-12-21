@@ -1417,13 +1417,14 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
             let page = item.page;
-            let go = move |s: &mut App, _tx: &mut Tx| crate::outline::activate(s, r);
-            // The picked entry, or the one it's folded into.
-            let picked = bookmarks::target(s).and_then(|p| tab.ov.listed_at(p));
+            let go = move |s: &mut App, tx: &mut Tx| crate::outline::press(s, r, tx.mods());
+            let menu = move |s: &mut App, p: PointerPress, _: &mut Tx| bookmarks::row_menu(s, r, p);
+            // The picked entries, else the one picked or it's folded into.
+            let picked = crate::outline::picked(s, r, bookmarks::target(s).and_then(|p| tab.ov.listed_at(p)) == Some(i));
             if tab.ov.filtering() {
-                return filtered_row(tab, r, picked == Some(i), k, dark).on_press(go).key(format!("o{i}"));
+                return filtered_row(tab, r, picked, k, dark).on_press(go).on_secondary_press(menu).key(format!("o{i}"));
             }
-            let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked == Some(i)).on_select(go);
+            let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked).on_select(go);
             if tab.ov.nested {
                 row_ = row_.avatar(disclosure(tab, r, k));
             }
@@ -1435,7 +1436,12 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
                 row_ = row_.renaming(&s.edit.ol.name, |s: &mut App| &mut s.edit.ol.name, |s: &mut App, _: &mut Tx| bookmarks::rename_commit(s), |s: &mut App, _: &mut Tx| bookmarks::rename_cancel(s));
             } else {
                 row_ = row_
-                    .on_double_click(move |s: &mut App, _: &mut Tx| bookmarks::rename(s, r))
+                    // A double-click with Ctrl (⌘) or Shift held picks twice; it renames nothing.
+                    .on_double_click(move |s: &mut App, tx: &mut Tx| {
+                        if !tx.mods().cmd && !tx.mods().shift {
+                            bookmarks::rename(s, r);
+                        }
+                    })
                     .reorder(&s.edit.ol.reorder, i, tab.ov.shown.len(), |s: &mut App| &mut s.edit.ol.reorder, bookmarks::drop_row);
             }
             let el = row_.build(k).key(format!("o{i}"));
@@ -1446,7 +1452,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
                     }
                 })
             } else {
-                el
+                el.on_secondary_press(menu)
             }
         },
     );
@@ -1993,6 +1999,169 @@ mod tests {
         let (cx, cy) = rt.find("empty-canvas").expect("canvas");
         click(&mut rt, cx, cy);
         assert_eq!(rt.state.edit.ol.renaming, None, "clicking away must close bookmark rename");
+    }
+
+    /// #448: outline entries picked together as file managers pick them, through the real rows:
+    /// Ctrl (⌘) toggles one without going to it, Shift picks the run of rows listed (never one
+    /// folded into a closed entry), Esc goes back to one, a right-click keeps the rows picked and
+    /// offers to delete them all, Delete takes a parent picked with its child in one undoable
+    /// edit, a drag moves every row picked, and another tab has picks of its own.
+    #[test]
+    fn outline_entries_picked_together_as_file_managers_pick() {
+        use reader_ops::edit::outline::{Entry, Target, View as Dest};
+        use rune::{Mods, PhysicalInput};
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            let k = kit(false);
+            row().w_full().h_full().on_key_preview(crate::keymap::dispatch).children(sidebar(s, k, false)).child(el().key("empty-canvas").grow(1.0).h_full())
+        }
+        let entry = |title: &str, page: usize, children: Vec<Entry>| Entry { title: title.into(), target: Target::Page(Dest { page, left: None, top: None, zoom: None }), open: true, children, ..Default::default() };
+        let mut app = test_app_with_outline();
+        // Rows 0 Intro, 1 Part, 2 and 3 its A and B, 4 End.
+        let items = vec![entry("Intro", 0, vec![]), entry("Part", 1, vec![entry("A", 1, vec![]), entry("B", 2, vec![])]), entry("End", 2, vec![])];
+        assert!(crate::edit::apply(&mut app, reader_ops::edit::Op::SetOutline { items }).is_some());
+        let mut rt = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.on_key = Some(crate::keymap::after);
+        rt.frame(0.0);
+        let titles = |rt: &rune::Runtime<App>| rt.state.tab().unwrap().outline.iter().map(|r| format!("{}{}", " ".repeat(r.depth), r.title)).collect::<Vec<_>>();
+        let picks = |rt: &rune::Runtime<App>| crate::outline::picks(&rt.state).iter().copied().collect::<Vec<_>>();
+        let page = |rt: &rune::Runtime<App>| rt.state.tab().unwrap().view.vis.current;
+        let primary = if cfg!(target_os = "macos") { Mods { cmd: true, ..Mods::default() } } else { Mods { cmd: true, ctrl: true, ..Mods::default() } };
+        let shift = Mods { shift: true, ..Mods::default() };
+        let press = |rt: &mut rune::Runtime<App>, listed: usize, mods: Mods| {
+            rt.physical_with_fallback(PhysicalInput::Modifiers(mods), None);
+            let (x, y) = rt.find(&format!("o{listed}")).expect("outline row");
+            click(rt, x, y);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(Mods::default()), None);
+        };
+        let right = |rt: &mut rune::Runtime<App>, listed: usize| {
+            let (x, y) = rt.find(&format!("o{listed}")).expect("outline row");
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(1.0 / 60.0);
+            let ids = rt.state.own_menu.as_ref().map(|m| m.item_ids().into_iter().map(String::from).collect::<Vec<_>>()).unwrap_or_default();
+            rt.state.own_menu = None;
+            ids
+        };
+        let fold = |rt: &mut rune::Runtime<App>, r: usize, open: bool| {
+            rt.update(|s, _| crate::outline::set(s, r, open, false));
+            rt.frame(1.0 / 60.0);
+        };
+
+        // A plain click goes; Ctrl adds the next row without going, and takes one away.
+        press(&mut rt, 0, Mods::default());
+        assert_eq!((page(&rt), picks(&rt)), (0, Vec::<usize>::new()));
+        press(&mut rt, 1, primary);
+        assert_eq!((page(&rt), picks(&rt)), (0, vec![0, 1]), "Ctrl adds Part to Intro and stays on the page");
+        press(&mut rt, 0, primary);
+        assert_eq!(picks(&rt), vec![1], "Ctrl again takes Intro away, Part stays");
+        // Shift: the run from the row last pressed (Intro), then only the rows listed.
+        press(&mut rt, 4, shift);
+        assert_eq!(picks(&rt), vec![0, 1, 2, 3, 4]);
+        fold(&mut rt, 1, false);
+        assert_eq!(picks(&rt), vec![0, 1, 4], "rows folded away are picked no more");
+        press(&mut rt, 1, shift);
+        assert_eq!(picks(&rt), vec![0, 1], "Shift replaces the run from the same anchor");
+        press(&mut rt, 2, shift);
+        assert_eq!(picks(&rt), vec![0, 1, 4], "a run over a closed entry leaves out what's folded in it");
+        assert_eq!(page(&rt), 0, "picking never moved the view");
+        // Esc: back to the one highlighted, the row pressed last.
+        press_key(&mut rt, rune::Key::Escape);
+        assert_eq!((picks(&rt), crate::edit::bookmarks::target(&rt.state)), (Vec::<usize>::new(), Some(4)));
+
+        // A right-click on a picked row keeps them all and offers to delete them; on another row
+        // it picks that one alone, without going to it.
+        press(&mut rt, 0, primary);
+        assert_eq!(picks(&rt), vec![0, 4]);
+        assert_eq!(right(&mut rt, 0), ["delete"]);
+        assert_eq!(picks(&rt), vec![0, 4], "a right-click on a picked row keeps the rows picked");
+        assert_eq!(right(&mut rt, 1), ["rename", "retarget", "delete"]);
+        assert_eq!((picks(&rt), crate::edit::bookmarks::target(&rt.state), page(&rt)), (Vec::<usize>::new(), Some(1), 0));
+
+        // Another tab: picks of its own, none of this one's.
+        press(&mut rt, 0, primary);
+        assert_eq!(picks(&rt), vec![0, 1]);
+        let mut other = test_app_with_outline().tabs.remove(0);
+        other.id = 2;
+        rt.state.tabs.push(other);
+        rt.state.active = 1;
+        rt.frame(1.0 / 60.0);
+        assert_eq!(picks(&rt), Vec::<usize>::new(), "another tab's rows are other entries");
+        rt.state.tabs.pop();
+        rt.state.active = 0;
+        rt.frame(1.0 / 60.0);
+        assert_eq!(picks(&rt), vec![0, 1]);
+
+        // Delete: Part picked with its child A, and End, as one edit; one undo brings all back.
+        fold(&mut rt, 1, true);
+        let all = titles(&rt);
+        press(&mut rt, 1, Mods::default());
+        press(&mut rt, 2, primary);
+        press(&mut rt, 4, primary);
+        assert_eq!(picks(&rt), vec![1, 2, 4]);
+        press_key(&mut rt, rune::Key::Delete);
+        assert_eq!(titles(&rt), ["Intro"]);
+        rt.update(|s, _| crate::edit::undo(s));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), all, "one undo brings every row back");
+        assert_eq!(picks(&rt), Vec::<usize>::new(), "after the undo the rows are other entries");
+
+        // A drag of one row picked moves them all; a child picked with its parent goes inside it.
+        press(&mut rt, 1, Mods::default());
+        press(&mut rt, 2, primary);
+        assert_eq!(picks(&rt), vec![1, 2]);
+        rt.update(|s, _| crate::edit::bookmarks::drop_row(s, 2, 0));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), ["Part", " A", " B", "Intro", "End"]);
+        assert_eq!(picks(&rt), vec![0, 1], "still picked where they landed");
+        // Into a row being moved: refused, nothing changes.
+        rt.update(|s, _| crate::edit::bookmarks::drop_row(s, 0, 1));
+        assert_eq!(titles(&rt), ["Part", " A", " B", "Intro", "End"]);
+        // Rows apart land together after the row dropped on, in their order.
+        press(&mut rt, 0, Mods::default());
+        press(&mut rt, 3, primary);
+        assert_eq!(picks(&rt), vec![0, 3]);
+        rt.update(|s, _| crate::edit::bookmarks::drop_row(s, 0, 4));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), ["End", "Part", " A", " B", "Intro"]);
+        assert_eq!(picks(&rt), vec![1, 4]);
+        rt.update(|s, _| crate::edit::undo(s));
+        rt.update(|s, _| crate::edit::undo(s));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), all);
+        // The keyboard: ↓ goes to the next row; ⇧↓ and ⇧↑ grow and shrink the run without going.
+        press(&mut rt, 0, Mods::default());
+        let key = |rt: &mut rune::Runtime<App>, k: rune::Key, mods: Mods| {
+            rt.physical_with_fallback(PhysicalInput::Modifiers(mods), None);
+            rt.key(rune::KeyEvent { key: k, mods });
+            rt.frame(1.0 / 60.0);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(Mods::default()), None);
+        };
+        key(&mut rt, rune::Key::Down, Mods::default());
+        assert_eq!((picks(&rt), page(&rt)), (Vec::<usize>::new(), 1));
+        key(&mut rt, rune::Key::Down, shift);
+        key(&mut rt, rune::Key::Down, shift);
+        assert_eq!((picks(&rt), page(&rt)), (vec![1, 2, 3], 1));
+        key(&mut rt, rune::Key::Up, shift);
+        assert_eq!((picks(&rt), page(&rt)), (vec![1, 2], 1));
+        key(&mut rt, rune::Key::Down, Mods::default());
+        assert_eq!((picks(&rt), crate::edit::bookmarks::target(&rt.state)), (Vec::<usize>::new(), Some(3)), "↓ goes on from the run's end, one row again");
+        // The entry highlighted folded into a closed one: Ctrl adds to the closed one, as listed.
+        press(&mut rt, 2, Mods::default());
+        fold(&mut rt, 1, false);
+        press(&mut rt, 2, primary);
+        assert_eq!(picks(&rt), vec![1, 4], "the closed entry shown highlighted, never A inside it");
+        // A Shift run from an anchor folded away starts at the closed entry it's in.
+        fold(&mut rt, 1, true);
+        press(&mut rt, 2, Mods::default());
+        fold(&mut rt, 1, false);
+        press(&mut rt, 2, shift);
+        assert_eq!(picks(&rt), vec![1, 4]);
+        // Once the highlight follows the page, a run starts from there.
+        press_key(&mut rt, rune::Key::Escape);
+        rt.update(|s, _| s.go_to_page(0, None));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, 2, shift);
+        assert_eq!(picks(&rt), vec![0, 1, 4], "from Intro, the page's entry, not A clicked before");
     }
 
     /// #476: a clicked outline entry used to stay highlighted wherever the reader went next.

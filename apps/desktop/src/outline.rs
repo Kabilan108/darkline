@@ -205,6 +205,7 @@ pub fn activate(s: &mut App, r: usize) {
     let Some(tab) = s.tab() else { return };
     let Some(row) = tab.outline.get(r) else { return };
     let (page, top, action) = (row.page, row.top, row.action.clone());
+    pick_one(s, r);
     if let Some(LinkTarget::SetOcgState(action)) = action
         && let Some(doc) = s.tab().and_then(|t| t.doc.clone())
     {
@@ -223,6 +224,107 @@ pub fn activate(s: &mut App, r: usize) {
     // tracking as soon as the user navigates away.
     crate::edit::bookmarks::select(s, Some(r));
     s.mark_dirty();
+}
+
+/// A press on row `r`: alone, to its destination; Ctrl (⌘ on macOS) adds it to the rows picked
+/// or takes it away, Shift picks the listed run from the anchor (with Ctrl, adding the run),
+/// neither moving the view (as the page thumbnails pick). Only listed rows are picked: an entry
+/// folded into a closed one or filtered out never is.
+pub fn press(s: &mut App, r: usize, mods: rune::Mods) {
+    if !mods.cmd && !mods.shift {
+        return activate(s, r);
+    }
+    let Some(t) = s.tab() else { return };
+    // From the entry highlighted now as the list shows it: the one clicked or the current page's,
+    // or the closed entry it's folded into.
+    let shown = |p: usize| t.ov.listed_at(p).map(|i| t.ov.shown[i] as usize);
+    let from = crate::edit::bookmarks::target(s).and_then(shown);
+    // The anchor as listed too: one folded away runs from the closed entry it's in.
+    let anchor = anchor(s).and_then(shown).or(from).unwrap_or(r);
+    let mut picks = picks(s).clone();
+    if picks.is_empty() {
+        picks.extend(from);
+    }
+    if mods.shift {
+        let (lo, hi) = (anchor.min(r), anchor.max(r));
+        let run = t.ov.shown.iter().map(|&x| x as usize).filter(|x| (lo..=hi).contains(x));
+        if mods.cmd { picks.extend(run) } else { picks = run.collect() }
+    } else if !picks.remove(&r) {
+        picks.insert(r);
+    }
+    let row = if picks.contains(&r) { Some(r) } else { picks.last().copied() };
+    let (id, anchor) = (t.id, if mods.shift { anchor } else { r });
+    let ol = &mut s.edit.ol;
+    (ol.picks, ol.anchor, ol.pick_tab) = (picks, Some(anchor), Some(id));
+    crate::edit::bookmarks::select(s, row);
+    s.mark_dirty();
+}
+
+/// ⇧↑ and ⇧↓ on the outline: the run from the anchor to the listed row above or below the one
+/// pressed last, as a Shift-click there picks it, the keyboard with it.
+pub fn extend(s: &mut App, tx: &mut rune::Tx, down: bool) {
+    let Some(t) = s.tab() else { return };
+    let Some(end) = crate::edit::bookmarks::target(s).and_then(|p| t.ov.listed_at(p)) else { return };
+    let Some(to) = (if down { end.checked_add(1) } else { end.checked_sub(1) }) else { return };
+    let Some(r) = t.ov.shown.get(to).map(|&r| r as usize) else { return };
+    press(s, r, rune::Mods { shift: true, ..rune::Mods::default() });
+    tx.focus_when_shown(format!("o{to}"), true);
+}
+
+/// The rows picked together on the active tab (none: only the highlighted one is). Picks are
+/// kept per tab: another tab's rows are other entries.
+pub fn picks(s: &App) -> &std::collections::BTreeSet<usize> {
+    static NONE: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    match s.tab() {
+        Some(t) if s.edit.ol.pick_tab == Some(t.id) => &s.edit.ol.picks,
+        _ => &NONE,
+    }
+}
+
+/// Where a Shift run starts on the active tab: the row last pressed, while it's still what's
+/// highlighted (rows picked, or its pin on this page); once the highlight follows the page
+/// instead, a run starts from there, as VS Code's explorer follows the file shown.
+fn anchor(s: &App) -> Option<usize> {
+    let t = s.tab()?;
+    let live = !picks(s).is_empty() || s.edit.ol.selected_at == Some((t.id, t.view.vis.current));
+    s.edit.ol.anchor.filter(|_| live && s.edit.ol.pick_tab == Some(t.id))
+}
+
+/// Row `r` alone: no other row picked, a Shift run starting from it.
+pub fn pick_one(s: &mut App, r: usize) {
+    let id = s.tab().map(|t| t.id);
+    let ol = &mut s.edit.ol;
+    ol.picks.clear();
+    (ol.anchor, ol.pick_tab) = (Some(r), id);
+}
+
+/// Esc on the outline: from several rows picked back to the one highlighted. False when there
+/// weren't several (one looks as it would alone), so Esc goes on.
+pub fn unpick(s: &mut App) -> bool {
+    let n = picks(s).len();
+    if n > 0 {
+        s.edit.ol.picks.clear();
+        s.mark_dirty();
+    }
+    n > 1
+}
+
+/// Rows folded away or filtered out are picked no more: nothing unseen goes with a Delete. The
+/// entry acted on moves to the last row still picked, as a Ctrl-click taking one away moves it.
+fn keep_listed(s: &mut App) {
+    let Some(t) = s.edit.ol.pick_tab.and_then(|id| s.tabs.iter().find(|t| t.id == id)) else { return };
+    let here = s.tab().is_some_and(|a| a.id == t.id);
+    s.edit.ol.picks.retain(|&r| t.ov.shown.binary_search(&(r as u32)).is_ok());
+    let last = s.edit.ol.picks.last().copied();
+    if here && last.is_some() && s.edit.ol.selected.is_none_or(|r| !s.edit.ol.picks.contains(&r)) {
+        crate::edit::bookmarks::select(s, last);
+    }
+}
+
+/// Whether row `r` shows as picked; `listed` is the row the selection falls on otherwise.
+pub fn picked(s: &App, r: usize, listed: bool) -> bool {
+    let p = picks(s);
+    if p.is_empty() { listed } else { p.contains(&r) }
 }
 
 /// The session keeps what the reader folded, per document.
@@ -254,6 +356,7 @@ fn fold(s: &mut App, what: &str, f: impl FnOnce(&[OutlineRow], &mut View)) {
     let Some((rows, v)) = tab_view(s) else { return };
     f(rows, v);
     remember(s);
+    keep_listed(s);
     if s.trace {
         let n = s.tab().map_or(0, |t| t.ov.shown.len());
         eprintln!("trace: {:>7.1} ms outline {what}: {n} rows listed in {:.3} ms", crate::app::process_ms(), t0.elapsed().as_secs_f64() * 1000.0);
@@ -292,6 +395,7 @@ pub fn filter_open(s: &mut App, tx: &mut rune::Tx) {
         if let Some(old) = s.edit.ol.filter_tab.and_then(|o| s.tabs.iter_mut().find(|t| t.id == o)) {
             old.ov.set_filter(&old.outline, "");
         }
+        keep_listed(s);
         s.edit.ol.filter = rune::TextEdit::default();
         s.edit.ol.filter_tab = Some(id);
     }
@@ -311,6 +415,7 @@ pub fn filter_changed(s: &mut App) {
     if let Some((rows, v)) = tab_view(s) {
         v.set_filter(rows, &text);
     }
+    keep_listed(s);
     s.edit.ol.filter.text = text;
     if s.trace {
         let n = s.tab().map_or(0, |t| t.ov.shown.len());
@@ -331,6 +436,7 @@ pub fn filter_close(s: &mut App, tx: &mut rune::Tx) {
     if let Some((rows, v)) = tab_view(s) {
         v.set_filter(rows, "");
     }
+    keep_listed(s);
     s.edit.ol.filter = rune::TextEdit::default();
     s.edit.ol.filter_tab = None;
     if s.trace {
