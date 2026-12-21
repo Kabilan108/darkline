@@ -92,13 +92,13 @@ impl Renderer<'_> {
         let paint: PaintType = match paint.clone() {
             Paint::Color(c) => self.solid_color(c.to_rgba().to_rgba8()).into(),
             Paint::Pattern(p) => {
-                let path_transform = self.ctx.transform();
+                let path_transform = *self.ctx.transform();
                 let bbox = {
                     let mut bbox = path_transform.transform_rect_bbox(path_bbox());
 
                     if is_stroke {
                         // Try to account for stroke in bbox.
-                        let (a1, a2) = x_y_advances(path_transform);
+                        let (a1, a2) = x_y_advances(&path_transform);
                         let factor = a1.length().max(a2.length()) * self.ctx.stroke().width;
                         bbox = bbox.inflate(factor, factor);
                     }

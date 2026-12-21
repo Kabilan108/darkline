@@ -1,0 +1,108 @@
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -104,7 +104,7 @@
+     mod shared {
+         pub use crate::filter_effects;
+         pub use crate::geometry;
+-        pub use crate::mask::Mask;
++        pub use crate::mask::{Mask, WeakMask};
+         pub use crate::paint::{Image, ImageId, ImageSource, PaintType, Tint, TintMode};
+         pub use crate::pixmap::{PixelMetadata, Pixels, Pixmap};
+         pub use crate::render_state::RenderState;
+diff -ruN a/src/mask.rs b/src/mask.rs
+--- a/src/mask.rs
++++ b/src/mask.rs
+@@ -4,14 +4,18 @@
+ //! Alpha and luminance masks.
+ 
+ use crate::pixmap::Pixmap;
+-use alloc::sync::Arc;
++use alloc::sync::{Arc, Weak};
+ use alloc::vec::Vec;
+ 
+-#[derive(Debug, PartialEq, Eq)]
++#[derive(Clone, Debug, PartialEq, Eq)]
+ struct MaskRepr {
+     data: Vec<u8>,
+     width: u16,
+     height: u16,
++    // The logical size is the layer's. Only the non-constant rectangle has storage.
++    origin: (u16, u16),
++    size: (u16, u16),
++    outside: u8,
+ }
+ 
+ // Note that we are on purpose storing width and height inside the `Arc`
+@@ -20,7 +24,23 @@
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Mask(Arc<MaskRepr>);
+ 
++/// A non-owning handle to coverage still referenced by queued draws.
++#[derive(Clone, Debug)]
++pub struct WeakMask(Weak<MaskRepr>);
++
++impl WeakMask {
++    /// Reuse the coverage while any commands still own it.
++    pub fn upgrade(&self) -> Option<Mask> {
++        self.0.upgrade().map(Mask)
++    }
++}
++
+ impl Mask {
++    /// Keep an index entry without keeping the mask pixels alive.
++    pub fn downgrade(&self) -> WeakMask {
++        WeakMask(Arc::downgrade(&self.0))
++    }
++
+     /// Create a new alpha mask from the pixmap.
+     pub fn new_alpha(pixmap: &Pixmap) -> Self {
+         Self::new_with(pixmap, true)
+@@ -51,6 +71,9 @@
+             data,
+             width,
+             height,
++            origin: (0, 0),
++            size: (width, height),
++            outside: 0,
+         }))
+     }
+ 
+@@ -84,9 +107,24 @@
+             data,
+             width: pixmap.width(),
+             height: pixmap.height(),
++            origin: (0, 0),
++            size: (pixmap.width(), pixmap.height()),
++            outside: 0,
+         }))
+     }
+ 
++    /// Place a cropped mask on a logical canvas, with constant coverage elsewhere.
++    pub fn placed(mut self, origin: (u16, u16), size: (u16, u16), outside: u8) -> Self {
++        let repr = Arc::make_mut(&mut self.0);
++        assert!(origin.0.checked_add(repr.size.0).is_some_and(|x| x <= size.0));
++        assert!(origin.1.checked_add(repr.size.1).is_some_and(|y| y <= size.1));
++        repr.origin = origin;
++        repr.width = size.0;
++        repr.height = size.1;
++        repr.outside = outside;
++        self
++    }
++
+     /// Return the width of the mask.
+     #[inline(always)]
+     pub fn width(&self) -> u16 {
+@@ -111,6 +149,11 @@
+             "cannot sample mask outside of its range"
+         );
+ 
+-        repr.data[y as usize * repr.width as usize + x as usize]
++        let x = x.wrapping_sub(repr.origin.0);
++        let y = y.wrapping_sub(repr.origin.1);
++        if x >= repr.size.0 || y >= repr.size.1 {
++            return repr.outside;
++        }
++        repr.data[y as usize * repr.size.0 as usize + x as usize]
+     }
+ }

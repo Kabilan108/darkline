@@ -142,6 +142,9 @@ zune-jpeg = { path = "vendor/zune-jpeg" }
 # copies are (a key and a password copy were left in three freed blocks).
 p12-keystore = { path = "vendor/p12-keystore" }
 pkcs12 = { path = "vendor/pkcs12" }
+# vello_common: masks keep only their sampled rectangle and a constant exterior. CPU
+# layers require full target dimensions even for a tiny, translated soft mask.
+vello_common = { path = "vendor/vello_common" }
 # vello (only the optional reader-render-gpu): on Rune's GPU device so a page draws directly
 # into the window's frame. Work buffers sized per frame by the caller, with
 # the GPU's use read back (upstream sizes them once, by hand: a USGS map overflows and draws

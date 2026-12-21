@@ -596,6 +596,9 @@ impl Canvas for Recorder {
     fn scale_bound(&mut self) {
         self.scale_free = false;
     }
+    fn can_fit(&self, bytes: usize) -> bool {
+        self.live() && self.bytes.saturating_add(bytes) <= self.max_bytes
+    }
     fn cannot_hold(&mut self, bytes: usize) -> bool {
         if self.bytes.saturating_add(bytes) > self.max_bytes {
             self.truncated = true;

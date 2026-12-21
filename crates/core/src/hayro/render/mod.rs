@@ -40,6 +40,7 @@ use vello_cpu::peniko::{Compose, Fill, Mix};
 use vello_cpu::{Mask, Pixmap, RenderContext, peniko};
 
 mod clip;
+mod form;
 mod glyph;
 mod glyph_cache;
 pub use glyph_cache::set_glyph_budget;
@@ -55,6 +56,7 @@ type OutlineCache = FxHashMap<(u128, u32), Option<std::sync::Arc<BezPath>>>;
 
 pub(crate) struct GlobalState {
     level: Level,
+    forms: RefCell<form::Cache>,
     outline_cache: Rc<RefCell<OutlineCache>>,
     glyph_cache: Rc<RefCell<GlyphCache>>,
     hinting_cache: HintingCache,
@@ -121,8 +123,13 @@ impl Guard {
         false
     }
 
+
     pub(crate) fn used(&self) -> (u64, u64) {
         (self.used.get(), self.calls.get())
+    }
+
+    fn calls_left(&self) -> u64 {
+        self.max_calls.saturating_sub(self.calls.get())
     }
 
     /// The units left of the budget.
@@ -149,6 +156,7 @@ impl GlobalState {
         Self {
             guard,
             level: Level::new(),
+            forms: RefCell::default(),
             outline_cache: cache.outline_cache.clone(),
             glyph_cache: cache.glyph_cache.clone(),
             hinting_cache: cache.hinting_cache.clone(),
@@ -171,7 +179,11 @@ pub(crate) struct Renderer<'a> {
     global: &'a GlobalState,
     pub(crate) ctx: &'a mut dyn Canvas,
     pub(crate) inside_pattern: bool,
-    pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
+    clip_bounds: Vec<Rect>,
+    // Queued commands own the pixels. These indices must not extend their lifetime.
+    masks: FxHashMap<(u128, u128), vello_cpu::WeakMask>,
+    tiles: FxHashMap<tiling::Key, std::sync::Weak<Pixmap>>,
+    form_space: bool,
     pub(crate) in_type3_glyph: bool,
     /// The transparency groups open, innermost last.
     groups: Vec<Group>,
@@ -203,7 +215,10 @@ impl<'r> Renderer<'r> {
             in_glyph_run: false,
             ctx,
             inside_pattern: false,
-            soft_mask_cache: FxHashMap::default(),
+            clip_bounds: Vec::new(),
+            masks: FxHashMap::default(),
+            tiles: FxHashMap::default(),
+            form_space: false,
             in_type3_glyph: false,
             groups: Vec::new(),
             shape: 0,
@@ -283,6 +298,10 @@ impl<'r> Renderer<'r> {
 }
 
 impl<'a, 'r> Device<'a> for Renderer<'r> {
+    fn draw_isolated(&mut self, form: &hayro_interpret::IsolatedForm<'_, 'a>) -> bool {
+        self.isolated(form)
+    }
+
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
         // An image costs its pixels, 256 a unit, at most the decode limit's. Only a full
         // charge permits streaming a larger source into a reduced image. One past what's left of the
@@ -480,6 +499,7 @@ pub(crate) fn render_into<'a>(
     ctx.set_aliasing_threshold(render_settings.aliasing_threshold);
 
     let global = GlobalState::new(cache, render_settings, guard);
+    global.forms.borrow_mut().remaining = u64::from(ctx.width()) * u64::from(ctx.height());
     {
         let mut device = Renderer::new(ctx, &global);
         let crop_box = page.intersected_crop_box().to_kurbo();
@@ -494,6 +514,7 @@ pub(crate) fn render_into<'a>(
         if clip_crop_box {
             device.ctx.set_transform(transform);
             device.ctx.push_clip_rect(&crop_box);
+            device.clip_bounds.push(mapped_crop_box.intersect(target));
         }
 
         interpret_page(page, &mut state, &mut device);

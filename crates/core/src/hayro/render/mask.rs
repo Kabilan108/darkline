@@ -1,34 +1,53 @@
 use super::{GlobalState, Renderer, convert_blend_mode, derive_settings};
 use hayro_interpret::{BlendMode, CacheKey, MaskType, SoftMask};
-use kurbo::Rect;
+use kurbo::{Affine, Rect};
 use vello_cpu::color::palette::css::BLACK;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::{Mask, Pixmap, RenderSettings};
 
 impl Renderer<'_> {
     pub(super) fn apply_soft_mask(&mut self, mask: Option<&SoftMask<'_>>) {
-        let settings = *self.ctx.render_settings();
-        let global = self.global;
-        if mask.is_some() && self.ctx.recording() {
-            // A soft mask is rasterised at the target's size: not at a whole page at 8x.
-            self.ctx.unsupported("soft mask");
-            return;
-        }
-        let mask = mask.map(|m| {
-            let width = self.ctx.width();
-            let height = self.ctx.height();
-
-            self.soft_mask_cache
-                .entry(m.cache_key())
-                .or_insert_with(|| draw_soft_mask(m, settings, width, height, global))
-                .clone()
-        });
-
-        if let Some(mask) = mask {
-            self.ctx.set_mask(mask);
+        if let Some(m) = mask {
+            if self.ctx.recording() {
+                self.ctx.unsupported("soft mask");
+                return;
+            }
+            let coverage = self.draw_soft_mask(m);
+            self.ctx.set_mask(coverage);
         } else {
             self.ctx.reset_mask();
         }
+    }
+
+    fn draw_soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {
+        let size = (self.ctx.width(), self.ctx.height());
+        let bounds = self.visible_bounds().intersect(mask.bounds());
+        let area = if bounds.is_zero_area() { Rect::ZERO } else { bounds.expand() };
+        let key = (mask.cache_key(), area.cache_key());
+        if let Some(coverage) = self.masks.get(&key).and_then(vello_cpu::WeakMask::upgrade) {
+            return coverage;
+        }
+        // Outside the group's BBox luminosity comes from BC, and TR may even map
+        // zero to a nonzero alpha. Keep that constant rather than clipping the paint.
+        let mut outside = [0];
+        if mask.mask_type() == MaskType::Luminosity {
+            let [r, g, b, _] = mask.background_color().to_rgba().to_rgba8().map(f32::from);
+            outside[0] = (0.2126 * r + 0.7152 * g + 0.0722 * b).round() as u8;
+        }
+        if let Some(transfer) = mask.transfer_function() {
+            transfer.apply_to(&mut outside);
+        }
+        let origin = (area.x0 as u16, area.y0 as u16);
+        let mask = if area.is_zero_area() {
+            Mask::from_parts(Vec::new(), 0, 0)
+        } else {
+            // Like a decoded image, charge the RGBA scratch in 256-byte units.
+            self.global.guard.charge((area.area() as u64 * 4).div_ceil(256));
+            raster_mask(mask, *self.ctx.render_settings(), area, self.global)
+        };
+        let coverage = mask.placed(origin, size, outside[0]);
+        self.masks.insert(key, coverage.downgrade());
+        coverage
     }
 
     /// A group of the content's own (an image's: its alpha, soft mask and blend mode).
@@ -69,8 +88,6 @@ impl Renderer<'_> {
         // A knockout shape is all coverage.
         let (opacity, mask, blend_mode) =
             if self.shape != 0 { (1.0, None, BlendMode::Normal) } else { (opacity, mask, blend_mode) };
-        let settings = *self.ctx.render_settings();
-        let global = self.global;
         let mask = if mask.is_some() && self.ctx.recording() {
             self.ctx.unsupported("soft mask group");
             None
@@ -81,25 +98,12 @@ impl Renderer<'_> {
         if self.highlight_depth != 0 || blend.mix == vello_cpu::peniko::Mix::Screen {
             self.highlight_depth += 1;
         }
-        self.ctx.push_layer(
-            None,
-            Some(blend),
-            Some(opacity),
-            // TODO: Deduplicate
-            mask.map(|m| {
-                let width = self.ctx.width();
-                let height = self.ctx.height();
-
-                self.soft_mask_cache
-                    .entry(m.cache_key())
-                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, global))
-                    .clone()
-            }),
-            None,
-        );
+        let coverage = mask.as_ref().map(|m| self.draw_soft_mask(m));
+        self.ctx.push_layer(None, Some(blend), Some(opacity), coverage, None);
     }
 
     pub(super) fn pop_transparency_group(&mut self) {
+        self.ctx.reset_mask();
         if self.groups.pop().is_some_and(|g| !g.layer) {
             return;
         }
@@ -108,13 +112,13 @@ impl Renderer<'_> {
     }
 }
 
-fn draw_soft_mask(
+fn raster_mask(
     mask: &SoftMask<'_>,
     settings: RenderSettings,
-    width: u16,
-    height: u16,
+    area: Rect,
     global: &GlobalState,
 ) -> Mask {
+    let (width, height) = (area.width() as u16, area.height() as u16);
     let mut ctx = vello_cpu::RenderContext::new_with(width, height, derive_settings(&settings));
     ctx.set_aliasing_threshold(global.aliasing_threshold);
     // Mask colours encode coverage, not visible ink. Keep this child in original colours.
@@ -133,7 +137,8 @@ fn draw_soft_mask(
         renderer.ctx.push_layer(None, None, None, None, None);
     }
 
-    mask.interpret(&mut renderer);
+    let offset = Affine::translate(-area.origin().to_vec2());
+    mask.interpret_in(&mut renderer, offset.transform_rect_bbox(area), offset);
 
     if apply_bg {
         renderer.ctx.pop_layer();

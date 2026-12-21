@@ -3,6 +3,12 @@ use hayro_interpret::{ClipPath, FillRule};
 use kurbo::{Affine, BezPath, Rect};
 
 impl Renderer<'_> {
+    pub(super) fn visible_bounds(&self) -> Rect {
+        self.clip_bounds.last().copied().unwrap_or_else(|| {
+            Rect::new(0., 0., f64::from(self.ctx.width()), f64::from(self.ctx.height()))
+        })
+    }
+
     pub(super) fn push_clip_path_inner(&mut self, clip_path: &BezPath, fill: FillRule) {
         let old_transform = *self.ctx.transform();
 
@@ -14,16 +20,20 @@ impl Renderer<'_> {
     }
 
     pub(super) fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.clip_bounds.push(self.visible_bounds().intersect(clip_path.path.control_box()));
         self.push_clip_path_inner(&clip_path.path, clip_path.fill);
     }
 
     pub(super) fn push_clip_rect(&mut self, rect: &Rect) {
         self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
         self.ctx.set_transform(Affine::IDENTITY);
+        self.clip_bounds.push(self.visible_bounds().intersect(*rect));
         self.ctx.push_clip_rect(rect);
     }
 
     pub(super) fn pop_clip(&mut self) {
+        self.clip_bounds.pop();
+        self.ctx.reset_mask();
         self.ctx.pop_clip();
     }
 }

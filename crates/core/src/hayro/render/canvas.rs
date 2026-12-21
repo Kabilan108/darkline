@@ -45,6 +45,10 @@ pub(crate) trait Canvas {
         false
     }
     fn unsupported(&mut self, _what: &'static str) {}
+    /// Check an optional optimization without giving up the recording.
+    fn can_fit(&self, _bytes: usize) -> bool {
+        true
+    }
     /// Whether a recording can't take `bytes` more (it gives up, too big) or has given up
     /// already; drawing always can.
     fn cannot_hold(&mut self, _bytes: usize) -> bool {

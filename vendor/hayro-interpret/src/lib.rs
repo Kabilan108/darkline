@@ -58,4 +58,5 @@ pub use kurbo;
 pub use ocg::OcgVisibility;
 pub use types::*;
 pub use util::{RectExt, TransformExt};
+pub use x_object::IsolatedForm;
 pub use x_object::soft_mask::*;

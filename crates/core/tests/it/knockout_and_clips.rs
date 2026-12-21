@@ -330,3 +330,121 @@ fn image_reduction_handles_bilevel_cmyk_and_masked_edges() {
     assert_eq!(px(&b, 100, 50), [0; 3]);
     assert_eq!(px(&b, 100, 90), [255; 3]);
 }
+
+#[test]
+fn a_translated_luminosity_mask_keeps_its_background_outside_the_group() {
+    let mask = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 30 40] /Matrix [1 0 0 1 10 0] /Group << /S /Transparency /CS /DeviceGray >> /Resources << >>",
+        b"1 g 0 0 30 40 re f",
+    );
+    let b = render(page(
+        "/ExtGState << /M << /SMask << /S /Luminosity /BC [0.25] /G 5 0 R >> >> >>",
+        "q 1 0 0 1 70 60 cm /M gs 0 0 100 100 re W n 1 0 0 rg 0 0 100 100 re f Q",
+        vec![mask],
+    ));
+    assert!(near(px(&b, 90, 80), RED));
+    assert!(near(px(&b, 75, 80), [255, 191, 191]));
+    assert!(near(px(&b, 130, 80), [255, 191, 191]));
+    assert_eq!(px(&b, 65, 80), [255; 3]);
+}
+
+#[test]
+fn a_subpixel_stencil_keeps_phase_holes_and_the_backdrop() {
+    // Period 3/4 px; the hole leaves the first and last quarters of each
+    // period painted. Three adjacent pixels see 9/16, 6/16, 9/16 red.
+    let pattern = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 2 /BBox [0 0 4 4] /XStep 4 /YStep 4 /Matrix [0.1875 0 0 0.125 0 0] /Resources << >>",
+        b"0 0 4 4 re 1 0 2 4 re f*",
+    );
+    let b = render(page(
+        "/ColorSpace << /C [/Pattern /DeviceRGB] >> /Pattern << /P 5 0 R >>",
+        "0 0 1 rg 0 0 200 160 re f /C cs 1 0 0 /P scn 0 0 200 160 re 60 40 80 80 re f*",
+        vec![pattern],
+    ));
+    assert!(near(px(&b, 0, 80), [143, 0, 112]));
+    assert!(near(px(&b, 1, 80), [96, 0, 159]));
+    assert!(near(px(&b, 2, 80), [143, 0, 112]));
+    assert_eq!(px(&b, 80, 80), [0, 0, 255]);
+}
+
+#[test]
+fn isolated_reuse_separates_inherited_ink_and_composites_each_placement() {
+    let tile = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency /I true >> /Resources << >>",
+        b"0 0 20 20 re f",
+    );
+    let b = render(page(
+        "/XObject << /F 5 0 R >> /ExtGState << /D << /BM /Difference >> >>",
+        "1 g 0 0 200 160 re f 1 0 0 rg /F Do 1 0 0 1 30 0 cm /F Do 1 0 0 1 30 0 cm q /D gs /F Do Q \
+         1 0 0 1 30 0 cm 0 0 1 rg /F Do 1 0 0 1 30 0 cm 1 0 0 rg 0 0 10 20 re W n /F Do",
+        vec![tile],
+    ));
+    assert!(near(px(&b, 40, 10), RED));
+    assert!(near(px(&b, 70, 10), [0, 255, 255]));
+    assert!(near(px(&b, 100, 10), [0, 0, 255]));
+    assert!(near(px(&b, 125, 10), RED));
+    assert!(near(px(&b, 135, 10), [255; 3]));
+}
+
+#[test]
+fn a_sheared_subpixel_cell_integrates_both_partial_periods() {
+    // In the first pixel the red spans have total width 5/8 - y/2 from
+    // y=0 to 1/4, then 3/8 from y=1/2 to 3/4. Their area is 15/64.
+    let pattern = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [0.75 0 0.25 0.5 0 0] /Resources << >>",
+        b"1 0 0 rg 0 0 0.5 0.5 re f",
+    );
+    let parent = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 12 12] /XStep 12 /YStep 12 /Resources << /Pattern << /S 6 0 R >> >>",
+        b"/Pattern cs /S scn 0 0 12 12 re f",
+    );
+    let b = render(page(
+        "/Pattern << /P 5 0 R >>",
+        "0 0 1 rg 0 0 200 160 re f /Pattern cs /P scn 0 0 200 160 re f",
+        vec![parent, pattern],
+    ));
+    assert!(near(px(&b, 0, 0), [60, 0, 195]));
+    assert!(near(px(&b, 1, 0), [72, 0, 183]));
+}
+
+#[test]
+fn a_tiny_parent_period_samples_only_its_window_of_the_child() {
+    let parent = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << /Pattern << /S 6 0 R >> >>",
+        b"/Pattern cs /S scn 0 0 1 1 re f",
+    );
+    let child = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << >>",
+        b"1 0 0 rg 0 0 1 1 re f",
+    );
+    let b = render(page("/Pattern << /P 5 0 R >>", "/Pattern cs /P scn 0 0 200 160 re f", vec![parent, child]));
+    assert!(near(px(&b, 90, 90), RED));
+}
+
+#[test]
+fn a_diagonal_cell_clip_through_a_corner_still_clips_the_child_to_a_triangle() {
+    let parent = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 -1000 80 1000] /XStep 1000 /YStep 2000 /Matrix [1 -1 1 1 0 160] /Resources << /Pattern << /S 6 0 R >> >>",
+        b"/Pattern cs /S scn 0 -1000 80 2000 re f",
+    );
+    let child = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [0.5 0 0 0.5 0 0] /Resources << >>",
+        b"1 0 0 rg 0 0 1 1 re f",
+    );
+    let b = render(page("/Pattern << /P 5 0 R >>", "/Pattern cs /P scn 0 0 200 160 re f", vec![parent, child]));
+    assert!(near(px(&b, 10, 150), RED));
+    assert_eq!(px(&b, 150, 10), [255; 3]);
+}
+
+#[test]
+fn an_optional_full_size_pattern_texture_cannot_discard_a_compact_display_list() {
+    // At 40x the fill spans 8000 x 6400 pixels, but the diagonal only needs
+    // a ten-pixel texture. Trying the area integrator must not cancel recording.
+    let pattern = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Matrix [0.024 0 0 0.024 0 0] /Resources << >>",
+        b"0 0 m 10 10 l S",
+    );
+    let bytes = page("/Pattern << /P 5 0 R >>", "/Pattern cs /P scn 0 0 200 160 re f", vec![pattern]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    assert!(doc.display_list(0, 40., Default::default()).is_some());
+}

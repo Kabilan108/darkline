@@ -7,7 +7,7 @@ use crate::device::Device;
 use crate::font::GlyphRun;
 use crate::interpret::state::{ActiveTransferFunction, State};
 use crate::shading::Shading;
-use crate::util::{Float32Ext, RectExt, hash128};
+use crate::util::{RectExt, hash128};
 use crate::x_object::soft_mask::SoftMask;
 use crate::{BlendMode, CacheKey, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps};
 use crate::{FillRule, InterpreterSettings, Paint, interpret};
@@ -129,7 +129,6 @@ impl CacheKey for ShadingPattern {
 #[derive(Clone)]
 pub struct TilingPattern<'a> {
     cache_key: u128,
-    ctx_bbox: Rect,
     /// The bbox of the tiling pattern.
     pub bbox: Rect,
     /// The step in the x direction.
@@ -166,7 +165,8 @@ impl<'a> TilingPattern<'a> {
         let x_step = dict.get::<f32>(X_STEP)?;
         let y_step = dict.get::<f32>(Y_STEP)?;
 
-        if x_step.is_nearly_zero() || y_step.is_nearly_zero() || bbox.is_zero_area() {
+        if !x_step.is_finite() || !y_step.is_finite() || x_step == 0.0 || y_step == 0.0
+            || !bbox.is_finite() || bbox.is_zero_area() {
             return None;
         }
 
@@ -175,8 +175,6 @@ impl<'a> TilingPattern<'a> {
             .get::<[f64; 6]>(MATRIX)
             .map(Affine::new)
             .unwrap_or_default();
-
-        let ctx_bbox = ctx.bbox();
 
         let fill = ctx.fill_paint();
         let fill_cs = fill
@@ -201,7 +199,6 @@ impl<'a> TilingPattern<'a> {
             y_step,
             matrix,
             opacity: 1.0,
-            ctx_bbox,
             is_color,
             stream,
             stroke_paint,
@@ -233,8 +230,8 @@ impl<'a> TilingPattern<'a> {
 
         let mut context = Context::new_with(
             state.ctm,
-            // TODO: bbox?
-            (initial_transform * self.ctx_bbox.to_path(0.1)).bounding_box(),
+            // This stream starts in cell coordinates, even for nested patterns.
+            initial_transform.transform_rect_bbox(self.bbox),
             &self.cache,
             self.xref,
             self.settings.clone(),
@@ -291,6 +288,7 @@ impl CacheKey for TilingPattern<'_> {
 
         hash128(&(
             self.cache_key,
+            self.nesting_depth,
             self.matrix.cache_key(),
             self.opacity.to_bits(),
             ocg_fingerprint,

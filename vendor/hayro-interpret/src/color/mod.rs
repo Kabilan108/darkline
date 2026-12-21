@@ -271,6 +271,15 @@ impl ColorSpace {
         ColorSpaceType::new_from_name(name).map(|c| Self(Arc::new(c)))
     }
 
+    pub(crate) fn device_kind(&self) -> Option<u8> {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceGray(_) => Some(1),
+            ColorSpaceType::DeviceRgb(_) => Some(3),
+            ColorSpaceType::DeviceCmyk(_) => Some(4),
+            _ => None,
+        }
+    }
+
     /// Return the device gray color space.
     pub(crate) fn device_gray() -> Self {
         Self(Arc::new(ColorSpaceType::DeviceGray(DeviceGray)))

@@ -82,6 +82,7 @@ hayro-interpret = "0.9.0"
 # The root Cargo.toml's patched engine crates, for the ones this crate
 # builds (scripts/guardrails.sh checks the vendored ones match).
 [patch.crates-io]
+vello_common = { path = "../vendor/vello_common" }
 hayro-syntax = { path = "../vendor/hayro-syntax" }
 hayro-interpret = { path = "../vendor/hayro-interpret" }
 hayro-font = { path = "../vendor/hayro-font" }
