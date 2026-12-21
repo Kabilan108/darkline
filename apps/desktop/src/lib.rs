@@ -141,6 +141,7 @@ pub const WINDOW: (f32, f32) = (1180.0, 860.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::sign::graph::motion(s, cx.is_reduced_motion());
+    s.reduced_motion.set(cx.is_reduced_motion());
     #[cfg(target_arch = "wasm32")]
     edit::sign::graph::position(s,cx);
     launch::mark("app.view.first");

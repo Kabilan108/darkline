@@ -262,9 +262,11 @@ impl PdfView {
     /// commits. Call from `AppSpec::poll`; returns `true` when the Rune view should rebuild.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        #[cfg(target_arch = "wasm32")]
-        if self.view.step_notch(self.effective_viewport(), self.scale, tx) {
+        if self.view.step_notch(tx.clock(), self.effective_viewport(), self.scale) {
             changed |= self.after_pan();
+        }
+        if self.view.notching() {
+            tx.wake_after(Duration::ZERO);
         }
         let scale = tx.scale();
         if scale > 0.0 && (scale - self.scale).abs() > 1e-3 {
@@ -671,6 +673,7 @@ impl PdfView {
             return;
         }
         let vp = self.effective_viewport();
+        self.view.stop_notch();
         self.view.scroll = scroll;
         self.view.apply_scroll(vp, self.scale);
         self.view.show_bars();
@@ -684,6 +687,7 @@ impl PdfView {
             return false;
         }
         let vp = self.effective_viewport();
+        self.view.stop_notch();
         self.view.pan([dx, dy], false, vp, self.scale);
         self.after_pan()
     }
@@ -694,6 +698,16 @@ impl PdfView {
         }
         let vp = self.effective_viewport();
         self.view.wheel(e, [dx, dy], vp, self.scale);
+        self.after_pan()
+    }
+
+    /// A notched mouse wheel's step at `now` (`View::notch`).
+    fn notch(&mut self, dx: f32, dy: f32, now: f64, glide: bool) -> bool {
+        if self.view.layout.is_empty() {
+            return false;
+        }
+        let vp = self.effective_viewport();
+        self.view.notch([dx, dy], vp, self.scale, now, glide);
         self.after_pan()
     }
 
@@ -954,7 +968,8 @@ impl PdfView {
 
     // ---- Internal pointer & keyboard handlers ----
 
-    fn on_wheel_event(&mut self, e: WheelEvent, tx: &mut Tx) -> bool {
+    /// `still`: motion is reduced, and a notched mouse wheel's step lands at once.
+    fn on_wheel_event(&mut self, e: WheelEvent, still: bool, tx: &mut Tx) -> bool {
         if e.mods.cmd {
             self.pinch(-e.dy / 200.0, [e.x, e.y]);
             tx.wake_after(Duration::from_millis(60));
@@ -962,11 +977,14 @@ impl PdfView {
             return true;
         }
         let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
-        let notch = cfg!(target_arch = "wasm32") && e.notch && !e.touch && !e.momentum;
-        if notch {
+        let moved = if View::glides(&e) {
             tx.wake_after(Duration::ZERO);
-        }
-        let moved = if notch || (e.precise && !e.notch && !e.touch) { self.wheel(&e, -dx, -dy) } else { self.scroll_by(-dx, -dy) };
+            self.notch(-dx, -dy, tx.clock(), !still)
+        } else if e.precise && !e.notch && !e.touch {
+            self.wheel(&e, -dx, -dy)
+        } else {
+            self.scroll_by(-dx, -dy)
+        };
         if !moved {
             tx.live_only();
         }
@@ -1109,11 +1127,8 @@ impl PdfView {
     }
 
     fn on_drag_event(&mut self, d: &Drag, tx: &mut Tx, focus_key: &str) {
-        #[cfg(target_arch = "wasm32")]
         if d.phase == Phase::Down {
             self.view.stop_notch();
-        }
-        if d.phase == Phase::Down {
             tx.focus(focus_key, false);
         }
         if self.on_bar_drag(d, tx) {
@@ -1330,6 +1345,7 @@ where
         handle_keys: true,
         empty_placeholder: None,
         on_event: None,
+        reduced_motion: false,
     }
 }
 
@@ -1345,6 +1361,7 @@ pub struct PdfViewBuilder<'a, S, G, M> {
     handle_keys: bool,
     empty_placeholder: Option<El>,
     on_event: Option<EventCallback<S>>,
+    reduced_motion: bool,
 }
 
 impl<'a, S, G, M> PdfViewBuilder<'a, S, G, M>
@@ -1368,6 +1385,13 @@ where
     /// Enable or disable built-in focus-scoped keyboard shortcuts (enabled by default).
     pub fn keys(mut self, enabled: bool) -> Self {
         self.handle_keys = enabled;
+        self
+    }
+
+    /// Motion is reduced (`cx.is_reduced_motion()`): a notched mouse wheel's steps land at once
+    /// rather than glide (off by default).
+    pub fn reduced_motion(mut self, on: bool) -> Self {
+        self.reduced_motion = on;
         self
     }
 
@@ -1433,8 +1457,9 @@ where
         });
 
         let d_wheel = dispatch.clone();
+        let still = self.reduced_motion;
         body = body.on_wheel(move |s: &mut S, e: WheelEvent, tx: &mut Tx| {
-            let handled = (get_mut)(s).on_wheel_event(e, tx);
+            let handled = (get_mut)(s).on_wheel_event(e, still, tx);
             d_wheel(s, tx);
             handled
         });

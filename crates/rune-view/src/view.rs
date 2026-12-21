@@ -509,12 +509,18 @@ pub struct Place {
     pub current: Option<usize>,
 }
 
-#[cfg(target_arch = "wasm32")]
+/// How long a notched mouse wheel's step glides (`View::notch`): Rune's own scroll views' and
+/// Chromium's fast-start curve.
+const NOTCH_GLIDE: f64 = 0.24;
+
+/// A notched mouse wheel's step on its way: from `from` at `start` (the frame clock, seconds)
+/// to `to`, last put at `last`, in a layout `size` points across and down.
 struct Notch {
-    start: Instant,
+    start: f64,
     from: [f32; 2],
     last: [f32; 2],
     to: [f32; 2],
+    size: [f32; 2],
 }
 
 /// A view of a document (a pane's camera): its zoom, fit, layout, scroll, pinch and rubber band,
@@ -568,7 +574,6 @@ pub struct View {
     // displayed position, carrying the fractional remainder into the next event.
     #[cfg(target_arch = "wasm32")]
     wheel_fraction: [f32; 2],
-    #[cfg(target_arch = "wasm32")]
     notch: Option<Notch>,
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
     /// much they show.
@@ -628,7 +633,6 @@ impl View {
             wheel_at: None,
             #[cfg(target_arch = "wasm32")]
             wheel_fraction: [0.; 2],
-            #[cfg(target_arch = "wasm32")]
             notch: None,
             bars: [Live::new([0.0; 4]), Live::new([0.0; 4])],
             bars_shown: Live::new(0.0),
@@ -676,6 +680,7 @@ impl View {
         if self.layout.is_empty() {
             return;
         }
+        self.stop_notch();
         let page = to.page.min(self.layout.len() - 1);
         let zoom = match to.fit {
             Fit::None => to.zoom,
@@ -781,30 +786,74 @@ impl View {
         [-self.scroll[0] - band(self.over[0], viewport[0]), -(self.scroll[1] - self.origin_y) - band(self.over[1], viewport[1])]
     }
 
-    /// Ease discrete wheel steps in the actual camera, so hit tests and
-    /// rendered positions agree even when a press interrupts the movement.
-    #[cfg(target_arch = "wasm32")]
-    pub fn step_notch(&mut self, viewport: [f32; 2], scale: f32, tx: &mut rune::Tx) -> bool {
+    /// Whether a wheel event is a notched mouse wheel's step, which glides (`Self::notch`) as
+    /// browsers and Rune's own scroll views have it: Rune marks whole-line deltas on Windows and
+    /// Linux, a macOS mouse wheel's line deltas and the browser's notches; a precision touchpad,
+    /// a trackpad, a touch pan and momentum never are.
+    pub fn glides(e: &WheelEvent) -> bool {
+        e.notch && !e.precise && !e.touch && !e.momentum
+    }
+
+    /// A notched mouse wheel's step by `d` content points at `now` (the frame clock, seconds):
+    /// a quarter of the way on this frame, the rest gliding (`Self::step_notch`), or, without
+    /// `glide` (Reduce Motion), all of it at once. A step that comes on the way goes on from where
+    /// the last was going, or turns back from where it is. An exception to direct input landing
+    /// 1:1, approved by the owner (DESIGN.md, #491).
+    pub fn notch(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
+        self.wheel_at = Some(Instant::now());
+        let size = [self.layout.width, self.layout.height];
+        let mut to = self.scroll;
+        if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll && n.size == size) {
+            for i in 0..2 {
+                if (n.to[i] - self.scroll[i]) * d[i] >= 0. {
+                    to[i] = n.to[i];
+                }
+            }
+        }
+        for (i, len) in size.into_iter().enumerate() {
+            to[i] = (to[i] + d[i]).clamp(0., (len - viewport[i]).max(0.));
+        }
+        if !glide {
+            self.pan([to[0] - self.scroll[0], to[1] - self.scroll[1]], false, viewport, scale);
+            return;
+        }
+        // Begin on the input frame. Only the remaining distance eases.
+        self.pan([(to[0] - self.scroll[0]) * 0.25, (to[1] - self.scroll[1]) * 0.25], false, viewport, scale);
+        self.notch = Some(Notch { start: now, from: self.scroll, last: self.scroll, to, size });
+    }
+
+    /// One frame of a notch's glide at `now` (the frame clock, seconds), in the actual camera so
+    /// hit tests and what's drawn agree even when a press stops it: true when the scroll moved.
+    /// Anything else that moved the view, a pinch or a new layout ends it where it is.
+    pub fn step_notch(&mut self, now: f64, viewport: [f32; 2], scale: f32) -> bool {
         let Some(mut n) = self.notch.take() else { return false };
-        if n.last != self.scroll || self.pinch != 1. {
+        if n.last != self.scroll || self.pinch != 1. || n.size != [self.layout.width, self.layout.height] {
             return false;
         }
-        let elapsed = n.start.elapsed().as_secs_f32();
+        let elapsed = now - n.start;
         let curve = rune::WheelCurve::FAST_START_SPRING;
         for i in 0..2 {
-            self.scroll[i] = if elapsed >= 0.24 { n.to[i] } else { curve.sample(n.from[i], 0., n.to[i], elapsed).0 };
+            self.scroll[i] = if elapsed >= NOTCH_GLIDE { n.to[i] } else { curve.sample(n.from[i], 0., n.to[i], elapsed.max(0.) as f32).0 };
         }
         self.apply_scroll(viewport, scale);
         let changed = n.last != self.scroll;
-        if elapsed < 0.24 && (0..2).any(|i| (n.to[i] - self.scroll[i]).abs() * scale > 0.5) {
+        if elapsed < NOTCH_GLIDE && (0..2).any(|i| (n.to[i] - self.scroll[i]).abs() * scale > 0.5) {
             n.last = self.scroll;
             self.notch = Some(n);
-            tx.wake_after(Duration::ZERO);
         }
         changed
     }
 
-    #[cfg(target_arch = "wasm32")]
+    /// A notch still gliding: the next frame steps it (`Self::step_notch`).
+    pub fn notching(&self) -> bool {
+        self.notch.is_some()
+    }
+
+    /// Where a notch's glide is going.
+    pub fn notch_to(&self) -> Option<[f32; 2]> {
+        self.notch.as_ref().map(|n| n.to)
+    }
+
     pub fn stop_notch(&mut self) {
         self.notch = None;
     }
@@ -813,27 +862,10 @@ impl View {
     pub fn wheel(&mut self, e: &WheelEvent, d: [f32; 2], viewport: [f32; 2], scale: f32) {
         let now = Instant::now();
         self.wheel_at = Some(now);
-        #[cfg(target_arch = "wasm32")]
-        if e.notch && !e.touch && !e.momentum {
-            let mut to = self.scroll;
-            if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll) {
-                for i in 0..2 {
-                    if (n.to[i] - self.scroll[i]) * d[i] >= 0. {
-                        to[i] = n.to[i];
-                    }
-                }
-            }
-            for (i, len) in [self.layout.width, self.layout.height].into_iter().enumerate() {
-                to[i] = (to[i] + d[i]).clamp(0., (len - viewport[i]).max(0.));
-            }
-            // Begin on the input frame. Only the remaining distance eases.
-            self.pan([(to[0] - self.scroll[0]) * 0.25, (to[1] - self.scroll[1]) * 0.25], false, viewport, scale);
-            self.notch = Some(Notch { start: now, from: self.scroll, last: self.scroll, to });
-            return;
-        }
+        // A trackpad takes over from a notch's glide where it is.
+        self.stop_notch();
         #[cfg(target_arch = "wasm32")]
         if e.precise && !e.notch {
-            self.stop_notch();
             // DOM pixel deltas already include the OS's acceleration and
             // momentum. Do not latch an axis or run another gesture curve.
             let wanted: [f32; 2] = std::array::from_fn(|i| self.scroll[i] + self.wheel_fraction[i] + d[i]);
@@ -1072,6 +1104,8 @@ impl View {
         if page >= self.layout.len() {
             return;
         }
+        // A jump lands where it goes: a notch on its way doesn't carry on from there.
+        self.stop_notch();
         let l = &self.layout;
         if l.arrange.grid() {
             self.current = Some(page);
@@ -1248,4 +1282,117 @@ impl View {
 
 fn just_off(at: [f32; 2], size: [f32; 2], viewport: [f32; 2]) -> [f32; 2] {
     [at[0].clamp(-size[0] - GAP, viewport[0] + GAP), at[1].clamp(-size[1] - GAP, viewport[1] + GAP)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VP: [f32; 2] = [960.0, 760.0];
+    const FRAME: f64 = 1.0 / 60.0;
+
+    /// Ten 600 × 800 pages in a column, at the top.
+    fn column() -> View {
+        let mut v = View::new();
+        v.layout = Layout::arranged(std::sync::Arc::new(vec![Size::new(600.0, 800.0); 10]), 1.0, VP, 1.0, Arrange::default());
+        (v.placed, v.viewport) = (true, VP);
+        v
+    }
+
+    /// Frames from `t` until the glide lands: the scroll down after each.
+    fn glide(v: &mut View, mut t: f64) -> Vec<f32> {
+        let mut ys = Vec::new();
+        while v.notching() {
+            t += FRAME;
+            v.step_notch(t, VP, 1.0);
+            ys.push(v.scroll[1]);
+            assert!(ys.len() < 60, "the glide never landed: {ys:?}");
+        }
+        ys
+    }
+
+    /// A notch moves a quarter of the way on its own frame, then glides on, every frame further
+    /// and never past it, landing exactly there within its 0.24 s.
+    #[test]
+    fn a_notch_starts_on_its_frame_and_lands_exactly_without_overshoot() {
+        let mut v = column();
+        v.notch([0.0, 100.0], VP, 1.0, 10.0, true);
+        assert_eq!(v.scroll[1], 25.0);
+        let ys = glide(&mut v, 10.0);
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]) && ys.iter().all(|y| *y <= 100.0), "{ys:?}");
+        assert_eq!(v.scroll[1], 100.0);
+        assert!(ys.len() as f64 <= (NOTCH_GLIDE / FRAME).ceil(), "{} frames", ys.len());
+    }
+
+    /// Under Reduce Motion a notch lands at once, where it goes: on from a glide on its way.
+    #[test]
+    fn under_reduce_motion_a_notch_lands_at_once() {
+        let mut v = column();
+        v.notch([0.0, 100.0], VP, 1.0, 0.0, false);
+        assert!(!v.notching());
+        assert_eq!(v.scroll[1], 100.0);
+        v.notch([0.0, 100.0], VP, 1.0, 1.0, true);
+        v.notch([0.0, 100.0], VP, 1.0, 1.0 + FRAME, false);
+        assert!(!v.notching());
+        assert_eq!(v.scroll[1], 300.0);
+    }
+
+    /// Notches in a row add up without a stall or a step back; one the other way turns back from
+    /// where the view is.
+    #[test]
+    fn notches_in_a_row_add_up_and_a_turn_goes_back_from_where_it_is() {
+        let mut v = column();
+        v.notch([0.0, 100.0], VP, 1.0, 0.0, true);
+        v.step_notch(FRAME, VP, 1.0);
+        let mid = v.scroll[1];
+        v.notch([0.0, 100.0], VP, 1.0, 2.0 * FRAME, true);
+        assert!(v.scroll[1] > mid, "the second notch stalled at {}", v.scroll[1]);
+        let ys = glide(&mut v, 2.0 * FRAME);
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]), "{ys:?}");
+        assert_eq!(v.scroll[1], 200.0);
+        v.notch([0.0, 100.0], VP, 1.0, 1.0, true);
+        v.step_notch(1.0 + FRAME, VP, 1.0);
+        let at = v.scroll[1];
+        v.notch([0.0, -100.0], VP, 1.0, 1.0 + 2.0 * FRAME, true);
+        assert!(v.scroll[1] < at, "the turn didn't start back: {} from {at}", v.scroll[1]);
+        glide(&mut v, 1.0 + 2.0 * FRAME);
+        assert_eq!(v.scroll[1], at - 100.0);
+    }
+
+    /// A jump, a trackpad, a zoom or a scroll by other means ends a glide where they put the view:
+    /// it never carries on from there.
+    #[test]
+    fn a_jump_a_trackpad_a_zoom_or_a_drag_ends_a_glide_where_it_is() {
+        type End = fn(&mut View);
+        let ends: [(&str, End); 5] = [
+            ("go to", |v| v.go_to(5, None, VP, 1.0)),
+            ("trackpad", |v| v.wheel(&WheelEvent::new(0.0, -10.0).precise(true), [0.0, 10.0], VP, 1.0)),
+            ("zoom", |v| v.zoom_to(1.5, [0.0, 0.0], VP, 1.0)),
+            ("drag", |v| {
+                v.scroll[1] = 3000.0;
+                v.apply_scroll(VP, 1.0);
+            }),
+            ("press", View::stop_notch),
+        ];
+        for (what, end) in ends {
+            let mut v = column();
+            v.notch([0.0, 100.0], VP, 1.0, 0.0, true);
+            end(&mut v);
+            let (at, zoom) = (v.scroll, v.zoom());
+            v.step_notch(FRAME, VP, 1.0);
+            v.step_notch(1.0, VP, 1.0);
+            assert!(!v.notching() && v.scroll == at && v.zoom() == zoom, "{what}: {:?} became {:?}", at, v.scroll);
+        }
+    }
+
+    /// Only a notched mouse wheel glides: never a precision touchpad, a trackpad's momentum or a
+    /// touch pan.
+    #[test]
+    fn only_a_notched_wheel_glides() {
+        let e = WheelEvent::new(0.0, -100.0);
+        assert!(View::glides(&e.notch(true)));
+        for other in [e, e.notch(true).precise(true), e.notch(true).momentum(true), e.notch(true).touch(true), e.precise(true)] {
+            assert!(!View::glides(&other), "{other:?}");
+        }
+    }
 }

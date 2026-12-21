@@ -196,6 +196,9 @@ pub struct App {
     pub dirs: Option<AppDirs>,
     pub trace: bool,
     pub headless: bool,
+    /// Reduce Motion as the last view saw it (`Cx::is_reduced_motion`): a mouse wheel's notches
+    /// land at once rather than glide.
+    pub reduced_motion: std::cell::Cell<bool>,
     pub ocr: crate::ocr::Ocr,
     pub title: String,
     /// Headless frame benchmarks: don't wait for renders (`READER_BENCH`).
@@ -462,6 +465,7 @@ pub fn init_with(headless: bool) -> App {
         dirs: app_dirs(),
         trace: std::env::var_os(brand::env_var("TRACE")).is_some(),
         headless,
+        reduced_motion: Default::default(),
         ocr: Default::default(),
         title: brand::NAME.to_string(),
         bench: std::env::var_os(brand::env_var("BENCH")).is_some(),
@@ -650,11 +654,15 @@ pub fn init_with(headless: bool) -> App {
 /// short pause. True when the view changed.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
-    #[cfg(target_arch = "wasm32")]
-    if let Some(tab) = s.tabs.get_mut(s.active)
-        && tab.view.step_notch(s.viewport, s.scale, tx)
-    {
-        changed |= s.panned();
+    // A mouse wheel's notch gliding: a frame at a time until it lands.
+    if let Some(tab) = s.tabs.get_mut(s.active) {
+        let moved = tab.view.step_notch(tx.clock(), s.viewport, s.scale);
+        if tab.view.notching() {
+            tx.wake_after(Duration::ZERO);
+        }
+        if moved {
+            changed |= s.panned();
+        }
     }
     if let Some(tab) = s.tabs.get_mut(s.active) {
         if tab.view.release_flips() {
@@ -1292,6 +1300,7 @@ impl App {
             let vp = self.viewport;
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.view.clear_bar(vp);
+                t.view.stop_notch();
                 if let Some(doc) = t.doc.as_ref().map(|d| d.id()) {
                     crate::media::hidden(&mut self.media, doc);
                 }
@@ -1597,7 +1606,17 @@ impl App {
     pub fn pan(&mut self, dx: f32, dy: f32) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
+        tab.view.stop_notch();
         tab.view.pan([dx, dy], false, viewport, scale);
+        self.panned()
+    }
+
+    /// A notched mouse wheel's step by (dx, dy) content points at `now`, the frame clock
+    /// (`View::notch`; `settle` glides it on, Reduce Motion lands it at once); true as for `pan`.
+    pub fn notch(&mut self, dx: f32, dy: f32, now: f64) -> bool {
+        let (viewport, scale, glide) = (self.viewport, self.scale, !self.reduced_motion.get());
+        let Some(tab) = self.tab_mut() else { return false };
+        tab.view.notch([dx, dy], viewport, scale, now, glide);
         self.panned()
     }
 

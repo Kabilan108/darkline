@@ -13,6 +13,7 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - What a shortcut opens also closes at once. *(abattoir Motion)*
 - What's there at launch starts at rest, and the first second stays still: slow work starts after the first frame. *(abattoir Motion; Rune)*
 - Direct input lands 1:1 on the next frame: scrolling, pinching, dragging, typing. *(abattoir Motion)*
+- A notched mouse wheel's step glides, as browsers' do: a quarter of the way on its own frame, the rest in .24 s with no overshoot; under Reduce Motion it lands at once. Approved exception. *(owner, #491)*
 - What people do all day has no motion: turning pages, go to page, switching tabs, picking thumbnails, find next. *(abattoir Motion)*
 - Only something that stays on screen and changes place may move (pages re-laid out, a dragged tab or thumbnail, a selection highlight); no crossfades, blur or bounce. *(abattoir Motion; Kit)*
 - Zooming and changing pages per row (1, 2, 4, 8 or 16) move the pages to their new places, those coming into or leaving the view included, so people see where pages go. Approved exception. *(owner)*

@@ -15,10 +15,11 @@
 //!     theme: PdfViewTheme,
 //! }
 //!
-//! fn render(app: &MyApp, _cx: &mut Cx<MyApp>) -> El {
+//! fn render(app: &MyApp, cx: &mut Cx<MyApp>) -> El {
 //!     col().w_full().h_full().child(
 //!         reader_rune_view::view(app, |s: &MyApp| &s.pdf, |s: &mut MyApp| &mut s.pdf)
 //!             .theme(&app.theme)
+//!             .reduced_motion(cx.is_reduced_motion())
 //!             .on_event(|_s, ev, _tx| {
 //!                 if let PdfViewEvent::PageChanged { page, page_count } = ev {
 //!                     println!("Page {}/{page_count}", page + 1);

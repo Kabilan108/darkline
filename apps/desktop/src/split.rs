@@ -278,6 +278,13 @@ pub fn route<R: Default>(s: &mut App, side: Option<usize>, f: impl FnOnce(&mut A
 /// A click in the pane on `side`: it takes the focus, and the click still acts. In the left
 /// pane while the chooser is up, it cancels the split.
 pub fn pressed(s: &mut App, side: Option<usize>) {
+    // A press ends a wheel's glide where it is, in either pane.
+    if let Some(t) = s.tab_mut() {
+        t.view.stop_notch();
+    }
+    if let Some(v) = other_view_mut(s) {
+        v.stop_notch();
+    }
     let Some(side) = side else { return };
     if choosing(s) && side == 0 {
         separate(s);

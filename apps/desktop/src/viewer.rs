@@ -168,10 +168,6 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     // A press on the pages outside the model open in its place: back to reading.
     if d.phase == Phase::Down {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(tab) = s.tab_mut() {
-            tab.view.stop_notch();
-        }
         crate::scene3d::press_outside(s);
     }
     let mods = tx.mods();
@@ -828,14 +824,18 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
                 return true;
             }
     // Shift turns a mouse wheel sideways (macOS has already made it dx itself); a tilt or
-    // horizontal wheel and a trackpad bring dx. A trackpad's gestures go as `Tab::wheel`
-    // has them; a mouse wheel stops at the ends.
+    // horizontal wheel and a trackpad bring dx. A notched mouse wheel's steps glide there
+    // (`View::notch`; under Reduce Motion they land at once); a trackpad's gestures go as
+    // `Tab::wheel` has them; a mouse wheel stops at the ends.
     let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
-    let notch = cfg!(target_arch = "wasm32") && e.notch && !e.touch && !e.momentum;
-    if notch {
+    let moved = if View::glides(&e) {
         tx.wake_after(std::time::Duration::ZERO);
-    }
-    let moved = if notch || (e.precise && !e.notch && !e.touch) { s.wheel(&e, -dx, -dy) } else { s.pan(-dx, -dy) };
+        s.notch(-dx, -dy, tx.clock())
+    } else if e.precise && !e.notch && !e.touch {
+        s.wheel(&e, -dx, -dy)
+    } else {
+        s.pan(-dx, -dy)
+    };
     if !moved {
         tx.live_only();
     }
@@ -1420,5 +1420,110 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.presented("plugin-overlays-2").is_some(), "a fresh run may draw on the new page");
         assert_eq!(overlay_history(&rt.state), 0);
+    }
+
+    /// The pane alone in a headless runtime, as the scroll bar tests have it.
+    fn pane_rt(app: App) -> rune::Runtime<App> {
+        let mut rt = rune::Runtime::new(app, |s: &App, _: &mut rune::Cx<App>| rune::col().w_full().h_full().child(pane(s, crate::chrome::kit(false), false, None)), (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    /// A frame, and the app's settling in it (`app::poll` glides a notch there).
+    fn frame(rt: &mut rune::Runtime<App>) {
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            crate::app::settle(s, tx);
+        });
+    }
+
+    /// A wheel event over the pages, and the frame that takes it.
+    fn wheel_at(rt: &mut rune::Runtime<App>, e: WheelEvent) {
+        rt.pointer_move(400.0, 300.0);
+        rt.wheel_event(e.at(400.0, 300.0));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn notch(rt: &mut rune::Runtime<App>, dy: f32) {
+        wheel_at(rt, WheelEvent::new(0.0, dy).notch(true));
+    }
+
+    /// #491: a notched mouse wheel glides on every platform, not only in the browser: a quarter
+    /// of the way on its own frame, then a frame at a time, never past where it goes, landing
+    /// exactly there and asking for no more frames.
+    #[test]
+    fn a_wheel_notch_glides_and_lands_exactly() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        notch(&mut rt, -100.0);
+        assert_eq!(view(&rt.state).scroll[1], 25.0);
+        let mut ys = Vec::new();
+        while view(&rt.state).notching() {
+            frame(&mut rt);
+            ys.push(view(&rt.state).scroll[1]);
+            assert!(ys.len() < 60, "the glide never landed: {ys:?}");
+        }
+        assert!(ys.len() > 2 && ys.windows(2).all(|w| w[0] <= w[1]) && ys.iter().all(|y| *y <= 100.0), "{ys:?}");
+        assert_eq!(view(&rt.state).scroll[1], 100.0);
+    }
+
+    /// Reduce Motion: a notch lands at once, with no frame of glide; a precision touchpad's
+    /// scroll never glides.
+    #[test]
+    fn reduced_motion_and_a_trackpad_land_at_once() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        rt.state.reduced_motion.set(true);
+        notch(&mut rt, -100.0);
+        assert!(!view(&rt.state).notching());
+        assert_eq!(view(&rt.state).scroll[1], 100.0);
+        rt.state.reduced_motion.set(false);
+        wheel_at(&mut rt, WheelEvent::new(0.0, -40.0).precise(true));
+        assert!(!view(&rt.state).notching());
+        assert_eq!(view(&rt.state).scroll[1], 140.0);
+    }
+
+    /// A jump to a page or a zoom while a notch glides: the view stays where they put it.
+    #[test]
+    fn a_jump_or_a_zoom_ends_a_glide() {
+        for zoom in [false, true] {
+            let mut rt = pane_rt(app([800.0, 600.0]));
+            notch(&mut rt, -100.0);
+            frame(&mut rt);
+            if zoom { rt.state.zoom_step(true) } else { rt.state.go_to_page(9, None) }
+            let at = view(&rt.state).scroll;
+            for _ in 0..20 {
+                frame(&mut rt);
+            }
+            assert!(!view(&rt.state).notching() && view(&rt.state).scroll == at, "zoom {zoom}: {at:?} became {:?}", view(&rt.state).scroll);
+        }
+    }
+
+    /// Synced panes: the other follows every frame of a glide, not only where it lands.
+    #[test]
+    fn the_synced_pane_follows_every_frame_of_a_glide() {
+        let mut s = app([800.0, 600.0]);
+        let mut second = Tab::new(2, std::path::PathBuf::from("other.pdf"));
+        second.doc = s.tabs[0].doc.clone();
+        second.view.layout = s.tabs[0].view.layout.clone();
+        (second.view.placed, second.view.viewport) = (true, s.viewport);
+        s.tabs.push(second);
+        crate::split::open_with(&mut s, 2);
+        crate::split::arrange(&mut s);
+        crate::split::toggle_sync(&mut s);
+        assert!(crate::split::synced(&s) && crate::split::two(&s));
+        let other = |s: &App| crate::split::other_view(s).map(|(_, v)| v.scroll[1]);
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let from = view(&rt.state).scroll[1];
+        rt.update(|s, tx| {
+            s.notch(0.0, 100.0, tx.clock());
+        });
+        let mut frames = 0;
+        while view(&rt.state).notching() {
+            frame(&mut rt);
+            frames += 1;
+            assert_eq!(other(&rt.state), Some(view(&rt.state).scroll[1]), "frame {frames}");
+            assert!(frames < 60);
+        }
+        assert!(frames > 2 && view(&rt.state).scroll[1] == from + 100.0, "{frames} frames from {from} to {}", view(&rt.state).scroll[1]);
     }
 }
