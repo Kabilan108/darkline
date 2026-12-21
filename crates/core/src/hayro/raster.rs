@@ -726,3 +726,499 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     super::pdf3d::composite_posters(b, req, region, &mut data, page_to_pixel, cancel)?;
     Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: guard.exceeded.get(), provisional: false })
 }
+// ---- Exact coverage of dense fills ----
+
+/// Subscanlines per pixel row where [`ExactFill`] samples a union, each with exact horizontal
+/// coverage. Only pixels with overlapping parts take it (elsewhere coverage is analytic). Two
+/// took half the time of four, for a mean error of 6.54 against 6.47 on 333,334 crossing
+/// triangles; one, 6.64 and a quarter less time again, but a horizontal edge in such a pixel
+/// could then be off by half its coverage.
+const SUBSCANLINES: u32 = 2;
+/// Fraction bits of the crossing positions [`ExactFill`] sorts (1/1024 px).
+const CROSSING_FRACTION: u32 = 10;
+
+/// An edge as the subscanlines it crosses, from `first` to before `end`: at `x` on the first,
+/// `step` further on each next; `up` its winding (1 up, 0 down).
+#[derive(Clone, Copy)]
+struct Edge {
+    x: f64,
+    step: f64,
+    first: u32,
+    end: u32,
+    up: u32,
+}
+
+/// An edge inside the target from `y0` down to `y1` for analytic coverage, at `x0` on top, `dxdy`
+/// across a unit down; `dir` its winding.
+#[derive(Clone, Copy)]
+struct Segment {
+    x0: f32,
+    y0: f32,
+    y1: f32,
+    dxdy: f32,
+    dir: f32,
+}
+
+/// The pieces of the edge from `(tx, ty)` down to `(bx, by)` inside a `width` x `height` target, for
+/// analytic coverage: what's left of it counts as on its left side, what's right of it is dropped
+/// (it covers nothing in it). Clipped in double precision, so a line far off the page leaves
+/// coordinates single precision holds.
+fn clip_segment(out: &mut Vec<Segment>, (tx, ty, bx, by): (f64, f64, f64, f64), dir: f32, width: f64, height: f64) {
+    let dxdy = (bx - tx) / (by - ty);
+    let x = |y: f64| tx + (y - ty) * dxdy;
+    let (y0, y1) = (ty.max(0.0), by.min(height));
+    if y1 <= y0 {
+        return;
+    }
+    let mut cuts = [y0, y0, y0, y1];
+    for (i, side) in [0.0, width].into_iter().enumerate() {
+        let y = ty + (side - tx) / dxdy;
+        if dxdy != 0.0 && y > y0 && y < y1 {
+            cuts[i + 1] = y;
+        }
+    }
+    cuts[1..3].sort_by(f64::total_cmp);
+    for p in cuts.windows(2) {
+        let (ya, yb) = (p[0], p[1]);
+        if yb <= ya {
+            continue;
+        }
+        let mid = x(0.5 * (ya + yb));
+        if mid > width {
+            continue;
+        }
+        let (xa, xb) = if mid < 0.0 { (0.0, 0.0) } else { (x(ya).clamp(0.0, width), x(yb).clamp(0.0, width)) };
+        let (ya, yb) = (ya as f32, yb as f32);
+        if yb > ya {
+            out.push(Segment { x0: xa as f32, y0: ya, y1: yb, dxdy: ((xb - xa) / f64::from(yb - ya)) as f32, dir });
+        }
+    }
+}
+
+/// A fill whose coverage is the area where its winding number is nonzero (or odd) in each pixel.
+/// Analytic accumulation, the rasteriser's way, adds the parts' signed areas in a pixel and
+/// clamps the sum: exact while they don't overlap there, too dark (up to the number of parts)
+/// where they do, and too light where parts winding opposite ways sit side by side. Here a sweep
+/// along [`SUBSCANLINES`] subscanlines a row, with exact horizontal extent, finds those pixels and
+/// gives them the union's coverage; the others keep the analytic one, so edges antialias as
+/// finely as before. 333,334 thin triangles crossing a page in one path came out with coverage
+/// `min(1, area)` where their union is nearer `1 - e^-area`: a mean error of 14.2 of 255 a channel
+/// against that statistical model of the union, 6.54 this way (6.37 with sixteen subscanlines
+/// everywhere; the rest is the model's, as the triangles aren't independent).
+pub(crate) struct ExactFill {
+    /// Sorted by `first`; those starting on subscanline `k` are `starts[k]..starts[k + 1]`.
+    edges: Vec<Edge>,
+    starts: Vec<u32>,
+    /// Sorted by first row; those starting in row `r` are `segment_rows[r]..segment_rows[r + 1]`.
+    segments: Vec<Segment>,
+    segment_rows: Vec<u32>,
+    width: u16,
+    even_odd: bool,
+    /// Bits of a sort key: the crossing's fixed-point position, then its direction.
+    bits: u32,
+    /// Subscanline crossings in all, for sizing the work.
+    pub(crate) crossings: u64,
+}
+
+/// `items` sorted by `key` (below `n`), and where each key's start: a counting sort.
+fn by_key<T: Copy>(items: Vec<T>, n: usize, key: impl Fn(&T) -> usize) -> (Vec<T>, Vec<u32>) {
+    let mut starts = vec![0u32; n + 1];
+    for i in &items {
+        starts[key(i) + 1] += 1;
+    }
+    for k in 0..n {
+        starts[k + 1] += starts[k];
+    }
+    let mut at = starts.clone();
+    let mut sorted = items.clone();
+    for i in items {
+        let k = key(&i);
+        sorted[at[k] as usize] = i;
+        at[k] += 1;
+    }
+    (sorted, starts)
+}
+
+impl ExactFill {
+    /// Whether a fill of `lines` (device pixels) touching `bounds` has two or more edges a pixel
+    /// there, as parts overlapping in many pixels need. With fewer, overlaps are few and the
+    /// sweep isn't worth its time.
+    pub(crate) fn overlaps_in_pixels(lines: &[vello_common::flatten::Line], bounds: Rect) -> bool {
+        let length: f64 = lines.iter().map(|l| f64::from((l.p1.x - l.p0.x).abs() + (l.p1.y - l.p0.y).abs())).sum();
+        let area = bounds.area();
+        area > 0.0 && length >= 2.0 * area
+    }
+
+    /// The pixels `lines` touch inside a `width` x `height` target, whole pixels out.
+    pub(crate) fn bounds(lines: &[vello_common::flatten::Line], width: u16, height: u16) -> Rect {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for l in lines {
+            x0 = x0.min(l.p0.x).min(l.p1.x);
+            y0 = y0.min(l.p0.y).min(l.p1.y);
+            x1 = x1.max(l.p0.x).max(l.p1.x);
+            y1 = y1.max(l.p0.y).max(l.p1.y);
+        }
+        let r = Rect::new(f64::from(x0).floor(), f64::from(y0).floor(), f64::from(x1).ceil(), f64::from(y1).ceil());
+        let r = r.intersect(Rect::new(0.0, 0.0, f64::from(width), f64::from(height)));
+        if r.is_finite() { r } else { Rect::ZERO }
+    }
+
+    pub(crate) fn new(lines: &[vello_common::flatten::Line], even_odd: bool, width: u16, height: u16) -> Self {
+        let s = f64::from(SUBSCANLINES);
+        let last = u32::from(height) * SUBSCANLINES;
+        let mut edges = Vec::with_capacity(lines.len());
+        let mut segments = Vec::with_capacity(lines.len());
+        let mut crossings = 0u64;
+        for l in lines {
+            let (top, bottom, up) = if l.p0.y < l.p1.y { (l.p0, l.p1, 1) } else { (l.p1, l.p0, 0) };
+            let finite = top.x.is_finite() && top.y.is_finite() && bottom.x.is_finite() && bottom.y.is_finite();
+            if !finite || top.y >= bottom.y || bottom.y <= 0.0 || top.y >= f32::from(height) {
+                continue;
+            }
+            let (tx, ty, bx, by) = (f64::from(top.x), f64::from(top.y), f64::from(bottom.x), f64::from(bottom.y));
+            let dir = if up == 1 { 1.0 } else { -1.0 };
+            clip_segment(&mut segments, (tx, ty, bx, by), dir, f64::from(width), f64::from(height));
+            // Subscanline k samples y = (k + 0.5) / SUBSCANLINES: those in [top, bottom).
+            let first = (ty * s - 0.5).ceil().clamp(0.0, f64::from(last)) as u32;
+            let end = (by * s - 0.5).ceil().clamp(0.0, f64::from(last)) as u32;
+            if first >= end {
+                continue;
+            }
+            let slope = (bx - tx) / (by - ty);
+            crossings += u64::from(end - first);
+            edges.push(Edge { x: tx + ((f64::from(first) + 0.5) / s - ty) * slope, step: slope / s, first, end, up });
+        }
+        let (edges, starts) = by_key(edges, last as usize, |e| e.first as usize);
+        let rows = usize::from(height);
+        let (segments, segment_rows) = by_key(segments, rows, |g| (g.y0.max(0.0) as usize).min(rows - 1));
+        let bits = 33 - ((u32::from(width) + 1) << CROSSING_FRACTION).leading_zeros();
+        Self { edges, starts, segments, segment_rows, width, even_odd, bits, crossings }
+    }
+
+    /// Row ranges splitting the fill into `n` bands of about equal work (crossings and segments).
+    pub(crate) fn bands(&self, n: usize) -> Vec<std::ops::Range<usize>> {
+        let rows = self.segment_rows.len() - 1;
+        let mut work = vec![0i64; rows + 1];
+        for e in &self.edges {
+            work[(e.first / SUBSCANLINES) as usize] += 1;
+            work[(e.end.div_ceil(SUBSCANLINES) as usize).min(rows)] -= 1;
+        }
+        for g in &self.segments {
+            work[(g.y0.max(0.0) as usize).min(rows - 1)] += 1;
+            work[(g.y1.ceil() as usize).min(rows)] -= 1;
+        }
+        // Active edges and segments a row, plus a little for the row itself.
+        let mut active = 0i64;
+        let per_row: Vec<u64> = work[..rows]
+            .iter()
+            .map(|d| {
+                active += d;
+                active.max(0) as u64 + 16
+            })
+            .collect();
+        let total: u64 = per_row.iter().sum();
+        let mut bands = Vec::with_capacity(n);
+        let (mut start, mut sum) = (0, 0);
+        for (r, w) in per_row.iter().enumerate() {
+            sum += w;
+            if sum * n as u64 >= total * (bands.len() as u64 + 1) && r + 1 < rows {
+                bands.push(start..r + 1);
+                start = r + 1;
+            }
+        }
+        bands.push(start..rows);
+        bands
+    }
+
+    /// Coverage of rows `rows`, each handed to `row` (its index and a coverage a pixel, 0 to 1),
+    /// until `cancel` fires.
+    pub(crate) fn rows(&self, rows: std::ops::Range<usize>, cancel: Option<&CancelToken>, mut row: impl FnMut(usize, &[f32])) {
+        /// An edge crossing the current subscanline at `x`, `step` further on the next, until
+        /// subscanline `end` (the low 31 bits; the top bit its winding, set going up). Sixteen
+        /// bytes: a dense fill sweeps hundreds of thousands of these a subscanline. The step's
+        /// single precision drifts `x` by at most `6e-8` of the edge's horizontal extent.
+        struct Active {
+            x: f64,
+            step: f32,
+            end: u32,
+        }
+        const UP: u32 = 1 << 31;
+        let w = usize::from(self.width);
+        let weight = 1.0 / SUBSCANLINES as f32;
+        let scale = f64::from(1u32 << CROSSING_FRACTION);
+        let right = f64::from(self.width);
+        // Edges begun above the first row that cross it, moved down to it.
+        let top = rows.start as u32 * SUBSCANLINES;
+        let mut active: Vec<Active> = self.edges[..self.starts[top as usize] as usize]
+            .iter()
+            .filter(|e| e.end > top)
+            .map(|e| Active { x: e.x + f64::from(top - e.first) * e.step, step: e.step as f32, end: e.end | e.up << 31 })
+            .collect();
+        let mut segments: Vec<Segment> =
+            self.segments[..self.segment_rows[rows.start] as usize].iter().filter(|g| g.y1 > rows.start as f32).copied().collect();
+        let mut sorter = RadixSort::new(self.bits);
+        // A row's union coverage: partial pixels in `part`, whole runs as steps in `run`. And as
+        // steps too, the stretches over each pixel winding twice or more, positive and negative,
+        // counted in 42-bit fields of one `kinds` (more than any row can have crossings).
+        let (mut part, mut run) = (vec![0f32; w + 2], vec![0f32; w + 2]);
+        const FIELD: u32 = 42;
+        let (high, pos, neg, field) = (1u128, 1u128 << FIELD, 1u128 << (2 * FIELD), (1u128 << FIELD) - 1);
+        let mut kinds = vec![0u128; w + 2];
+        // Its analytic coverage, accumulated.
+        let mut area = vec![0f32; w + 2];
+        let mut unions = vec![0u32; w + 1];
+        let mut cover = vec![0f32; w];
+        for r in rows {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return;
+            }
+            segments.extend_from_slice(&self.segments[self.segment_rows[r] as usize..self.segment_rows[r + 1] as usize]);
+            let (k0, k1) = (r * SUBSCANLINES as usize, (r + 1) * SUBSCANLINES as usize);
+            if segments.is_empty() && active.is_empty() && self.starts[k0] == self.starts[k1] {
+                continue;
+            }
+            for k in r as u32 * SUBSCANLINES..(r as u32 + 1) * SUBSCANLINES {
+                let new = &self.edges[self.starts[k as usize] as usize..self.starts[k as usize + 1] as usize];
+                active.extend(new.iter().map(|e| Active { x: e.x, step: e.step as f32, end: e.end | e.up << 31 }));
+                if active.is_empty() {
+                    continue;
+                }
+                let keys = sorter.keys();
+                active.retain_mut(|e| {
+                    keys.push(((e.x.clamp(0.0, right) * scale) as u32) << 1 | e.end >> 31);
+                    e.x += f64::from(e.step);
+                    e.end & !UP > k + 1
+                });
+                // Each stretch between neighbouring crossings, and the last to the right edge (the
+                // edges past it are culled), counts where its winding fills: without a branch on
+                // that, as likely as not in a dense fill.
+                let mask = if self.even_odd { 1 } else { -1 };
+                let (mut winding, mut from) = (0i32, 0f32);
+                let keys = sorter.sort();
+                // One stretch past the last crossing, to the right edge: the crossing there was
+                // culled (key 0 adds nothing: it's at the left edge, after the others).
+                for (i, &key) in keys.iter().chain([&0]).enumerate() {
+                    let last = i == keys.len();
+                    let x = if last { right as f32 } else { (key >> 1) as f32 / scale as f32 };
+                    let filled = if winding & mask != 0 { weight } else { 0.0 };
+                    let (ia, ib) = (from as usize, (x as usize).min(w));
+                    if ia == ib {
+                        part[ia] += (x - from) * filled;
+                    } else {
+                        part[ia] += (ia as f32 + 1.0 - from) * filled;
+                        run[ia + 1] += filled;
+                        run[ib] -= filled;
+                        part[ib] += (x - ib as f32) * filled;
+                    }
+                    // Through pixel `ib` only if the stretch enters it.
+                    let end = ib + usize::from(x > ib as f32);
+                    let kind = if x > from {
+                        (if winding.abs() >= 2 { high } else { 0 }) | if winding > 0 { pos } else if winding < 0 { neg } else { 0 }
+                    } else {
+                        0
+                    };
+                    kinds[ia] = kinds[ia].wrapping_add(kind);
+                    kinds[end] = kinds[end].wrapping_sub(kind);
+                    winding += (key & 1) as i32 * 2 - 1;
+                    from = x;
+                }
+            }
+            // Pixels with overlapping parts take the union's coverage; `unions[x]` counts those
+            // before pixel `x`.
+            let (mut level, mut over) = (0f32, 0u128);
+            unions[0] = 0;
+            for x in 0..w {
+                level += run[x];
+                over = over.wrapping_add(kinds[x]);
+                let union = over & field != 0 || ((over >> FIELD) & field != 0 && over >> (2 * FIELD) != 0);
+                cover[x] = if union { level + part[x] } else { -1.0 };
+                unions[x + 1] = unions[x] + u32::from(union);
+            }
+            // The others the analytic coverage. An edge crossing only union pixels in this row
+            // just carries its winding on to the right.
+            let (y, below) = (r as f32, r as f32 + 1.0);
+            segments.retain(|g| {
+                accumulate(&mut area, &unions, g, y, right as f32);
+                g.y1 > below
+            });
+            let mut sum = 0f32;
+            for x in 0..w {
+                sum += area[x];
+                if cover[x] < 0.0 {
+                    cover[x] = if self.even_odd { (sum - 2.0 * (sum * 0.5).round()).abs() } else { sum.abs() };
+                }
+                cover[x] = cover[x].clamp(0.0, 1.0);
+            }
+            for v in [&mut part, &mut run, &mut area] {
+                v.fill(0.0);
+            }
+            kinds.fill(0);
+            row(r, &cover);
+        }
+    }
+}
+
+/// Add the part of `g` in the row from `y` to `y + 1` to its analytic coverage `area`: each
+/// pixel's signed area right of the edge, the rest carried to the next (a running sum gives a
+/// pixel's coverage. `g` is inside the target (`clip_segment`); clamping only absorbs rounding.
+#[inline]
+fn accumulate(area: &mut [f32], unions: &[u32], g: &Segment, y: f32, right: f32) {
+    let (ya, yb) = (g.y0.max(y), g.y1.min(y + 1.0));
+    if yb <= ya {
+        return;
+    }
+    let xa = (g.x0 + (ya - g.y0) * g.dxdy).clamp(0.0, right);
+    let xb = (g.x0 + (yb - g.y0) * g.dxdy).clamp(0.0, right);
+    chord(area, unions, xa, xb, (yb - ya) * g.dir);
+}
+
+/// Add a chord from `xa` to `xb` (both in the target), winding `d` across the row, to `area`.
+/// Where every pixel it crosses takes the union's coverage (`unions` counts those before each
+/// pixel), only what it carries.
+#[inline]
+fn chord(area: &mut [f32], unions: &[u32], xa: f32, xb: f32, d: f32) {
+    let (x0, x1) = if xa < xb { (xa, xb) } else { (xb, xa) };
+    // Both are at least 0: truncation floors them, without a library call where the target
+    // has no rounding instruction (x86-64's baseline).
+    let x0i = x0 as usize;
+    let x0floor = x0i as f32;
+    let x1i = x1 as usize + usize::from(x1 > (x1 as usize) as f32);
+    let x1ceil = x1i as f32;
+    let last = (x1i.max(x0i + 1)).min(unions.len() - 1);
+    if unions[last] - unions[x0i.min(last)] == (last - x0i.min(last)) as u32 {
+        area[x0i] += d;
+        return;
+    }
+    if x1i <= x0i + 1 {
+        let xmf = 0.5 * (xa + xb) - x0floor;
+        area[x0i] += d - d * xmf;
+        area[x0i + 1] += d * xmf;
+    } else {
+        let s = (x1 - x0).recip();
+        let x0f = x0 - x0floor;
+        let a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
+        let x1f = x1 - x1ceil + 1.0;
+        let am = 0.5 * s * x1f * x1f;
+        area[x0i] += d * a0;
+        if x1i == x0i + 2 {
+            area[x0i + 1] += d * (1.0 - a0 - am);
+        } else {
+            let a1 = s * (1.5 - x0f);
+            area[x0i + 1] += d * (a1 - a0);
+            for a in &mut area[x0i + 2..x1i - 1] {
+                *a += d * s;
+            }
+            let a2 = a1 + (x1i - x0i - 3) as f32 * s;
+            area[x1i - 1] += d * (1.0 - a2 - am);
+        }
+        area[x1i] += d * am;
+    }
+}
+
+/// Sorts keys of a fixed number of bits (least significant digit first), keeping its buffers.
+struct RadixSort {
+    keys: Vec<u32>,
+    spare: Vec<u32>,
+    counts: Vec<u32>,
+    digit: u32,
+    passes: u32,
+}
+
+impl RadixSort {
+    fn new(bits: u32) -> Self {
+        // Two passes where keys allow (up to 13 bits, a 32 KB count table), else 11-bit ones.
+        let passes = if bits <= 26 { 2 } else { bits.div_ceil(11) };
+        let digit = bits.div_ceil(passes);
+        Self { keys: Vec::new(), spare: Vec::new(), counts: vec![0; (passes << digit) as usize], digit, passes }
+    }
+
+    /// The (emptied) keys to sort next.
+    fn keys(&mut self) -> &mut Vec<u32> {
+        self.keys.clear();
+        &mut self.keys
+    }
+
+    fn sort(&mut self) -> &[u32] {
+        let n = self.keys.len();
+        if n < 256 {
+            self.keys.sort_unstable();
+            return &self.keys;
+        }
+        let size = 1usize << self.digit;
+        let mask = (1u32 << self.digit) - 1;
+        self.counts.fill(0);
+        for &k in &self.keys {
+            for p in 0..self.passes {
+                self.counts[p as usize * size + ((k >> (p * self.digit)) & mask) as usize] += 1;
+            }
+        }
+        self.spare.resize(n, 0);
+        for p in 0..self.passes {
+            let counts = &mut self.counts[p as usize * size..(p as usize + 1) * size];
+            if counts.iter().any(|&c| c as usize == n) {
+                continue;
+            }
+            let mut sum = 0;
+            for c in counts.iter_mut() {
+                (*c, sum) = (sum, sum + *c);
+            }
+            let shift = p * self.digit;
+            for &k in &self.keys {
+                let d = ((k >> shift) & mask) as usize;
+                self.spare[counts[d] as usize] = k;
+                counts[d] += 1;
+            }
+            std::mem::swap(&mut self.keys, &mut self.spare);
+        }
+        &self.keys
+    }
+}
+/// Composite `fill`'s coverage into `pixels` (rows of the fill's width) with `paint`, a row at a
+/// time, on up to `workers` threads taking bands of rows of about equal work in turn.
+pub(crate) fn paint_exact<P: Send>(fill: &ExactFill, pixels: &mut [P], workers: usize, cancel: Option<&CancelToken>, paint: impl Fn(&mut [P], &[f32]) + Sync) {
+    let w = usize::from(fill.width);
+    if pixels.len() < w || w == 0 {
+        return;
+    }
+    // Single-threaded under a few million crossings: a thread costs more than it saves.
+    let workers = if fill.crossings < 1 << 22 { 1 } else { workers.max(1) };
+    // Twice as many bands as threads, for threads slowed by other work; each band seeds its
+    // edges with a pass over those begun above it, so not many more.
+    let mut parts = Vec::new();
+    let mut rest = pixels;
+    for band in fill.bands(workers * 2) {
+        let n = (band.len() * w).min(rest.len());
+        let (part, tail) = std::mem::take(&mut rest).split_at_mut(n);
+        rest = tail;
+        parts.push((band.start, part));
+    }
+    let parts = std::sync::Mutex::new(parts.into_iter());
+    let work = || {
+        loop {
+            let Some((start, part)) = parts.lock().unwrap_or_else(|e| e.into_inner()).next() else { return };
+            fill.rows(start..start + part.len() / w, cancel, |r, cover| paint(&mut part[(r - start) * w..(r - start + 1) * w], cover));
+        }
+    };
+    if workers == 1 {
+        work();
+        return;
+    }
+    crate::par::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(work);
+        }
+    });
+}
+
+/// Threads a render's rasteriser may use (`num_threads`; none on a recorder's).
+pub(crate) fn exact_workers(settings: &vello_cpu::RenderSettings) -> usize {
+    #[cfg(feature = "threads")]
+    {
+        usize::from(settings.num_threads.max(1)).min(std::thread::available_parallelism().map_or(1, usize::from))
+    }
+    #[cfg(not(feature = "threads"))]
+    {
+        let _ = settings;
+        1
+    }
+}

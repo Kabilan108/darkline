@@ -5,11 +5,12 @@
 //! pdf.js's test files, knockout groups, text clips and repeated soft-masked images from them
 //! (#463, #465, #468), non-embedded fonts drawn in another's place (#477), fonts whose text
 //! or glyphs were lost or wrong, and vertical text, from pdf.js's test files (#458 to #462, #467),
-//! a line a tiny space broke (#564), distinct Type 3 fonts kept page after page (#549), and a
-//! sampled shading's edge pixels.
+//! a line a tiny space broke (#564), distinct Type 3 fonts kept page after page (#549), a
+//! sampled shading's edge pixels, and a fill overlapping itself inside pixels drawn too dark.
 
 mod actions;
 mod cjk_and_jpx;
+mod dense_fill;
 mod fonts_text;
 mod form_appearance;
 mod gotor_security;

@@ -1,7 +1,18 @@
 use super::{Renderer, convert_fill_rule};
-use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
+use crate::hayro::raster::{ExactFill, exact_workers, paint_exact};
+use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 use std::f64::consts::SQRT_2;
+use std::sync::Arc;
+use vello_common::geometry::RectU16;
+use vello_cpu::color::{AlphaColor, Srgb};
+use vello_cpu::peniko::{ImageQuality, ImageSampler};
+use vello_cpu::{Image, ImageSource, Pixmap};
+
+/// Fills with fewer path elements stay on the rasteriser's analytic coverage, which antialiases
+/// horizontal edges finer than `ExactFill`'s subscanlines; parts of such paths seldom overlap
+/// inside a pixel.
+const EXACT_ELEMENTS: usize = 4096;
 
 const MIN_DASH_PERIOD: f32 = 0.1;
 /// Strokes with more dashes than this along their whole length are dashed where visible only.
@@ -178,6 +189,13 @@ impl Renderer<'_> {
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.apply_draw_props(&props);
 
+        if path.elements().len() >= EXACT_ELEMENTS
+            && let Paint::Color(c) = &props.paint
+            && self.fill_exact(path, props.transform, fill_rule, self.solid_color(c.to_rgba().to_rgba8()))
+        {
+            return;
+        }
+
         let clip_path = self.set_paint(&props.paint, || path.bounding_box(), None);
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, fill_rule);
@@ -244,6 +262,49 @@ impl Renderer<'_> {
             }
             DrawMode::Invisible => {}
         }
+    }
+
+    /// `path` in `color` through `ExactFill` where its parts overlap inside pixels, drawn as an
+    /// image of its coverage; false, with nothing drawn, elsewhere.
+    #[inline(never)]
+    fn fill_exact(&mut self, path: &BezPath, transform: Affine, rule: FillRule, color: AlphaColor<Srgb>) -> bool {
+        let (w, h) = (self.ctx.width(), self.ctx.height());
+        let mut lines = Vec::new();
+        vello_common::flatten::fill(self.ctx.render_settings().level, path.iter(), transform, &mut lines, &mut Default::default(), RectU16::new(0, 0, w, h));
+        // The path's own bounds, not its lines': those past the target are culled, and the fill
+        // still reaches its edge.
+        let target = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
+        let bounds = transform.transform_rect_bbox(path.control_box()).intersect(target).expand().intersect(target);
+        if !bounds.is_finite() || bounds.is_zero_area() || !ExactFill::overlaps_in_pixels(&lines, bounds) {
+            return false;
+        }
+        let (x0, y0) = (bounds.x0 as f32, bounds.y0 as f32);
+        for l in &mut lines {
+            (l.p0.x, l.p0.y, l.p1.x, l.p1.y) = (l.p0.x - x0, l.p0.y - y0, l.p1.x - x0, l.p1.y - y0);
+        }
+        let (bw, bh) = (bounds.width() as u16, bounds.height() as u16);
+        let exact = ExactFill::new(&lines, rule == FillRule::EvenOdd, bw, bh);
+        drop(lines);
+        let premultiplied = color.premultiply().to_rgba8().to_u8_array();
+        let mut pixmap = Pixmap::new(bw, bh);
+        let pixels = pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
+        paint_exact(&exact, pixels, exact_workers(self.ctx.render_settings()), self.global.guard.cancel.as_ref(), |row, cover| {
+            for (dst, &c) in row.iter_mut().zip(cover) {
+                *dst = premultiplied.map(|v| (f32::from(v) * c + 0.5) as u8);
+            }
+        });
+        // The coverage is this scale's: a list holding it draws no other.
+        if self.ctx.recording() {
+            self.ctx.scale_bound();
+        }
+        self.ctx.set_transform(Affine::translate((bounds.x0, bounds.y0)));
+        self.ctx.set_paint_transform(Affine::IDENTITY);
+        self.ctx.set_paint(Image {
+            image: ImageSource::Pixmap(Arc::new(pixmap)),
+            sampler: ImageSampler { quality: ImageQuality::Low, ..Default::default() },
+        });
+        self.ctx.fill_rect(&Rect::new(0.0, 0.0, f64::from(bw), f64::from(bh)));
+        true
     }
 
     /// The visible dashes of a stroke with more than `MAX_DASHES` along it, with the stroke set

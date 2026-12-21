@@ -2,6 +2,7 @@
 //! winding, clip intersection and antialiasing, without retaining a command
 //! (or a copy of the current clip) for each primitive.
 use super::{GlobalState, Guard, Renderer, canvas::Canvas, convert_fill_rule, glyph_cache};
+use crate::hayro::raster::{ExactFill, paint_exact};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_syntax::{object::Name, page::Page};
 use hayro_interpret::{BlendMode, ClipPath, DrawMode, DrawProps, Paint};
@@ -505,10 +506,26 @@ impl Batch {
             })
             .sum();
         guard.account(visits.div_ceil(256), 0);
+        let cancel = guard.cancel.as_ref();
+        // Parts overlapping inside pixels: the coverage of their union, not of their winding
+        // numbers' sum (`ExactFill`).
+        if ExactFill::overlaps_in_pixels(&lines, ExactFill::bounds(&lines, w, h)) {
+            let exact = ExactFill::new(&lines, fill == Fill::EvenOdd, w, h);
+            let pixels = self.pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
+            paint_exact(&exact, pixels, workers, cancel, |row, cover| {
+                for (dst, &c) in row.iter_mut().zip(cover) {
+                    match (c * 255.0 + 0.5) as u8 {
+                        0 => {}
+                        255 => *dst = color,
+                        a => over(dst, color, a),
+                    }
+                }
+            });
+            return;
+        }
         let count = visits.div_ceil(guard.budget).max(1) as usize;
         let rows = usize::from(h).div_ceil(count).next_multiple_of(4);
         let chunk = usize::from(h).div_ceil(rows).div_ceil(workers) * rows;
-        let cancel = guard.cancel.as_ref();
         let lines = &lines;
         distribute(&mut self.pixels, chunk, |i, pixels| {
             let mut tiles = Tiles::new(level, w, rows as u16);
