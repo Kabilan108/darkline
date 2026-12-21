@@ -308,11 +308,12 @@ impl Host for Signatures {
     fn act(&self, app: &mut Desktop, (action, m): Self::Action, ctx: &HostCtx) -> Result<(), Failure> {
         let dir = app.dir.clone();
         let planted = ctx.bug.as_deref() == Some(BUG);
+        let empty_pane = ctx.bug.as_deref() == Some("signature-empty-pane");
         app.run(move |rt| {
             match action {
                 Action::RetryAfterPlacing => retry_after_placing(rt, &dir)?,
                 Action::EncryptedRefused => encrypted_refused(rt, &dir)?,
-                _ => perform(rt, action, &dir)?,
+                _ => perform(rt, action, &dir, empty_pane)?,
             }
             if planted && matches!(action, Action::SaveCopy) {
                 // The copy opened, but the user is still looking at the unsigned original.
@@ -383,7 +384,37 @@ fn until(rt: &mut Rt, done: impl Fn(&Rt) -> bool) -> Result<(), String> {
     Ok(())
 }
 
-fn perform(rt: &mut Rt, a: Action, dir: &Path) -> Result<(), String> {
+fn check_compare_first_frame(rt: &Rt, planted: bool) -> Result<(), String> {
+    let elements = rt.elements();
+    let keys = ["signature-signed-page", "signature-current-page"];
+    let mut local = [[0.0_f32; 4]; 2];
+    for (side, key) in keys.into_iter().enumerate() {
+        let pane = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .ok_or_else(|| format!("the first comparison frame has no {key} pane"))?;
+        if pane.rect[2] <= 0.0 || pane.rect[3] <= 0.0 {
+            return Err(format!("the first comparison frame's {key} pane is {:?}", pane.rect));
+        }
+        let image = elements
+            .iter()
+            .find(|e| !e.exiting && e.role == "img" && e.path.contains(key))
+            .ok_or_else(|| format!("the first comparison frame has no page in {key}"))?;
+        // Planted: the old current pane was built from measured_size() before the first layout,
+        // which leaves its page at the zero pane's tiny fit instead of filling the pane.
+        let rect = if planted && side == 1 { [0.0; 4] } else { image.rect };
+        if !rect.iter().all(|v| v.is_finite()) || rect[2] <= pane.rect[2] * 0.5 || rect[3] <= pane.rect[3] * 0.5 {
+            return Err(format!("the first comparison frame's {key} page is {rect:?} in pane {:?}", pane.rect));
+        }
+        local[side] = [rect[0] - pane.rect[0], rect[1] - pane.rect[1], rect[2], rect[3]];
+    }
+    if (0..4).any(|i| (local[0][i] - local[1][i]).abs() > 1.0) {
+        return Err(format!("the first comparison frame's two panes differ: {:?} vs {:?}", local[0], local[1]));
+    }
+    Ok(())
+}
+
+fn perform(rt: &mut Rt, a: Action, dir: &Path, planted: bool) -> Result<(), String> {
     use Action::*;
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/cli/tests/fixtures/signing");
     match a {
@@ -501,8 +532,26 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path) -> Result<(), String> {
             until(rt, |rt| rt.find("signature-clear").is_none())
         }
         ViewVersion => {
-            click(rt, "signature-view-version")?;
-            until(rt, |rt| rt.find("signature-split").is_some())
+            // Click without settling: the frame on which the split first appears must already
+            // show both panes' pages at full fit, before layout feedback can repair them.
+            rt.try_click("signature-view-version").map_err(|e| format!("signature-view-version: {e}"))?;
+            let start = Instant::now();
+            while rt.find("signature-split").is_none() {
+                if let Some(e) = &rt.state.edit.error {
+                    return Err(e.clone());
+                }
+                if rt.find("signature-error").is_some() || rt.find("signature-page-error").is_some() {
+                    return Err("signature panel reported a failure".into());
+                }
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err("signature preview did not finish".into());
+                }
+                std::thread::yield_now();
+                rt.frame(FRAME);
+            }
+            check_compare_first_frame(rt, planted)?;
+            settle(rt);
+            Ok(())
         }
         TurnPage => {
             let button = if rt.find("signature-next").is_some() { "signature-next" } else { "signature-previous" };
@@ -636,9 +685,9 @@ const PASSWORD: &str = "let-in";
 // A failed save keeps its retry with its document, also when the signature is being
 // placed again at the moment the person switches to another tab.
 fn retry_after_placing(rt: &mut Rt, dir: &Path) -> Result<(), String> {
-    perform(rt, Action::Sign, dir)?;
-    perform(rt, Action::PickFile, dir)?;
-    perform(rt, Action::Unlock, dir)?;
+    perform(rt, Action::Sign, dir, false)?;
+    perform(rt, Action::PickFile, dir, false)?;
+    perform(rt, Action::Unlock, dir, false)?;
     // The open original can't be replaced by its signed copy: the save fails.
     click(rt, "cert-ok")?;
     choose(rt, FileDialogKind::Save, "pdf", Some(dir.join(ORIGINAL)))?;

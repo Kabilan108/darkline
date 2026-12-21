@@ -931,7 +931,7 @@ impl App {
         let theme = PageTheme::from_dark(dark);
         tab.page_theme_override = (theme != default).then_some(theme);
         if tab.apply_page_theme(default) {
-            tiles::jumped(self);
+            tiles::handoff(self);
         }
     }
 
@@ -1100,7 +1100,11 @@ impl App {
             }
         }
         crate::edit::sync_panel(self);
-        tiles::sync(self);
+        if self.tab().is_some_and(|t| t.id == id) && crate::launch::page_shown() {
+            tiles::handoff(self);
+        } else {
+            tiles::sync(self);
+        }
     }
 
     /// First placement once both the document and the viewport size are known.
@@ -1244,7 +1248,7 @@ impl App {
             if let Some(q) = self.tab().filter(|t| t.search.stale && !t.search.query.trim().is_empty()).map(|t| t.search.query.clone()) {
                 self.start_search(q);
             }
-            tiles::sync(self);
+            tiles::handoff(self);
             self.mark_dirty();
         }
     }

@@ -55,6 +55,11 @@ impl Paint {
         }
     }
 
+    pub(super) fn preview_ready(&self, doc: &Document, layout: &Layout, page: usize, theme: PageTheme) -> bool {
+        let key = preview_key(layout, doc.id(), page, doc.layer_generation()).with_theme(theme);
+        self.shown.contains_key(&key) || self.renderer.failed(&key)
+    }
+
     pub(super) fn replacing(&self, page: usize) -> bool {
         self.previous.contains_key(&(page as u32))
     }

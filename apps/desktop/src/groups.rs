@@ -59,7 +59,10 @@ fn group_title(group: &TabGroup) -> String {
 }
 
 /// Switch between the horizontal tab strip and the vertical tab bar.
-pub fn toggle_vertical(s: &mut App) {
+pub fn toggle_vertical(s: &mut App, tx: &mut Tx) {
+    // The centred title and the strip occupy the same band. Retire the old labels
+    // with the old workspace, rather than fading them across the new title.
+    tx.instant();
     s.rail.peek = false;
     s.tab_drag = Default::default();
     s.reveal_tab = true;

@@ -222,7 +222,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .instant_entrances()
         .on_button(nav::on_button)
         .child(chrome::tab_bar(s, k, insets, strip_w))
-        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::TITLEBAR_H), viewer::viewer(s, k, dark)));
+        // Changing tab orientation replaces the body's parent. An exiting copy would
+        // paint its old paper over the live page while the GPU slot has already moved.
+        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::TITLEBAR_H), viewer::viewer(s, k, dark)).transition(rune::Transition::none()));
     let root = files::drop_target(root);
     // Linux has no native pop-up menus: Rune hands them over and rune-kit draws them.
     let mut layer = Vec::new();

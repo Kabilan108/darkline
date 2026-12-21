@@ -486,7 +486,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .done();
     crate::own_menu::open(s, t::close_tab(), rows, p, move |s, picked, tx| {
         if picked == "orientation" {
-            crate::groups::toggle_vertical(s);
+            crate::groups::toggle_vertical(s, tx);
             return;
         }
         if crate::groups::pick(s, id, picked, tx) { return; }

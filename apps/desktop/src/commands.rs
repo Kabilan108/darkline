@@ -876,7 +876,7 @@ fn table() -> Vec<Command> {
         separator("View"),
         // Tab strip position and tab groups. The titles of the toggles follow the window's state
         // (`title_for`), so the menu and the palette always say what picking one does now.
-        dynamic_item("View", Title::Vertical, same("mod+shift+v"), |s, _| crate::groups::toggle_vertical(s)).id_("toggle-vertical-tabs").sub_only(msg::TABS),
+        dynamic_item("View", Title::Vertical, same("mod+shift+v"), crate::groups::toggle_vertical).id_("toggle-vertical-tabs").sub_only(msg::TABS),
         dynamic("View", Title::TabRail, |s, _| crate::groups::toggle_pin(s)).id_("toggle-tab-rail").sub_only(msg::TABS).when(|s| s.tab_layout.vertical),
         plain("View", msg::NEW_TAB_GROUP, |s, _| {
             if let Some(id) = s.tab().map(|t| t.id) {

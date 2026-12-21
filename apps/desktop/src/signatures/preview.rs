@@ -11,6 +11,13 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Previe
 use rune_theme_opencode::icons as ic;
 use zeroize::Zeroizing;
 
+// PreviewFrame pins its body 12 points in from the sides and inside 44-point top and bottom
+// bands (rune-kit's image_zoom PAD and BAND; the desktop kit is unscaled). Both panes take
+// this explicit size: build_auto only learns its size from layout feedback, so its first
+// frame fits the page into a zero-sized pane.
+const PREVIEW_PAD: f32 = 12.0;
+const PREVIEW_BAND: f32 = 44.0;
+
 pub(super) struct Page {
     signed: Document,
     index: usize,
@@ -100,16 +107,17 @@ fn step(s: &mut App, by: isize) {
     st.work(move || render(signed, &current, page));
 }
 
-fn pane(s: &App, page: &Page, side: usize, k: &Kit, reduced_motion: bool) -> El {
+fn pane(s: &App, page: &Page, side: usize, k: &Kit, reduced_motion: bool, size: [f32; 2]) -> El {
     let (key, label) = if side == 0 { ("signature-signed", t::signature_version()) } else { ("signature-current", t::sig_panel_current()) };
+    let label_h = k.ty.ui_medium.line_px();
+    let preview_size = [size[0], (size[1] - label_h).max(0.0)];
     let pane = col()
         .key(key)
-        .w(0.0)
-        .grow(1.0)
-        .h_full()
+        .w(size[0])
+        .h(size[1])
         .min_w(0.0)
         .min_h(0.0)
-        .child(text(label).font(k.ty.ui_medium).color(k.c.text_base).w_full().align(rune::Align::Center).truncate());
+        .child(text(label).font(k.ty.ui_medium).color(k.c.text_base).w_full().h(label_h).align(rune::Align::Center).truncate());
     let content = if let Some(pixels) = &page.pictures[side] {
         let (w, h) = pixels.size();
         let sheet = el()
@@ -119,18 +127,13 @@ fn pane(s: &App, page: &Page, side: usize, k: &Kit, reduced_motion: bool) -> El 
             .h_frac(h as f32 / page.natural[1])
             .role("img")
             .label(label);
-        // Two equal viewports, one shared transform. Measure only one so rounding
-        // an odd window width cannot make the two panes fight over the bounds.
-        let zoom = &s.signatures.zoom;
-        let preview = Preview::pane(|s: &mut App| &mut s.signatures.zoom, page.natural, el().child(sheet))
+        // Two equal viewports, one shared transform. Both use the same explicit pane size,
+        // so they fit alike on the first frame and stay in step through zoom and pan.
+        Preview::pane(|s: &mut App| &mut s.signatures.zoom, page.natural, el().child(sheet))
             .key(format!("{key}-page"))
             .label(label)
-            .padding(14.0);
-        if side == 0 || page.pictures[0].is_none() {
-            preview.build_auto(zoom, k, reduced_motion)
-        } else {
-            preview.build(zoom, k, zoom.measured_size().unwrap_or_default(), reduced_motion)
-        }
+            .padding(14.0)
+            .build(&s.signatures.zoom, k, preview_size, reduced_motion)
     } else {
         col()
             .w_full()
@@ -142,19 +145,23 @@ fn pane(s: &App, page: &Page, side: usize, k: &Kit, reduced_motion: bool) -> El 
     pane.child(el().grow(1.0).min_h(0.0).w_full().child(content))
 }
 
-pub(super) fn dialog(s: &App, page: &Page, layer: &mut Vec<El>, insets: rune::ChromeInsets, reduced_motion: bool) {
+pub(super) fn dialog(s: &App, page: &Page, layer: &mut Vec<El>, window: [f32; 2], insets: rune::ChromeInsets, reduced_motion: bool) {
     let Some(st) = &s.signatures.state else { return };
     let k = chrome::kit(true);
     let n = page.signed.page_count().max(st.doc.page_count());
     let position = t::mobile_page_of_count(page.index + 1, n);
     let title = format!("{} · {position}", t::sig_panel_compare());
+    let window = window.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let body = [(window[0] - 2.0 * PREVIEW_PAD).max(0.0), (window[1] - 2.0 * PREVIEW_BAND).max(0.0)];
+    let pane_w = ((body[0] - 1.0) / 2.0).max(0.0);
+    let pane_size = [pane_w, body[1]];
     let panes = row()
         .key("signature-split")
-        .w_full()
-        .h_full()
-        .child(pane(s, page, 0, k, reduced_motion))
+        .w(body[0])
+        .h(body[1])
+        .child(pane(s, page, 0, k, reduced_motion, pane_size))
         .child(el().w(1.0).h_full().fill(k.c.border_muted))
-        .child(pane(s, page, 1, k, reduced_motion));
+        .child(pane(s, page, 1, k, reduced_motion, pane_size));
     let rtl = reader_i18n::Language::current().rtl();
     let preview = PreviewFrame::new(panes)
         .zoom(

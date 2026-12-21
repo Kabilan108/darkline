@@ -186,6 +186,12 @@ pub fn layers_changed(s: &mut App, doc: u64) {
 /// Bring requests and shown pixels in line with the active tab's camera (and, split, the
 /// other pane's). Returns true when what the view shows changed.
 pub fn sync(s: &mut App) -> bool {
+    sync_view(s, false, None)
+}
+
+/// `uncapped_grid` lifts the grid's upload cap of 12 per frame: a handoff shows the whole
+/// replacement at once, so every cell it waited for goes up together.
+fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKey>>) -> bool {
     crate::launch::mark("app.sync.first");
     let (vw, vh) = (s.viewport[0], s.viewport[1]);
     let scale = s.scale;
@@ -329,7 +335,7 @@ pub fn sync(s: &mut App) -> bool {
     // window's first frame takes none: it's up in a few ms, where the first page's tiles take
     // ~35 ms more to upload on an integrated GPU; they show the frame after.
     let first = s.headless || rune::is_headless() || crate::launch::first_frame();
-    let (mut budget, mut more) = (if !first { 0 } else if grid { 12 } else { usize::MAX }, false);
+    let (mut budget, mut more) = (if !first { 0 } else if grid && !uncapped_grid { 12 } else { usize::MAX }, false);
     // A page still showing another zoom's tiles keeps them until its new ones have all landed
     // exact, up to 150 ms (DESIGN.md: keep the current view while the next gets ready), then they
     // go up together. One by one, some first as provisional resamples over the sharp old ones,
@@ -460,6 +466,11 @@ pub fn sync(s: &mut App) -> bool {
     // A grid or GPU page has no sharp CPU tiles. An empty iterator must not
     // count as coverage: only a real preview or scene qualifies.
     let covered = |i: usize| previewed.contains(&(i as u32)) || (!grid && (tiles_up(i) || s.gpu.as_ref().is_some_and(|g| g.has_themed(id, i, theme))));
+    // A single landed edge tile is not coverage. Use the same visible set as the first
+    // paint check, before handing a newly activated tab to the view.
+    if let Some(keys) = uncovered {
+        keys.extend(vis.clone().filter(|&i| !covered(i)).map(|i| preview_key(&tab.view.layout, id, i, generation).with_theme(theme)));
+    }
     let first_paint = tab.first_paint.is_none() && !vis.is_empty() && covered(vis.start);
     let gone: Vec<(TileKey, Shown)> = s
         .tiles
@@ -574,6 +585,32 @@ pub fn sync(s: &mut App) -> bool {
 
 /// The longest a jump waits for the previews of pages it brings on screen with nothing to show.
 const JUMP_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Keep the previous view while a newly visible document or a rotated page has no
+/// coverage. A dense map can still be bare at the usual jump limit (50 ms); only these
+/// replacements get the full 150 ms hold. Warm switches never wait.
+pub fn handoff(s: &mut App) {
+    if cfg!(not(feature = "threads")) || s.snapshot_blocks() || s.bench {
+        sync(s);
+        return;
+    }
+    let mut missing = Vec::new();
+    sync_view(s, true, Some(&mut missing));
+    if missing.is_empty() {
+        return;
+    }
+    // The grid only draws previews. A scene left in the cache from a previous
+    // arrangement cannot cover a grid cell.
+    let gpu = s.gpu.as_ref().filter(|_| !s.tab().is_some_and(|t| t.view.layout.arrange.grid()));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(150) && missing.iter().any(|k| {
+        !s.renderer.has(k) && !s.renderer.failed(k)
+            && !gpu.is_some_and(|g| g.has_themed(k.doc, k.page as usize, k.theme))
+    }) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    sync_view(s, true, None);
+}
 
 /// After a jump (End, Go to Page, a link, Back, a search hit...): `sync`, then, while a page now
 /// on screen has nothing to show (no tiles, no preview, no GPU scene), wait here for its preview,

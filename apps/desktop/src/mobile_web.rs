@@ -192,6 +192,7 @@ impl Host for Browser {
 fn init() -> Browser {
     crate::store::start();
     let mut reader = MobileView::new();
+    reader.hold_home = true;
     reader.set_tablet_hint(tablet());
     let tab_layout = crate::store::state().get("tablet_tabs").unwrap_or(reader.tab_layout);
     reader.tab_layout = tab_layout;

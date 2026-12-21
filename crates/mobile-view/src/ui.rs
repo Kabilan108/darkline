@@ -53,7 +53,12 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let [w, h] = s.viewport;
         let mut root = el().key("mobile-board").w_full().h_full().clip_soft(0.);
-        if let Some(doc) = &s.doc {
+        let opening = s.opening.is_some() && s.doc.is_some();
+        if opening {
+            // The normal renderer is already feeding the final layout, including a recent
+            // document's restored scroll. Don't expose bare sheets between those jobs.
+            root = root.child(self.home().inert());
+        } else if let Some(doc) = &s.doc {
             root = root.child(if s.reading {
                 self.read(doc)
             } else {
@@ -84,7 +89,7 @@ impl<H: Host> Ui<'_, H> {
         if let Some(msg) = s.error.as_ref().or(s.progress.as_ref()) {
             let [_, right, bottom, left] = s.view_insets();
             let width = (w - left - right - 32.).clamp(1., 560.);
-            let above_dock = if s.doc.is_some() && s.chrome && s.tool.is_none() && !s.reading {
+            let above_dock = if s.doc.is_some() && !opening && s.chrome && s.tool.is_none() && !s.reading {
                 136.
             } else {
                 84.
@@ -194,7 +199,7 @@ impl<H: Host> Ui<'_, H> {
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
             .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))).key("mobile-settings"));
         let mut body = col().key("mobile-home").absolute(x, top + 64.).size(column, height).scroll(ScrollSpec::default()).center_y().gap(8.);
-        if s.recent_files().is_empty() {
+        if s.home_recents().is_empty() {
             body = body
                 .child(el().h(if split { ((height - 160.) * 0.5).max(0.) } else { ((h - top - bottom - 360.) * 0.41).max(0.) }))
                 .child(
@@ -209,7 +214,7 @@ impl<H: Host> Ui<'_, H> {
                 .child(el().h(12.));
         } else {
             body = body.child(text(t::web_recent_files()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().pt(8.));
-            for file in s.recent_files() {
+            for file in s.home_recents() {
                 let open = file.id.clone();
                 let remove = open.clone();
                 let title = col()

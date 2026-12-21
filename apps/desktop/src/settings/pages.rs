@@ -119,9 +119,9 @@ fn tab_position(s: &App, k: &Kit) -> El {
     let control = SegmentedControl::new(&labels, Some(side))
         .fit()
         .label(t::tab_position())
-        .on_pick(|s: &mut App, i, _tx: &mut Tx| {
+        .on_pick(|s: &mut App, i, tx: &mut Tx| {
             if (i == 1) != s.tab_layout.vertical {
-                crate::groups::toggle_vertical(s);
+                crate::groups::toggle_vertical(s, tx);
             }
         })
         .build(k)

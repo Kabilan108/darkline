@@ -801,6 +801,9 @@ pub(crate) fn show(s: &mut App, i: usize) {
     // Pages the edit changed in place (an annotation added): their old pixels stay up, marked
     // provisional, until the new ones land, so the page doesn't flash white.
     let kept: std::collections::HashSet<usize> = pairs.iter().map(|&(_, j)| j).collect();
+    let rotated = i == s.active && old_sizes.len() == sizes.len() && old_sizes.iter().zip(sizes.iter()).enumerate().any(|(p, (old, new))| {
+        !kept.contains(&p) && old != new && old.w == new.h && old.h == new.w
+    });
     let redrawn: std::collections::HashSet<usize> = (0..sizes.len()).filter(|j| !kept.contains(j) && old_sizes.get(*j) == sizes.get(*j)).collect();
     relay(&mut tab.view, sizes.clone(), &pairs, viewport, scale);
     // A document split against itself: its other view too, in its own pane.
@@ -866,7 +869,11 @@ pub(crate) fn show(s: &mut App, i: usize) {
     if !query.trim().is_empty() {
         s.start_search_in(i, query);
     }
-    crate::tiles::sync(s);
+    if rotated {
+        crate::tiles::handoff(s);
+    } else {
+        crate::tiles::sync(s);
+    }
 }
 
 // ---- Page operations on the active tab's selection ----

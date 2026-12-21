@@ -60,6 +60,14 @@ impl MobileView {
         &self.recents.list
     }
 
+    /// What Home lists: frozen while it stays up over an opening document.
+    pub(super) fn home_recents(&self) -> &[RecentFile] {
+        match &self.opening {
+            Some(shown) if self.doc.is_some() => shown,
+            _ => &self.recents.list,
+        }
+    }
+
     pub fn take_recent_change(&mut self) -> Option<RecentChange> {
         self.recents.changes.pop_front()
     }

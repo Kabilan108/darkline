@@ -54,7 +54,7 @@ pub fn leading(s: &App, k: &Kit, menu: El) -> El {
     let toggle = IconButton::new(if s.tab_layout.vertical { &TOP } else { &SIDE })
         .variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large)
         .help(orientation_label(s)).shortcut(crate::keymap::label("toggle-vertical-tabs"))
-        .on_press(|s: &mut App, _: &mut Tx| groups::toggle_vertical(s))
+        .on_press(groups::toggle_vertical)
         .build(k).key("tabs-orientation").preserve_focus_on_press(true);
     let mut buttons = row().center_y().gap(2.0).child(menu).child(toggle);
     if s.tab_layout.vertical {
@@ -69,7 +69,7 @@ pub fn leading(s: &App, k: &Kit, menu: El) -> El {
 
 pub fn context(s: &mut App, p: PointerPress, _: &mut Tx) {
     let rows = Rows::new().item(Item::new("orientation", orientation_label(s)).shortcut_of("toggle-vertical-tabs")).done();
-    crate::own_menu::open(s, t::tabs(), rows, p, |s, _, _| groups::toggle_vertical(s));
+    crate::own_menu::open(s, t::tabs(), rows, p, |s, _, tx| groups::toggle_vertical(s, tx));
 }
 
 pub fn open_in(_: &mut App, group: u64, tx: &mut Tx) {

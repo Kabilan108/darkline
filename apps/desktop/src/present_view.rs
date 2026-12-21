@@ -36,7 +36,13 @@ const EXIT_PAD: f32 = 14.0;
 struct Held {
     shown: bool,
     fade: Option<(Tween<f32>, Instant)>,
-    last: Option<Pixels>,
+    last: Option<Slide>,
+}
+
+#[derive(Clone)]
+enum Slide {
+    Image(Pixels),
+    Paper(Color, (u32, u32)),
 }
 
 thread_local! {
@@ -56,7 +62,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) {
         let (w, h) = cx.window_size();
         [w, h]
     });
-    let pages = stage_el(&snap, stage, reduced, full);
+    let pages = stage_el(s, &snap, stage, reduced, full);
     // Reduce Motion and full screen reach the backend when they change, whatever the stage's size.
     let sync = el().key(format!("present-sync-{}{}", reduced as u8, full as u8)).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
         let scale = tx.scale();
@@ -86,9 +92,32 @@ pub fn layer(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     );
 }
 
+/// Seed the same hold used between slides with the page already rendered for the viewer.
+/// Copy once: the viewer can return its pixel buffer to the renderer on a fullscreen resize.
+fn opening_preview(s: &App, page: usize) -> Option<Slide> {
+    let tab = s.tab()?;
+    let doc = tab.doc.as_ref()?;
+    let layout = &tab.view.layout;
+    if page >= layout.len() {
+        return None;
+    }
+    let key = crate::tiles::preview_key(layout, doc.id(), page, doc.layer_generation()).with_theme(tab.view.page_theme);
+    let (w, h, rgba) = if let Some(shown) = s.tiles.get(&key) {
+        let Some(px) = &shown.px else { return Some(Slide::Paper(shown.solid, (shown.w, shown.h))) };
+        (shown.w, shown.h, px.rgba())
+    } else {
+        let tile = s.renderer.get(&key)?;
+        if tile.solid.is_some() {
+            return Some(Slide::Paper(crate::tiles::solid_color(tile.solid), (tile.bitmap.width, tile.bitmap.height)));
+        }
+        (tile.bitmap.width, tile.bitmap.height, tile.bitmap.data.clone())
+    };
+    (w > 0 && h > 0 && rgba.len() == w as usize * h as usize * 4).then(|| Slide::Image(Pixels::from_rgba(w, h, rgba)))
+}
+
 /// The stage: black, the page or the transition's layers on it. The pointer over it reveals the
 /// HUD and finds links; a click follows one, or turns to the next page.
-fn stage_el(snap: &Snapshot, stage: [f32; 2], reduced: bool, full: bool) -> El {
+fn stage_el(s: &App, snap: &Snapshot, stage: [f32; 2], reduced: bool, full: bool) -> El {
     let mut shown: Vec<El> = Vec::new();
     if let Some(frame) = &snap.transition {
         for (i, l) in frame.layers.iter().enumerate() {
@@ -100,18 +129,23 @@ fn stage_el(snap: &Snapshot, stage: [f32; 2], reduced: bool, full: bool) -> El {
         }
     }
     if shown.is_empty() {
-        // The page on screen, else the last one drawn while the next renders; black before the
-        // first arrives.
-        let px = HELD.with(|h| {
+        // Keep the page on screen while the full-size slide renders, including on entry.
+        let slide = HELD.with(|h| {
             let mut h = h.borrow_mut();
             if let Some(px) = snap.current {
-                h.last = Some(px.clone());
+                h.last = Some(Slide::Image(px.clone()));
+            } else if h.last.is_none() {
+                h.last = opening_preview(s, snap.page);
             }
             h.last.clone()
         });
-        shown.extend(px.map(|px| {
-            let [x, y, w, h] = fit(px.size(), stage);
-            el().key("present-page").absolute(x, y).size(w, h).pixels(&px).transition(Transition::none())
+        shown.extend(slide.map(|slide| {
+            let (sheet, size) = match slide {
+                Slide::Image(px) => (el().pixels(&px), px.size()),
+                Slide::Paper(color, size) => (el().fill(color), size),
+            };
+            let [x, y, w, h] = fit(size, stage);
+            sheet.key("present-page").absolute(x, y).size(w, h).transition(Transition::none())
         }));
     }
     el()
