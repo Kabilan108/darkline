@@ -448,3 +448,12 @@ fn an_optional_full_size_pattern_texture_cannot_discard_a_compact_display_list()
     let doc = Document::from_bytes(bytes, None).unwrap();
     assert!(doc.display_list(0, 40., Default::default()).is_some());
 }
+
+#[test]
+fn a_zero_length_stroke_paints_only_a_round_cap() {
+    let b = render(page("", "1 0 0 RG 20 w 0 J 40 80 m 40 80 l S 1 J 100 80 m 100 80 l S 2 J 160 80 m 160 80 l S", vec![]));
+    assert_eq!(px(&b, 40, 80), [255; 3]);
+    assert_eq!(px(&b, 100, 80), RED);
+    assert_eq!(px(&b, 108, 88), [255; 3]);
+    assert_eq!(px(&b, 160, 80), [255; 3]);
+}

@@ -37,6 +37,7 @@ system-fonts = ["dep:fontique"]
 # carrying them (below); native builds embed them as before.
 hayro-interpret = { version = "0.9", default-features = false }
 vello_cpu = { version = "0.3", default-features = false, features = ["std", "png", "u8_pipeline"] }
+vello_common = { version = "0.3", default-features = false, features = ["std"] }
 kurbo = "0.13"
 ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features = ["std"] }
 bytemuck = { version = "1", features = ["derive"] }

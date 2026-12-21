@@ -114,6 +114,16 @@ pub(crate) fn stroke_path_impl<'a>(
     let stroke_props = context.stroke_props().clone();
     let props = context.draw_props(true);
 
+    // LineTo nudges coincident endpoints to give a stroker a tangent. For
+    // a lone undashed point keep its exact endpoint: only a round cap paints
+    // it, and even the nudge itself can be visible under a large transform.
+    if path.is_none() && stroke_props.dash_array.is_empty()
+        && let [PathEl::MoveTo(p), PathEl::LineTo(_)] = context.path().elements()
+        && p == context.last_point()
+    {
+        let point = *p;
+        context.path_mut().elements_mut()[1] = PathEl::LineTo(point);
+    }
     let path = path.unwrap_or(context.path());
     let draw_mode = DrawMode::Stroke(stroke_props);
 

@@ -73,8 +73,8 @@ fn clip_line(a: Point, b: Point, r: Rect) -> Option<(f64, f64)> {
 }
 
 impl Renderer<'_> {
-    pub(super) fn set_stroke_properties(&mut self, stroke_props: &StrokeProps, is_text: bool) -> f32 {
-        let spec = StrokeSpec {
+    pub(super) fn stroke_spec(&self, stroke_props: &StrokeProps, is_text: bool) -> StrokeSpec {
+        StrokeSpec {
             line_width: stroke_props.line_width,
             // If we are stroking text, we reduce the threshold as it will otherwise lead to very
             // bold-looking text at low resolutions.
@@ -86,7 +86,11 @@ impl Renderer<'_> {
             miter_limit: stroke_props.miter_limit,
             dash: stroke_props.dash_array.iter().map(|n| *n as f64).collect(),
             dash_offset: stroke_props.dash_offset,
-        };
+        }
+    }
+
+    pub(super) fn set_stroke_properties(&mut self, stroke_props: &StrokeProps, is_text: bool) -> f32 {
+        let spec = self.stroke_spec(stroke_props, is_text);
         // Dashes too fine to draw here show at a larger scale, where a stroke with that many is
         // dashed only where it's seen (`bounded_dashes`): a list keeps its scale.
         self.ctx.set_stroke_spec(&spec);
@@ -106,6 +110,32 @@ impl Renderer<'_> {
         stroke_props: &StrokeProps,
         is_text: bool,
     ) {
+        // A lone point has no tangent for a square cap. Only a round cap
+        // paints it (ISO 32000-2, 8.5.3.2).
+        if let [PathEl::MoveTo(p), PathEl::LineTo(q)] = path.elements()
+            && p == q && stroke_props.dash_array.is_empty()
+        {
+            if stroke_props.line_cap == kurbo::Cap::Round {
+                let width = self.stroke_spec(stroke_props, is_text).stroke(&props.transform).width;
+                let factor = f64::from(max_factor(&props.transform));
+                if !(width * factor).is_finite() || factor == 0.0 {
+                    return;
+                }
+                // The outline includes the minimum device width at this scale.
+                self.ctx.scale_bound();
+                let circle = kurbo::Circle::new(*p, width * 0.5);
+                if self.misses_target(props.transform.transform_rect_bbox(circle.bounding_box())) {
+                    return;
+                }
+                let mut outline = BezPath::new();
+                for el in circle.path_elements(0.1 / factor) {
+                    self.global.guard.account(1, 0);
+                    outline.push(el);
+                }
+                self.fill_path(&outline, props, FillRule::NonZero);
+            }
+            return;
+        }
         self.apply_draw_props(&props);
         let coverage = self.set_stroke_properties(stroke_props, is_text);
 
@@ -221,17 +251,7 @@ impl Renderer<'_> {
     #[inline(never)]
     fn bounded_dashes(&mut self, path: &BezPath, transform: Affine, extent: f64) -> Option<BezPath> {
         let stroke = self.ctx.stroke();
-        let period: f64 = stroke.dash_pattern.iter().map(|d| d.abs()).sum();
-        // The control polygon's length: at least the path's, and cheap.
-        let length: f64 = path
-            .segments()
-            .map(|s| match s {
-                kurbo::PathSeg::Line(l) => l.p0.distance(l.p1),
-                kurbo::PathSeg::Quad(q) => q.p0.distance(q.p1) + q.p1.distance(q.p2),
-                kurbo::PathSeg::Cubic(c) => c.p0.distance(c.p1) + c.p1.distance(c.p2) + c.p2.distance(c.p3),
-            })
-            .sum();
-        if !(period > 0.0 && length / period > MAX_DASHES) {
+        if !many_dashes(path, stroke) {
             return None;
         }
         let inv = Some(transform.inverse()).filter(|i| i.determinant().is_finite() && i.determinant() != 0.0)?;
@@ -390,4 +410,18 @@ pub(super) fn segment_outline([p0, p1]: [Point; 2], stroke: &kurbo::Stroke) -> O
         PathEl::LineTo(a - n),
         PathEl::ClosePath,
     ]))
+}
+
+pub(super) fn many_dashes(path: &BezPath, stroke: &kurbo::Stroke) -> bool {
+    let period: f64 = stroke.dash_pattern.iter().map(|d| d.abs()).sum();
+    // The control polygon's length: at least the path's, and cheap.
+    let length: f64 = path
+        .segments()
+        .map(|s| match s {
+            kurbo::PathSeg::Line(l) => l.p0.distance(l.p1),
+            kurbo::PathSeg::Quad(q) => q.p0.distance(q.p1) + q.p1.distance(q.p2),
+            kurbo::PathSeg::Cubic(c) => c.p0.distance(c.p1) + c.p1.distance(c.p2) + c.p2.distance(c.p3),
+        })
+        .sum();
+    period > 0.0 && length / period > MAX_DASHES
 }

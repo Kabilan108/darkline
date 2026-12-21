@@ -63,11 +63,11 @@ impl Renderer<'_> {
 
     // TODO: Also hint stroked and clipping text, which can be off from hinted fills.
     // TODO: Don't hint text that is filled with a pattern.
-    fn hint(&self, glyph_run: &GlyphRun<'_, '_>) -> bool {
+    pub(super) fn hint(&self, glyph_run: &GlyphRun<'_, '_>) -> bool {
         self.global.hinting && glyph_run.writing_mode() == WritingMode::Horizontal
     }
 
-    fn fill_outline(
+    pub(super) fn fill_outline(
         &self,
         glyph: &OutlineGlyph,
         id: u128,

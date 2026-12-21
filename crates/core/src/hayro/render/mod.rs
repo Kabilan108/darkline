@@ -39,6 +39,7 @@ use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::peniko::{Compose, Fill, Mix};
 use vello_cpu::{Mask, Pixmap, RenderContext, peniko};
 
+mod batch;
 mod clip;
 mod form;
 mod glyph;
@@ -69,8 +70,7 @@ pub(crate) struct GlobalState {
 }
 
 /// Stops drawing once a render is cancelled or has drawn past its budget (path segments,
-/// glyphs and image pixels, in rough units). The interpreter still walks the rest of the
-/// content, but nothing more is drawn or allocated for it.
+/// glyphs and image pixels, in rough units). A stop unwinds out of the interpreter.
 /// Cheap to clone: clones share one count, so the caller keeps a handle that survives the unwind.
 #[derive(Clone)]
 pub(crate) struct Guard(std::rc::Rc<GuardInner>);
@@ -81,6 +81,7 @@ pub(crate) struct GuardInner {
     max_calls: u64,
     used: std::cell::Cell<u64>,
     calls: std::cell::Cell<u64>,
+    samples: std::cell::Cell<u64>,
     pub(crate) exceeded: std::cell::Cell<bool>,
     pub(crate) cancelled: std::cell::Cell<bool>,
 }
@@ -94,7 +95,7 @@ impl std::ops::Deref for Guard {
 
 impl Guard {
     pub(crate) fn new(cancel: Option<crate::render::CancelToken>, budget: u64, max_calls: u64) -> Self {
-        Self(std::rc::Rc::new(GuardInner { cancel, budget, max_calls, used: Default::default(), calls: Default::default(), exceeded: Default::default(), cancelled: Default::default() }))
+        Self(std::rc::Rc::new(GuardInner { cancel, budget, max_calls, used: Default::default(), calls: Default::default(), samples: Default::default(), exceeded: Default::default(), cancelled: Default::default() }))
     }
 
     /// Long single draws can run for many scanlines between device calls.
@@ -109,9 +110,23 @@ impl Guard {
     /// its budget, interpretation stops: the rest of the content stream isn't even read. It
     /// unwinds with [`StopRender`] (no panic hook runs), which the raster code catches.
     fn charge(&self, units: u64) -> bool {
+        self.account(units, 1);
+        false
+    }
+
+    // Streamed pixels and transient edges, like image samples, don't leave a
+    // command or a path in the scene. Carry fractions across draws and still
+    // check cancellation even when no sample reaches the target.
+    fn stream(&self, samples: usize) {
+        let samples = self.samples.get() + samples as u64;
+        self.samples.set(samples % 256);
+        self.account(samples / 256, 0);
+    }
+
+    fn account(&self, units: u64, commands: u64) {
         self.check_cancelled();
         let used = self.used.get() + units;
-        let calls = self.calls.get() + 1;
+        let calls = self.calls.get() + commands;
         self.used.set(used);
         self.calls.set(calls);
         if used > self.budget || calls > self.max_calls {
@@ -120,7 +135,6 @@ impl Guard {
         if self.exceeded.get() || self.cancelled.get() {
             std::panic::resume_unwind(Box::new(StopRender));
         }
-        false
     }
 
 
@@ -194,6 +208,7 @@ pub(crate) struct Renderer<'a> {
     decoded_images: image::DecodedImages,
     /// The groups open when the glyph run being drawn began (`None` outside one).
     run_groups: Option<usize>,
+    batch: Option<Box<RefCell<batch::Batch>>>,
 }
 
 /// An open transparency group: whether it drew into a layer of its own (a non-isolated group
@@ -224,6 +239,7 @@ impl<'r> Renderer<'r> {
             shape: 0,
             decoded_images: Default::default(),
             run_groups: None,
+            batch: None,
         }
     }
 
@@ -299,10 +315,12 @@ impl<'r> Renderer<'r> {
 
 impl<'a, 'r> Device<'a> for Renderer<'r> {
     fn draw_isolated(&mut self, form: &hayro_interpret::IsolatedForm<'_, 'a>) -> bool {
+        self.finish_batch();
         self.isolated(form)
     }
 
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
+        self.finish_batch();
         // An image costs its pixels, 256 a unit, at most the decode limit's. Only a full
         // charge permits streaming a larger source into a reduced image. One past what's left of the
         // budget stopped the page there, blank after it (125 images declaring 900 M pixels each:
@@ -332,11 +350,19 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        Self::push_clip_path(self, clip_path);
+        if let Some(batch) = &mut self.batch {
+            batch.get_mut().push(clip_path, &self.global.guard);
+        } else {
+            Self::push_clip_path(self, clip_path);
+        }
     }
 
     fn push_clip_rect(&mut self, rect: &Rect) {
-        Self::push_clip_rect(self, rect);
+        if let Some(batch) = &mut self.batch {
+            batch.get_mut().push_rect(*rect, &self.global.guard);
+        } else {
+            Self::push_clip_rect(self, rect);
+        }
     }
 
     fn push_transparency_group(
@@ -345,6 +371,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
     ) {
+        self.finish_batch();
         Self::push_transparency_group(self, opacity, mask, blend_mode);
     }
 
@@ -356,6 +383,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         isolated: bool,
         knockout: bool,
     ) {
+        self.finish_batch();
         Self::push_group(self, opacity, mask, blend_mode, isolated, knockout);
     }
 
@@ -364,6 +392,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn push_knockout_shape(&mut self) {
+        self.finish_batch();
         Self::push_knockout_shape(self);
     }
 
@@ -372,7 +401,11 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn pop_clip(&mut self) {
-        Self::pop_clip(self);
+        if let Some(batch) = &mut self.batch {
+            batch.get_mut().pop();
+        } else {
+            Self::pop_clip(self);
+        }
     }
 
     fn pop_transparency_group(&mut self) {
@@ -380,6 +413,12 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        if let Some(batch) = &self.batch {
+            if batch.borrow_mut().path(path, &props, draw_mode, self) {
+                return;
+            }
+            self.finish_batch();
+        }
         if self.global.guard.charge(path.elements().len() as u64 + 1) {
             return;
         }
@@ -387,6 +426,12 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        if let Some(batch) = &self.batch {
+            if batch.borrow_mut().rect(*rect, &props, draw_mode, self.global) {
+                return;
+            }
+            self.finish_batch();
+        }
         if self.global.guard.charge(5) {
             return;
         }
@@ -399,6 +444,12 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
+        if let Some(batch) = &self.batch {
+            if batch.borrow_mut().glyphs(glyph_run, &props, draw_mode, self) {
+                return;
+            }
+            self.finish_batch();
+        }
         if self.global.guard.charge(8 * glyph_run.glyphs().len() as u64) {
             return;
         }
@@ -450,6 +501,7 @@ impl<'a> RenderCache<'a> {
 #[derive(Clone, Copy)]
 pub struct RenderSettings {
     pub theme: crate::PageTheme,
+    pub paper: [u8; 4],
     /// Whether all images should forcibly be rendered with bilinear interpolation.
     pub force_image_interpolation: bool,
     /// The aliasing threshold for fills and strokes.
@@ -467,6 +519,7 @@ impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             theme: crate::PageTheme::Original,
+            paper: [0; 4],
             force_image_interpolation: false,
             aliasing_threshold: None,
             hinting: true,
@@ -517,7 +570,26 @@ pub(crate) fn render_into<'a>(
             device.clip_bounds.push(mapped_crop_box.intersect(target));
         }
 
-        interpret_page(page, &mut state, &mut device);
+        // For a normal, opaque page the source-over backdrop is paper from
+        // the first operation. Don't bake it into a group, mask or replay.
+        if !clip_crop_box && !device.ctx.recording() && device.theme == crate::PageTheme::Original
+            && interpreter_settings.render_content.contains(hayro_interpret::RenderContent::PAGE)
+        {
+            device.batch = batch::Batch::for_page(page, device.ctx, &global.guard, render_settings.paper);
+        }
+        if device.batch.is_some() {
+            // A budget stop still returns what was drawn before it.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpret_page(page, &mut state, &mut device)));
+            if let Err(payload) = result {
+                if payload.is::<StopRender>() && !global.guard.cancelled.get() {
+                    device.finish_batch();
+                }
+                std::panic::resume_unwind(payload);
+            }
+            device.finish_batch();
+        } else {
+            interpret_page(page, &mut state, &mut device);
+        }
 
         if clip_crop_box {
             device.pop_clip();

@@ -168,7 +168,7 @@ pub(crate) fn fill_glyph_path(ctx: &mut dyn Canvas, outline: &BezPath, transform
 
 /// Bytes of bitmaps a thread keeps for glyphs of lists replayed at other scales than they were
 /// recorded at: every zoom step makes new sizes, so they're dropped past this, not kept for good.
-const REPLAYED_BYTES: usize = 16 << 20;
+pub(super) const REPLAYED_BYTES: usize = 16 << 20;
 
 #[derive(Default)]
 struct Replayed {

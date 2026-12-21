@@ -709,7 +709,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
             with_cache(b, |pdf, cache| {
                 let Some(page) = page(pdf, cache, req.page) else { return };
                 let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale as f64);
-                render_into(&page, cache, &settings, &RenderSettings { theme: req.theme, ..RenderSettings::default() }, &mut tracked, transform, guard.clone());
+                render_into(&page, cache, &settings, &RenderSettings { theme: req.theme, paper, ..RenderSettings::default() }, &mut tracked, transform, guard.clone());
             })
         });
         if !finished {

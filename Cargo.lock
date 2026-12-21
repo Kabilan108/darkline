@@ -3413,6 +3413,7 @@ dependencies = [
  "serde_json",
  "similar",
  "unicode-normalization",
+ "vello_common",
  "vello_cpu",
  "web-time",
 ]
