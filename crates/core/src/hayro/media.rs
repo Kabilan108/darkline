@@ -25,7 +25,7 @@ const MAX_ANNOTS: usize = 20_000;
 /// not a map: actions with a target from another page are rare, and a 17,150-page manual
 /// must not pay for a map on every page.
 pub(crate) fn page_index_of(pdf: &Pdf, r: ObjRef) -> Option<usize> {
-    pdf.pages().iter().position(|p| p.raw().obj_id().map(ObjRef::from) == Some(r))
+    (0..pdf.pages().len()).find(|&i| pdf.pages().page_dict(i).and_then(|p| p.obj_id()).map(ObjRef::from) == Some(r))
 }
 
 fn obj_id(d: &Dict<'_>) -> Option<ObjId> {
@@ -617,7 +617,7 @@ fn aa_has_playable_media(pdf: &Pdf, aa: &Dict<'_>, caps: &Capabilities) -> bool 
 
 /// Whether the document contains any playable audio or video: Sound, Movie, Screen or RichMedia
 /// annotations with a playable clip, or sound/rendition actions on links, annotations, pages or
-/// the catalog (`/OpenAction`, `/AA`). Computed once at open and cached on `Document`.
+/// the catalog (`/OpenAction`, `/AA`). Cached on first use by `Document`.
 pub(crate) fn has_playable_media(pdf: &Arc<Pdf>) -> bool {
     let caps = Capabilities::default();
     let xref = pdf.xref();
@@ -635,8 +635,9 @@ pub(crate) fn has_playable_media(pdf: &Arc<Pdf>) -> bool {
             return true;
         }
     }
-    for (page, p) in pdf.pages().iter().enumerate() {
-        let raw = p.raw();
+    // Stop at the first playable action. Pages::iter resolves the entire tree up front.
+    for page in 0..pdf.pages().len() {
+        let Some(raw) = pdf.pages().page_dict(page) else { continue };
         if raw.contains_key(b"AA")
             && let Some(aa) = raw.get::<Dict<'_>>(b"AA")
             && aa_has_playable_media(pdf, &aa, &caps)

@@ -157,6 +157,9 @@ pub struct ReaderDocument {
 
 impl ReaderDocument {
     pub(crate) fn new(doc: Document, origin: Origin) -> ReaderDocument {
+        // Native clients query this on their UI thread after opening or editing
+        // on a worker. Keep the FFI's O(1) contract without populating all pages.
+        let _ = doc.has_media();
         ReaderDocument { doc, origin, pass: Default::default(), inspector: Default::default() }
     }
 

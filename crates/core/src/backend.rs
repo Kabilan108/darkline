@@ -295,7 +295,7 @@ pub trait Backend: Send + Sync {
         0
     }
     /// Whether the document contains any playable audio or video (Sound, Movie, Screen or
-    /// RichMedia annotations, or sound/rendition actions). Called once at open and cached.
+    /// RichMedia annotations, or sound/rendition actions). Cached on first use.
     fn has_media(&self) -> bool {
         false
     }

@@ -265,6 +265,12 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         renderer.want(crate::tiles::plan_themed(doc, &layout, scroll, viewport, scale, theme, &|_| false).jobs);
         crate::launch::mark("doc.prerender.queued");
     }
+    // The tab menu needs an exact answer synchronously. Check dictionaries
+    // here on the open worker, after queuing the first view, without filling
+    // the page cache or blocking the UI on its first context menu.
+    if let Some(doc) = &doc {
+        let _ = doc.has_media();
+    }
     let _ = tx.send(Opened::Doc {
         tab: id,
         result: result.map_err(|e| e.to_string()),

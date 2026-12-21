@@ -88,7 +88,7 @@ struct Inner {
     /// Each page's annotations, as read once (`Document::annots`): a document never changes, and
     /// an edit shows a new one.
     annots: Mutex<HashMap<usize, Arc<[crate::outline::PageAnnot]>>>,
-    has_media: bool,
+    has_media: std::sync::OnceLock<bool>,
     media: Mutex<HashMap<usize, MediaEntry>>,
     index: TextIndex,
     /// BLAKE3 of the file's bytes, for the OCR cache (worked out on first use, or in the
@@ -220,7 +220,6 @@ impl Document {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let pages = backend.page_count();
-        let has_media = backend.has_media();
         Document {
             inner: Arc::new(Inner {
                 backend,
@@ -231,7 +230,7 @@ impl Document {
                 regions: Mutex::new(HashMap::new()),
                 ocr: Mutex::new(HashMap::new()),
                 annots: Mutex::new(HashMap::new()),
-                has_media,
+                has_media: std::sync::OnceLock::new(),
                 media: Mutex::new(HashMap::new()),
                 index: TextIndex::new(pages),
                 #[cfg(feature = "ocr")]
@@ -501,9 +500,10 @@ impl Document {
     }
 
     /// Whether the document contains any playable audio or video (Sound, Movie, Screen or
-    /// RichMedia annotations, or sound/rendition actions). Computed once at open; O(1).
+    /// RichMedia annotations, or sound/rendition actions). The first query may visit every page; opening
+    /// a document or asking about one page need not pay for that scan.
     pub fn has_media(&self) -> bool {
-        self.inner.has_media
+        *self.inner.has_media.get_or_init(|| self.inner.backend.has_media())
     }
 
     /// The document's media on `page`, read once and kept (a page without media is remembered

@@ -112,8 +112,8 @@ impl HayroBackend {
             return Err(Error::new(ErrorKind::InvalidPdf, "the document has no pages the engine can read"));
         }
         // A tree whose counts lie (a node listing itself as a kid) is walked in full by the first
-        // lookup that finds out. Looking up the last page too makes the count the one the pages
-        // resolve to. Then the pages keep their places: a lie found later, by whichever thread
+        // lookup that finds out. Validate the last path too, indexing its siblings without
+        // materializing every page. Then freeze numbering: a lie found later, by whichever thread
         // reads its page first, would renumber the pages the others read after.
         let _ = pages.get(pages.len() - 1);
         pages.settle();

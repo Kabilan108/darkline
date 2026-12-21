@@ -43,25 +43,30 @@ impl From<ObjectIdentifier> for ObjRef {
     }
 }
 
+// ISO 32000-2, 7.2: comments separate tokens just like white space. The R must
+// itself be a whole token, not the start of another keyword.
+fn reference_marker(r: &mut Reader<'_>) -> Option<()> {
+    r.forward_tag(b"R")?;
+    (!r.peek_byte().is_some_and(crate::trivia::is_regular_character)).then_some(())
+}
+
 impl Skippable for ObjRef {
     fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
         r.skip::<u32>(false)?;
-        r.skip_white_spaces();
+        r.skip_white_spaces_and_comments();
         r.skip::<i32>(false)?;
-        r.skip_white_spaces();
-        r.forward_tag(b"R")?;
-
-        Some(())
+        r.skip_white_spaces_and_comments();
+        reference_marker(r)
     }
 }
 
 impl Readable<'_> for ObjRef {
     fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
         let obj_ref = r.read_without_context::<u32>()?;
-        r.skip_white_spaces();
+        r.skip_white_spaces_and_comments();
         let gen_num = r.read_without_context::<i32>()?;
-        r.skip_white_spaces();
-        r.forward_tag(b"R")?;
+        r.skip_white_spaces_and_comments();
+        reference_marker(r)?;
 
         Some(Self::new(obj_ref, gen_num))
     }

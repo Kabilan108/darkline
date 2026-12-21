@@ -117,3 +117,75 @@ fn pages_are_the_same_in_any_order_and_in_parallel() {
         }
     }
 }
+
+#[test]
+fn comments_separate_reference_tokens_in_kids_and_contents() {
+    let text = "BT /F1 12 Tf 20 20 Td (Third) Tj ET";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3% first\r0 R 4 0% second\r\nR 5 % third\n0 % more\n% still more\rR] /Count 3 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 250] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6% font\n0 R >> >> /Contents [7 0% text\nR] >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    assert_eq!(doc.page_count(), 3);
+    assert_eq!(doc.page_size(1).unwrap().h, 250.0);
+    assert_eq!(doc.text_page(2).unwrap().text().trim(), "Third");
+}
+
+#[test]
+fn deep_page_tree_keeps_inheritance_and_leaves_middle_pages_unread() {
+    // The last page used to trigger a full walk past 64 levels. Each remaining
+    // subtree shrinks by one, including the final single-page /Pages node.
+    let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
+    for i in 0..70 {
+        let node = 2 + i * 2;
+        let parent = if i == 0 { String::new() } else { format!("/Parent {} 0 R", node - 2) };
+        let next = if i == 69 { String::new() } else { format!("{} 0 R", node + 2) };
+        let attrs = match i {
+            0 => "/MediaBox [0 0 100 200] /Resources << /Font << /F1 142 0 R >> >>",
+            18 => "/Rotate 90",
+            53 => "/MediaBox [0 0 300 400]",
+            _ => "",
+        };
+        objs.push(format!("<< /Type /Pages {parent} /Kids [{} 0 R {next}] /Count {} {attrs} >>", node + 1, 70 - i));
+        objs.push(format!("<< /Type /Page /Parent {node} 0 R /Contents 143 0 R >>"));
+    }
+    let text = "BT /F1 12 Tf 20 20 Td (Inherited) Tj ET";
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    objs.push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()));
+    let doc = Document::from_bytes(pdf(&objs), None).unwrap();
+    assert_eq!(doc.page_count(), 70);
+    assert!(!doc.has_media_on_page(0));
+    assert!(!doc.page_sizes_known());
+    for (i, w, h) in [(69, 400., 300.), (18, 200., 100.), (17, 100., 200.), (53, 400., 300.), (52, 200., 100.)] {
+        let size = doc.page_size(i).unwrap();
+        assert_eq!((size.w, size.h), (w, h));
+    }
+    assert_eq!(doc.text_page(69).unwrap().text().trim(), "Inherited");
+    assert!(!doc.has_media());
+    assert!(!doc.page_sizes_known());
+    assert_eq!(doc.page_sizes().len(), 70);
+}
+
+#[test]
+fn shared_page_subtrees_keep_each_parents_inherited_values() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 6 >>".into(),
+        "<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 3 /MediaBox [0 0 100 200] >>".into(),
+        "<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 3 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Pages /Kids [7 0 R] /Count 1 /Rotate 90 >>".into(),
+        "<< /Type /Pages /Kids [8 0 R] /Count 2 /Rotate 90 >>".into(),
+        "<< /Type /Pages /Kids [9 0 R] /Count 1 >>".into(),
+        "<< /Type /Pages /Kids [9 0 R 10 0 R] /Count 2 >>".into(),
+        "<< /Type /Page >>".into(),
+        "<< /Type /Page /Rotate 0 >>".into(),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let sizes: Vec<_> = doc.page_sizes().iter().map(|s| (s.w, s.h)).collect();
+    assert_eq!(sizes, [(200., 100.), (200., 100.), (100., 200.), (400., 300.), (400., 300.), (300., 400.)]);
+}

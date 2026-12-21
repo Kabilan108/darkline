@@ -4,19 +4,22 @@ use crate::content::{TypedIter, UntypedIter};
 use crate::object::Array;
 use crate::object::Dict;
 use crate::object::Name;
+use crate::object::ObjRef;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
 use crate::object::{MaybeRef, Object};
 use crate::reader::ReaderContext;
-use crate::object::ObjRef;
 use crate::sync::{Arc, FxHashMap, FxHashSet, Mutex, MutexExt, OnceLock, Weak};
 use crate::transform::Transform;
 use crate::util::FloatExt;
 use crate::xref::XRef;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+use smallvec::SmallVec;
 
 /// Attributes that can be inherited.
 #[derive(Debug, Clone)]
@@ -24,7 +27,7 @@ struct PagesContext<'a> {
     media_box: Option<Rect>,
     crop_box: Option<Rect>,
     rotate: Option<i32>,
-    resources: Dict<'a>,
+    resources: Option<Dict<'a>>,
 }
 
 impl PagesContext<'_> {
@@ -33,7 +36,7 @@ impl PagesContext<'_> {
             media_box: None,
             crop_box: None,
             rotate: None,
-            resources: Dict::empty(),
+            resources: None,
         }
     }
 }
@@ -46,36 +49,42 @@ pub struct Pages<'a> {
     /// descending the tree along the kids' counts. `None` when the tree was walked up front.
     root: Option<Dict<'a>>,
     /// One slot per page (`/Count` of them), filled on first use.
-    slots: Vec<OnceLock<Option<Page<'a>>>>,
+    slots: Vec<Slot<'a>>,
     /// Every page, from walking the whole tree: up front for a tree whose counts can't be
     /// trusted, or later when a lookup found them contradicted.
     walked: OnceLock<Vec<Page<'a>>>,
-    /// Page-tree nodes already read during lookups, by where their dictionary sits in the
-    /// file's bytes (stable, and unique per object; direct and indirect alike).
-    nodes: Mutex<FxHashMap<usize, Arc<Node<'a>>>>,
+    /// Disjoint ranges still to split, keyed by first page. A split leaves only
+    /// unvisited subtrees here; single-page targets go straight into their slots.
+    branches: Mutex<BTreeMap<usize, (usize, Target<'a>)>>,
+    /// Unary paths can be referenced from several positions. Cache only
+    /// overrides on the path itself, never the first caller's inherited values.
+    chains: Mutex<FxHashMap<usize, Target<'a>>>,
     /// Set by `settle`: from then on the pages keep their places.
     settled: OnceLock<()>,
 }
 
-/// A kid in a page-tree node: an indirect object, or an index into `Node::direct`.
-#[derive(Clone, Copy)]
-enum Kid {
-    Ref(ObjRef),
-    Direct(u32),
+#[derive(Default)]
+struct Slot<'a> {
+    target: OnceLock<Target<'a>>,
+    // Reserve space for a pointer, not a full Page, for every page at open.
+    page: OnceLock<Option<Box<Page<'a>>>>,
 }
 
-/// A page-tree node's kids, read once, so finding a page is a binary search per level.
-struct Node<'a> {
-    kids: Vec<Kid>,
-    direct: Vec<Dict<'a>>,
-    /// Pages up to and including each kid; empty when every kid is a page.
-    ends: Vec<u32>,
+struct Target<'a> {
+    kid: Kid<'a>,
+    inherited: Arc<PagesContext<'a>>,
 }
+
+#[derive(Clone)]
+enum Kid<'a> {
+    Ref(ObjRef),
+    Direct(Dict<'a>),
+}
+
+type Children<'a> = SmallVec<[(Kid<'a>, usize); 4]>;
 
 /// More pages than this in `/Count` is not believed.
 const MAX_LAZY_PAGES: usize = 1 << 24;
-/// A deeper tree than this is treated as malformed.
-const MAX_TREE_DEPTH: usize = 64;
 
 impl<'a> Pages<'a> {
     /// Create a new `Pages` object. When the root's `/Count` agrees with its kids, no page is
@@ -86,20 +95,24 @@ impl<'a> Pages<'a> {
         xref: &'a XRef,
     ) -> Option<Self> {
         if let Some(count) = trusted_count(pages_dict, ctx, xref) {
+            let root = Target {
+                kid: Kid::Direct(pages_dict.clone()),
+                inherited: Arc::new(PagesContext::new()),
+            };
             return Some(Self {
                 xref,
                 ctx: ctx.clone(),
                 root: Some(pages_dict.clone()),
-                slots: (0..count).map(|_| OnceLock::new()).collect(),
+                slots: (0..count).map(|_| Slot::default()).collect(),
                 walked: OnceLock::new(),
-                nodes: Mutex::new(FxHashMap::default()),
+                branches: Mutex::new(BTreeMap::from([(0, (count, root))])),
+                chains: Mutex::new(FxHashMap::default()),
                 settled: OnceLock::new(),
             });
         }
 
         let mut pages = vec![];
-        let pages_ctx = PagesContext::new();
-        resolve_pages(pages_dict, &mut pages, pages_ctx, ctx)?;
+        resolve_pages(pages_dict, &mut pages, ctx)?;
         // Walked because the counts couldn't be trusted (not merely a very large tree).
         if node_count(pages_dict) != Some(pages.len()) {
             xref.note_page_tree(false);
@@ -111,7 +124,7 @@ impl<'a> Pages<'a> {
     fn from_walk(pages: Vec<Page<'a>>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Self {
         let walked = OnceLock::new();
         let _ = walked.set(pages);
-        Self { xref, ctx: ctx.clone(), root: None, slots: Vec::new(), walked, nodes: Mutex::new(FxHashMap::default()), settled: OnceLock::new() }
+        Self { xref, ctx: ctx.clone(), root: None, slots: Vec::new(), walked, branches: Mutex::new(BTreeMap::new()), chains: Mutex::new(FxHashMap::default()), settled: OnceLock::new() }
     }
 
     /// Create a new `Pages` object by bruteforce-searching.
@@ -158,13 +171,25 @@ impl<'a> Pages<'a> {
         if let Some(walked) = self.walked.get() {
             return walked.get(index);
         }
-        let root = self.root.as_ref()?;
         let slot = self.slots.get(index)?;
-        match slot.get_or_init(|| self.lookup(root, index)) {
+        match slot.page.get_or_init(|| self.lookup(index).map(Box::new)) {
             Some(page) => Some(page),
             // The tree contradicts its counts: walk it, as for an untrusted tree.
             None => self.walk().get(index),
         }
+    }
+
+    /// A leaf dictionary without retaining a Page for it. For queries over
+    /// settled trees that only need dictionary keys, e.g. annotation discovery.
+    pub fn page_dict(&self, index: usize) -> Option<Dict<'a>> {
+        if self.settled.get().is_none() || self.walked.get().is_some() {
+            return self.get(index).map(|p| p.raw().clone());
+        }
+        if let Some(page) = self.slots.get(index)?.page.get() {
+            return page.as_ref().map(|p| p.raw().clone());
+        }
+        // Unreadable settled slots are blank pages.
+        Some(self.descend(index).map(|(dict, _)| dict).unwrap_or_default())
     }
 
     /// Patched: the pages keep their places from now on. Until then (while the document is
@@ -179,50 +204,30 @@ impl<'a> Pages<'a> {
     }
 
     /// Page `index` by the kids' counts; once settled, a blank page where they lead nowhere.
-    fn lookup(&self, root: &Dict<'a>, index: usize) -> Option<Page<'a>> {
-        match self.descend(root, index) {
-            Ok(page) => Some(page),
+    fn lookup(&self, index: usize) -> Option<Page<'a>> {
+        match self.descend(index) {
+            Ok((dict, ctx)) => Page::new(&dict, &ctx, &self.ctx, false),
             Err(ctx) if self.settled.get().is_some() => Page::new(&Dict::empty(), &ctx, &self.ctx, false),
             Err(_) => None,
         }
     }
 
-    /// Whether every page has been read (`iter` and `resolve_all` then cost nothing).
+    /// Whether every page has been read.
     pub fn is_resolved(&self) -> bool {
-        self.walked.get().is_some() || self.slots.iter().all(|s| s.get().is_some())
+        self.walked.get().is_some() || self.slots.iter().all(|s| s.page.get().is_some())
     }
 
-    /// Read every page by walking the tree once (cheaper than looking each page up).
+    /// Use the same incremental index as individual lookups: a shared page
+    /// listed twice must keep both positions, even during a whole-document pass.
     pub fn resolve_all(&self) {
         if self.is_resolved() {
             return;
         }
-        let Some(root) = &self.root else { return };
-        // The counts followed through the whole tree: the pages a lookup each would find. The
-        // walk below may find others (it reads a page listed twice once: bug_1506.pdf's 4 pages
-        // are 2), so it is no substitute for lookups made already, or to come once settled.
-        let mut pages = vec![];
-        if self.counted(root, PagesContext::new(), 0, &mut pages).is_some() && pages.len() == self.slots.len() {
-            for (slot, page) in self.slots.iter().zip(pages) {
-                let _ = slot.set(Some(page));
+        for i in 0..self.slots.len() {
+            let _ = self.get(i);
+            if self.walked.get().is_some() {
+                break;
             }
-            return;
-        }
-        if self.settled.get().is_some() {
-            for i in 0..self.slots.len() {
-                let _ = self.get(i);
-            }
-            return;
-        }
-        let mut pages = vec![];
-        let _ = resolve_pages(root, &mut pages, PagesContext::new(), &self.ctx);
-        if pages.len() == self.slots.len() {
-            for (slot, page) in self.slots.iter().zip(pages) {
-                let _ = slot.set(Some(page));
-            }
-        } else {
-            self.xref.note_page_tree(false);
-            let _ = self.walked.set(pages);
         }
     }
 
@@ -238,108 +243,156 @@ impl<'a> Pages<'a> {
             self.xref.note_page_tree(false);
             let mut pages = vec![];
             if let Some(root) = &self.root {
-                let _ = resolve_pages(root, &mut pages, PagesContext::new(), &self.ctx);
+                let _ = resolve_pages(root, &mut pages, &self.ctx);
             }
             pages
         })
     }
 
-    fn load_kid(&self, node: &Node<'a>, kid: Kid) -> Option<Dict<'a>> {
+    fn load_kid(&self, kid: &Kid<'a>) -> Option<Dict<'a>> {
         match kid {
-            Kid::Ref(id) => self.xref.get_with::<Dict<'a>>(id.into(), &self.ctx),
-            Kid::Direct(i) => node.direct.get(i as usize).cloned(),
+            Kid::Ref(id) => self.xref.get_with((*id).into(), &self.ctx),
+            Kid::Direct(dict) => Some(dict.clone()),
         }
     }
 
-    /// A node's kids and their page counts, read on its first lookup. `None` when a kid's count
-    /// is missing or the kids add up to more than the node's `/Count` allows.
-    fn node(&self, dict: &Dict<'a>) -> Option<Arc<Node<'a>>> {
-        let id = dict.data().as_ptr() as usize;
-        if let Some(n) = self.nodes.get().get(&id) {
-            return Some(n.clone());
-        }
-        let count = node_count(dict)?;
-        let mut node = Node { kids: Vec::new(), direct: Vec::new(), ends: Vec::new() };
-        for kid in dict.get::<Array<'a>>(KIDS)?.raw_iter() {
-            let kid = match kid {
+    /// Partition a node's range before publishing any of it. For a flat node
+    /// defer reading the children themselves (a /Pages kid may also span one page).
+    fn children(&self, dict: &Dict<'a>, count: usize, index: usize) -> Option<Children<'a>> {
+        let mut kids: Children<'a> = dict.get::<Array<'a>>(KIDS)?.raw_iter().map(|item| {
+            let kid = match item {
                 MaybeRef::Ref(r) => Kid::Ref(r),
-                MaybeRef::NotRef(o) => {
-                    node.direct.push(o.into_dict().unwrap_or_default());
-                    Kid::Direct(node.direct.len() as u32 - 1)
-                }
+                MaybeRef::NotRef(o) => Kid::Direct(o.into_dict().unwrap_or_default()),
             };
-            node.kids.push(kid);
-        }
-        // As many kids as pages: every kid is a page (checked as each is read).
-        if node.kids.len() != count {
-            let mut end = 0u32;
-            for &kid in &node.kids {
-                // An unreadable kid holds no pages, as in the full walk.
-                end += match self.load_kid(&node, kid) {
-                    Some(d) if is_pages_node(&d) => u32::try_from(node_count(&d)?).ok()?,
-                    Some(_) => 1,
-                    None => 0,
+            (kid, 1)
+        }).collect();
+        if kids.len() != count {
+            let mut end = 0usize;
+            for (kid, len) in &mut kids {
+                let Some(d) = self.load_kid(kid) else {
+                    *len = 0;
+                    continue;
                 };
-                node.ends.push(end);
+                if is_pages_node(&d) {
+                    *len = node_count(&d)?;
+                }
+                let start = end;
+                end = end.checked_add(*len)?;
+                if end > count {
+                    return None;
+                }
+                // Carry the selected dictionary down; don't parse it twice.
+                if (start..end).contains(&index) {
+                    *kid = Kid::Direct(d);
+                }
             }
-            if end as usize != count {
+            if end != count {
                 return None;
             }
         }
-        let node = Arc::new(node);
-        self.nodes.get().insert(id, node.clone());
-        Some(node)
+        Some(kids)
     }
 
-    /// Find page `index` by its kids' counts. When the tree contradicts them, the attributes
-    /// inherited down to where it did.
-    fn descend(&self, root: &Dict<'a>, mut index: usize) -> Result<Page<'a>, PagesContext<'a>> {
-        let mut dict = root.clone();
-        let mut ctx = PagesContext::new();
-        for _ in 0..MAX_TREE_DEPTH {
-            // Not `PageTreeFrame::new`: reading `/Kids` scans the whole array, which made each
-            // lookup in a flat 50k-page tree cost 0.3 ms. The node holds the kids already.
-            ctx = inherit(&dict, ctx);
-            let Some(node) = self.node(&dict) else { return Err(ctx) };
-            let (kid, before) = if node.ends.is_empty() {
-                (node.kids.get(index).copied(), 0)
-            } else {
-                let j = node.ends.partition_point(|&e| e as usize <= index);
-                (node.kids.get(j).copied(), if j == 0 { 0 } else { node.ends[j - 1] as usize })
-            };
-            let Some(kid) = kid.and_then(|k| self.load_kid(&node, k)) else { return Err(ctx) };
-            index -= before;
-            if !is_pages_node(&kid) {
-                // A flat node's kid must be a page; any node's leaf is the page asked for.
-                return Page::new(&kid, &ctx, &self.ctx, false).ok_or(ctx);
+    /// The path to the last page can be as long as the document. Discard
+    /// ancestors as we go, sharing inherited values until an override. Unrelated
+    /// lookups can read already indexed leaves without waiting for this descent.
+    fn target(&self, index: usize) -> Result<&Target<'a>, Arc<PagesContext<'a>>> {
+        let slot = &self.slots[index].target;
+        if let Some(target) = slot.get() {
+            return Ok(target);
+        }
+        let mut branches = self.branches.get();
+        loop {
+            if let Some(target) = slot.get() {
+                return Ok(target);
             }
-            if node.ends.is_empty() {
+            // Every slot not yet assigned belongs to exactly one pending range.
+            let (&start, (count, target)) = branches.range(..=index).next_back().unwrap();
+            let count = *count;
+            let Some(dict) = self.load_kid(&target.kid) else { return Err(target.inherited.clone()) };
+            let ctx = inherit(&dict, &target.inherited);
+            let Some(kids) = self.children(&dict, count, index - start) else { return Err(ctx) };
+            // Strictly smaller ranges cannot cycle. Collapse equal-range
+            // edges with the same cycle check as single-page subtrees.
+            if count > 1 && kids.iter().any(|(_, len)| *len == count) {
+                let jump = self.chain(dict, count, &target.inherited)?;
+                branches.insert(start, (count, jump));
+                continue;
+            }
+            branches.remove(&start);
+            let mut first = start;
+            for (kid, len) in kids {
+                if len == 0 {
+                    continue;
+                }
+                let child = Target { kid, inherited: ctx.clone() };
+                if len == 1 {
+                    let _ = self.slots[first].target.set(child);
+                } else {
+                    branches.insert(first, (len, child));
+                }
+                first += len;
+            }
+        }
+    }
+
+    /// Compress a chain of nodes with the same count to its first branch
+    /// or leaf. Memoize every suffix, so a repeated subtree costs one walk
+    /// even when reached through different parents.
+    fn chain(&self, mut dict: Dict<'a>, count: usize, parent: &Arc<PagesContext<'a>>) -> Result<Target<'a>, Arc<PagesContext<'a>>> {
+        let mut chains = self.chains.get();
+        let mut seen = FxHashSet::default();
+        let mut path = Vec::new();
+        let mut ctx = parent.clone();
+        let (end, mut overrides) = loop {
+            let id = dict.data().as_ptr() as usize;
+            if let Some(jump) = chains.get(&id) {
+                break (jump.kid.clone(), jump.inherited.clone());
+            }
+            if !seen.insert(id) {
                 return Err(ctx);
             }
-            dict = kid;
+            let Some(kids) = self.children(&dict, count, 0) else { return Err(inherit(&dict, &ctx)) };
+            let Some((kid, _)) = kids.into_iter().find(|(_, len)| *len == count) else {
+                break (Kid::Direct(dict), Arc::new(PagesContext::new()));
+            };
+            let attrs = PagesContext::attributes(&dict);
+            ctx = attrs.over(&ctx);
+            path.push((id, (!attrs.is_empty()).then(|| Box::new(attrs))));
+            let Some(child) = self.load_kid(&kid) else { return Err(ctx) };
+            if !is_pages_node(&child) {
+                if count != 1 {
+                    return Err(ctx);
+                }
+                break (kid, Arc::new(PagesContext::new()));
+            }
+            if node_count(&child) != Some(count) {
+                return Err(ctx);
+            }
+            dict = child;
+        };
+        for (id, attrs) in path.into_iter().rev() {
+            if let Some(attrs) = attrs {
+                overrides = overrides.over(&Arc::new(*attrs));
+            }
+            chains.insert(id, Target { kid: end.clone(), inherited: overrides.clone() });
         }
-        Err(ctx)
+        Ok(Target { kid: end, inherited: overrides.over(parent) })
     }
 
-    /// Every page under `dict`, in order, as `descend` finds each. `None` where the tree
-    /// contradicts the counts (then each page is looked up on its own).
-    fn counted(&self, dict: &Dict<'a>, ctx: PagesContext<'a>, depth: usize, out: &mut Vec<Page<'a>>) -> Option<()> {
-        if depth == MAX_TREE_DEPTH {
-            return None;
+    fn descend(&self, index: usize) -> Result<(Dict<'a>, Arc<PagesContext<'a>>), Arc<PagesContext<'a>>> {
+        let target = self.target(index)?;
+        let ctx = &target.inherited;
+        let Some(dict) = self.load_kid(&target.kid) else { return Err(ctx.clone()) };
+        if !is_pages_node(&dict) {
+            return Ok((dict, ctx.clone()));
         }
-        let ctx = inherit(dict, ctx);
-        let node = self.node(dict)?;
-        for &kid in &node.kids {
-            match self.load_kid(&node, kid) {
-                Some(kid) if !is_pages_node(&kid) => out.push(Page::new(&kid, &ctx, &self.ctx, false)?),
-                // In a flat node every kid is a page.
-                _ if node.ends.is_empty() => return None,
-                Some(kid) => self.counted(&kid, ctx.clone(), depth + 1, out)?,
-                // An unreadable kid holds no pages, as `node` counts it.
-                None => {}
-            }
+        if node_count(&dict) != Some(1) {
+            return Err(ctx.clone());
         }
-        Some(())
+        let jump = self.chain(dict, 1, ctx)?;
+        let Some(leaf) = self.load_kid(&jump.kid) else { return Err(jump.inherited) };
+        Ok((leaf, jump.inherited))
     }
 }
 
@@ -352,14 +405,35 @@ impl<'a> core::ops::Index<usize> for Pages<'a> {
 }
 
 /// The attributes a page-tree node passes down to its pages.
-fn inherit<'a>(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> PagesContext<'a> {
-    ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
-    ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
-    ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
-    if let Some(resources) = dict.get::<Dict<'a>>(RESOURCES) {
-        ctx.resources = resources;
+fn inherit<'a>(dict: &Dict<'a>, parent: &Arc<PagesContext<'a>>) -> Arc<PagesContext<'a>> {
+    PagesContext::attributes(dict).over(parent)
+}
+
+impl<'a> PagesContext<'a> {
+    fn attributes(dict: &Dict<'a>) -> Self {
+        Self {
+            media_box: dict.get::<Rect>(MEDIA_BOX),
+            crop_box: dict.get::<Rect>(CROP_BOX),
+            rotate: dict.get::<i32>(ROTATE),
+            resources: dict.get::<Dict<'a>>(RESOURCES),
+        }
     }
-    ctx
+
+    fn is_empty(&self) -> bool {
+        self.media_box.is_none() && self.crop_box.is_none() && self.rotate.is_none() && self.resources.is_none()
+    }
+
+    fn over(&self, parent: &Arc<Self>) -> Arc<Self> {
+        if self.is_empty() {
+            return parent.clone();
+        }
+        Arc::new(Self {
+            media_box: self.media_box.or(parent.media_box),
+            crop_box: self.crop_box.or(parent.crop_box),
+            rotate: self.rotate.or(parent.rotate),
+            resources: self.resources.clone().or_else(|| parent.resources.clone()),
+        })
+    }
 }
 
 fn is_pages_node(dict: &Dict<'_>) -> bool {
@@ -392,32 +466,25 @@ fn trusted_count<'a>(root: &Dict<'a>, ctx: &ReaderContext<'a>, xref: &'a XRef) -
             MaybeRef::Ref(id) => xref.get_with::<Dict<'a>>(id.into(), ctx),
             MaybeRef::NotRef(object) => object.into_dict(),
         };
-        sum += match &dict {
+        sum = sum.checked_add(match &dict {
             Some(d) if is_pages_node(d) => node_count(d)?,
             Some(_) => 1,
             None => 0,
-        };
+        })?;
     }
     (sum == count).then_some(count)
 }
 
 struct PageTreeFrame<'a> {
     kids: ArrayIter<'a>,
-    ctx: PagesContext<'a>,
+    ctx: Arc<PagesContext<'a>>,
 }
 
 impl<'a> PageTreeFrame<'a> {
-    fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> Option<Self> {
-        ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
-        ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
-        ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
-        if let Some(resources) = dict.get::<Dict<'a>>(RESOURCES) {
-            ctx.resources = resources;
-        }
-
+    fn new(dict: &Dict<'a>, parent: &Arc<PagesContext<'a>>) -> Option<Self> {
         Some(Self {
             kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
-            ctx,
+            ctx: inherit(dict, parent),
         })
     }
 }
@@ -425,7 +492,6 @@ impl<'a> PageTreeFrame<'a> {
 fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
-    ctx: PagesContext<'a>,
     reader_ctx: &ReaderContext<'a>,
 ) -> Option<()> {
     let mut visited = FxHashSet::default();
@@ -434,7 +500,7 @@ fn resolve_pages<'a>(
         visited.insert(id);
     }
 
-    let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
+    let mut stack = vec![PageTreeFrame::new(pages_dict, &Arc::new(PagesContext::new()))?];
 
     while let Some(frame) = stack.last_mut() {
         let Some(kid) = frame.kids.next() else {
@@ -462,7 +528,7 @@ fn resolve_pages<'a>(
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                if let Some(child) = PageTreeFrame::new(&dict, &frame.ctx) {
                     stack.push(child);
                 }
             }
@@ -541,7 +607,7 @@ impl<'a> Page<'a> {
 
         let resources = Resources::new(
             dict.get::<Dict<'a>>(RESOURCES)
-                .unwrap_or_else(|| ctx.resources.clone()),
+                .or_else(|| ctx.resources.clone()).unwrap_or_default(),
         );
 
         Some(Self {

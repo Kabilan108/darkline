@@ -889,7 +889,11 @@ pub(crate) fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
     finder.jump(pos);
     finder.forward_tag(needle)?;
     finder.skip_white_spaces_and_comments();
-    finder.read_without_context::<i32>()?.try_into().ok()
+    // File offsets can exceed the signed 32-bit range. Parse the integer token
+    // directly so neither a fractional value nor an overflow can be rounded.
+    let token = finder.skip::<usize>(false)?;
+    let offset = core::str::from_utf8(token).ok()?.parse::<usize>().ok()?;
+    (offset < data.len()).then_some(offset)
 }
 
 /// A type of xref entry.
@@ -962,14 +966,14 @@ struct XRefEntry {
 impl XRefEntry {
     pub(crate) fn read(data: &[u8]) -> Option<Self> {
         #[inline(always)]
-        fn parse_u32(data: &[u8]) -> Option<u32> {
-            let mut accum = 0_u32;
+        fn parse_decimal(data: &[u8]) -> Option<usize> {
+            let mut accum = 0usize;
 
             for byte in data {
                 accum = accum.checked_mul(10)?;
 
                 match *byte {
-                    b'0'..=b'9' => accum = accum.checked_add((*byte - b'0') as u32)?,
+                    b'0'..=b'9' => accum = accum.checked_add((*byte - b'0') as usize)?,
                     _ => return None,
                 }
             }
@@ -977,8 +981,8 @@ impl XRefEntry {
             Some(accum)
         }
 
-        let offset = parse_u32(&data[0..10])? as usize;
-        let gen_number = i32::try_from(parse_u32(&data[11..16])?).ok()?;
+        let offset = parse_decimal(&data[0..10])?;
+        let gen_number = i32::try_from(parse_decimal(&data[11..16])?).ok()?;
 
         let used = data[17] == b'n';
 
@@ -1157,7 +1161,7 @@ fn populate_xref_impl_inner<'a>(
     xref_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
 ) -> Option<&'a [u8]> {
-    if !visited.insert(pos) {
+    if pos >= data.len() || !visited.insert(pos) {
         return None;
     }
 
@@ -1217,15 +1221,15 @@ fn populate_from_xref_table<'a>(
 
     let mut max_obj = 0;
 
-    if let Some(prev) = trailer.get::<i32>(PREV) {
+    if let Some(prev) = trailer.get::<i64>(PREV) {
         // First insert the entries from any previous xref tables.
-        populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
+        populate_xref_impl_inner(data, usize::try_from(prev).ok()?, insert_map, visited)?;
     }
 
     // In hybrid files, entries in `XRefStm` should have higher priority, therefore we insert them
     // after looking at `PREV`.
-    if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
+    if let Some(xref_stm) = trailer.get::<i64>(XREF_STM) {
+        populate_xref_impl_inner(data, usize::try_from(xref_stm).ok()?, insert_map, visited)?;
     }
 
     // Size the map once for the whole table instead of growing it (-30% on 334k objects).
@@ -1268,9 +1272,9 @@ fn populate_from_xref_stream<'a>(
         .read_with_context::<IndirectObject<Stream<'_>>>(&ReaderContext::dummy())?
         .get();
 
-    if let Some(prev) = stream.dict().get::<i32>(PREV) {
+    if let Some(prev) = stream.dict().get::<i64>(PREV) {
         // First insert the entries from any previous xref tables.
-        let _ = populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
+        let _ = populate_xref_impl_inner(data, usize::try_from(prev).ok()?, insert_map, visited)?;
     }
 
     let size = stream.dict().get::<u32>(SIZE)?;
@@ -1314,24 +1318,17 @@ fn populate_from_xref_stream<'a>(
     Some(stream.dict().data())
 }
 
+// The second field is a file offset for an ordinary object but an object
+// number for a compressed one. Narrow only after distinguishing the two.
+fn xref_stream_uint(data: &[u8]) -> Option<u64> {
+    let mut bytes = [0; 8];
+    let start = bytes.len().checked_sub(data.len())?;
+    bytes[start..].copy_from_slice(data);
+    Some(u64::from_be_bytes(bytes))
+}
+
 fn xref_stream_num(data: &[u8]) -> Option<u32> {
-    Some(match data.len() {
-        0 => return None,
-        1 => u8::from_be(data[0]) as u32,
-        2 => u16::from_be_bytes(data[0..2].try_into().ok()?) as u32,
-        3 => u32::from_be_bytes([0, data[0], data[1], data[2]]),
-        4 => u32::from_be_bytes(data[0..4].try_into().ok()?),
-        8 => {
-            if let Ok(num) = u32::try_from(u64::from_be_bytes(data[0..8].try_into().ok()?)) {
-                return Some(num);
-            } else {
-                return None;
-            }
-        }
-        _n => {
-            return None;
-        }
-    })
+    u32::try_from(xref_stream_uint(data)?).ok()
 }
 
 fn xref_stream_subsection<'a>(
@@ -1359,12 +1356,8 @@ fn xref_stream_subsection<'a>(
                 xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
             }
             1 => {
-                let offset = if f2_len > 0 {
-                    let data = xref_reader.read_bytes(f2_len as usize)?;
-                    xref_stream_num(data)?
-                } else {
-                    0
-                };
+                let field = xref_reader.read_bytes(f2_len as usize)?;
+                let offset = usize::try_from(xref_stream_uint(field)?).ok()?;
 
                 let gen_number = if f3_len > 0 {
                     let data = xref_reader.read_bytes(f3_len as usize)?;
@@ -1375,7 +1368,7 @@ fn xref_stream_subsection<'a>(
 
                 insert_map.insert(
                     ObjectIdentifier::new(obj_number, gen_number as i32),
-                    EntryType::Normal(offset as usize),
+                    EntryType::Normal(offset),
                 );
             }
             2 => {
