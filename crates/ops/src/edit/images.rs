@@ -27,6 +27,8 @@ struct Decoded {
     w: u32,
     h: u32,
     dpi: Option<f64>,
+    /// The vertical resolution, when the file records one apart from `dpi`.
+    dpi_y: Option<f64>,
     dict: Dict,
     data: Vec<u8>,
     smask: Option<Vec<u8>>,
@@ -79,7 +81,7 @@ fn jpeg(b: &[u8]) -> Option<Decoded> {
                 }
                 d.set("BitsPerComponent", Obj::Int(8));
                 d.set("Filter", Obj::Name(b"DCTDecode".to_vec()));
-                return Some(Decoded { w, h, dpi, dict: d, data: b.to_vec(), smask: None });
+                return Some(Decoded { w, h, dpi, dpi_y: None, dict: d, data: b.to_vec(), smask: None });
             }
             0xDA => break,
             _ => {}
@@ -102,6 +104,7 @@ fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
         let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
         buf.truncate(info.buffer_size());
         let dpi = r.info().pixel_dims.and_then(|p| (p.unit == png::Unit::Meter && p.xppu > 0).then_some(p.xppu as f64 * 0.0254));
+        let dpi_y = r.info().pixel_dims.and_then(|p| (p.unit == png::Unit::Meter && p.yppu > 0).then_some(p.yppu as f64 * 0.0254));
         let (w, h) = (info.width, info.height);
         let (data, smask, gray) = match info.color_type {
             png::ColorType::Grayscale => (buf, None, true),
@@ -114,7 +117,7 @@ fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
         let mut d = Dict::new();
         d.set("ColorSpace", Obj::Name(if gray { b"DeviceGray".to_vec() } else { b"DeviceRGB".to_vec() }));
         d.set("BitsPerComponent", Obj::Int(8));
-        Ok(Decoded { w, h, dpi, dict: d, data, smask })
+        Ok(Decoded { w, h, dpi, dpi_y, dict: d, data, smask })
     })())
 }
 
@@ -274,6 +277,7 @@ pub(crate) struct ImageMade {
     pub(crate) w: u32,
     pub(crate) h: u32,
     pub(crate) dpi: Option<f64>,
+    pub(crate) dpi_y: Option<f64>,
 }
 
 /// An image XObject (and its soft mask) from a JPEG (kept as it is) or a PNG (Flate).
@@ -314,5 +318,5 @@ pub(crate) fn image_object(doc: &mut EditDoc, name: &str, bytes: &[u8]) -> Resul
         crate::pdf::write::deflate(&dec.data, 6)
     };
     let im = doc.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(data.into()) })));
-    Ok((im, ImageMade { w: dec.w, h: dec.h, dpi: dec.dpi }))
+    Ok((im, ImageMade { w: dec.w, h: dec.h, dpi: dec.dpi, dpi_y: dec.dpi_y }))
 }

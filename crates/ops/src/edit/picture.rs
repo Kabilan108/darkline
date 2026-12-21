@@ -66,7 +66,9 @@ pub fn natural_size(name: &str, bytes: &[u8]) -> Result<[f64; 2]> {
     let mut scratch = EditDoc::blank();
     let (_, m) = super::images::image_object(&mut scratch, name, bytes)?;
     let dpi = m.dpi.filter(|d| *d > 0.0).unwrap_or(96.0);
-    Ok([m.w as f64 * 72.0 / dpi, m.h as f64 * 72.0 / dpi])
+    // Pixels that aren't square (a fax's 204 × 98 dpi, an image a page stretched) keep their shape.
+    let dpi_y = m.dpi_y.filter(|d| *d > 0.0).unwrap_or(dpi);
+    Ok([m.w as f64 * 72.0 / dpi, m.h as f64 * 72.0 / dpi_y])
 }
 
 /// The page's own transform from user space to page space, and the matrix drawing the unit

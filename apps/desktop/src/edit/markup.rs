@@ -1184,7 +1184,7 @@ pub fn popover_open(s: &App) -> bool {
 
 /// An annotation or an image is picked on the page.
 pub fn picked(s: &App) -> bool {
-    s.edit.mk.picked.is_some() || s.edit.pi.picked.is_some()
+    s.edit.mk.picked.is_some() || super::picture::current(s).is_some()
 }
 
 /// Esc on what's picked: let go of it.

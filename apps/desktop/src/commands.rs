@@ -747,6 +747,14 @@ fn table() -> Vec<Command> {
         item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(crate::edit::can_redo),
         separator("Edit").popup_only_(),
         item("Edit", msg::COPY, same("mod+c"), |s, _| s.copy()).popup_only_().when(copies_pages),
+        // An image on the page in view (edit/picture.rs). ⌘V reads the clipboard on purpose, so an
+        // image kept here pastes even when the system's clipboard reads back nothing; the browser
+        // serves ⌘V with its own paste event instead (Rune's root paste: no permission prompt). A
+        // focused field takes ⌘V first either way.
+        #[cfg(not(target_arch = "wasm32"))]
+        item("Edit", msg::PASTE, same("mod+v"), crate::edit::picture::paste_command).popup_only_().when(crate::edit::picture::pastes),
+        #[cfg(target_arch = "wasm32")]
+        plain("Edit", msg::PASTE, crate::edit::picture::paste_command).popup_only_().system_(same("mod+v")).when(crate::edit::picture::pastes),
         item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
         item("Edit", msg::TAKE_SNAPSHOT, per("ctrl+cmd+4", "ctrl+shift+a", "ctrl+shift+a"), |s, _| crate::snapshot::open(s)).after_("copy:").id_("take-snapshot").tool("snapshot", &crate::tools::SNAPSHOT).when(has_document).doc(),
         item("Edit", msg::SELECT_ALL, same("mod+a"), select_all).popup_only_().when(has_document),
@@ -1056,6 +1064,7 @@ fn table() -> Vec<Command> {
         // What's picked on the page, and the tools.
         key(TextEdit, msg::SELECTION_MENU, per("", "shift+f10, contextmenu", "shift+f10, contextmenu"), |s, _| crate::edit::markup::typing_menu_from_keys(s)).when(crate::edit::text_box::typing).listed().menu_key().instead(&["selection-menu", "picked-menu"]).id_("text-box-menu"),
         key(Picked, msg::SELECTION_MENU, per("", "shift+f10, contextmenu", "shift+f10, contextmenu"), |s, _| crate::edit::markup::menu_from_keys(s)).listed().menu_key().instead(&["selection-menu"]).id_("picked-menu"),
+        key(Picked, msg::IMAGE_COPY, same("mod+c"), crate::edit::picture::copy).when(crate::edit::picture::picked_image).instead(&["copy"]).id_("copy-picked-image"),
         key(Picked, msg::DELETE_SELECTED, same("backspace, delete"), |s, _| crate::edit::markup::delete_selected(s)).instead(&["delete-pages", "remove-last-mark"]).id_("delete-selected"),
         key(Picked, msg::MARKUP_EDIT_TEXT, same("enter"), |s, _| crate::edit::markup::edit_picked(s)).when(crate::edit::markup::picked_text_box).instead(&["grid-open", "apply-crop", "place-text-box", "choose", "scan-next-page", "stamp-place-middle"]).id_("edit-text-box"),
         // A point at a time, ten with Shift.

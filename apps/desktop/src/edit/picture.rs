@@ -5,6 +5,12 @@
 //! into place, resized by its corners with its shape kept, or removed with ⌫. Each step is one
 //! edit, undone like the others; saving is an incremental update.
 //!
+//! Copy and paste carry an image between documents: ⌘C on a picked image copies it as Copy image
+//! does (`reading::images::copy_page_image`), and ⌘V with no field focused (Rune's root paste), Edit ▸
+//! Paste or a page's Paste puts the clipboard's image on the page in view, or where pressed, the
+//! same way as a dropped one. The image copied last is kept here too, for where the system's
+//! clipboard refused it or can't be read (a headless run, a browser without the permission).
+//!
 //! The Edit text tool picks the images the page itself draws the same way, under any annotation (see
 //! `reader_ops::edit::page_images`); one clipped with other drawing is picked to be removed, with
 //! a pill saying why it can't move.
@@ -57,8 +63,10 @@ type Cache<T> = RefCell<HashMap<(u64, usize), Rc<Vec<T>>>>;
 
 #[derive(Default)]
 pub struct State {
-    /// The picked image and its page.
+    /// The picked image and its page, and the tab it was picked on (read through [`current`]:
+    /// another tab shows nothing picked, however it came to the front).
     pub picked: Option<(usize, Pick)>,
+    tab: Option<u64>,
     grab: Option<Grab>,
     /// Where files being dragged over a page are: the page and the point (page space).
     drop_at: Option<(usize, [f64; 2])>,
@@ -66,6 +74,8 @@ pub struct State {
     drop_over: Option<usize>,
     cache: Cache<Placed>,
     drawn: Cache<PageImage>,
+    /// The image copied last (PNG), and whether the system's clipboard refused it.
+    pub clip: Option<(Arc<Vec<u8>>, bool)>,
 }
 
 /// Page `page`'s images from `cache`, read with `read` when the document shown is new.
@@ -96,28 +106,40 @@ fn inside(r: &[f64; 4], pt: [f64; 2]) -> bool {
     pt[0] >= r[0] && pt[0] <= r[2] && pt[1] >= r[1] && pt[1] <= r[3]
 }
 
+/// The picked image and its page, when it was picked on the tab shown.
+pub fn current(s: &App) -> Option<&(usize, Pick)> {
+    s.edit.pi.picked.as_ref().filter(|_| s.edit.pi.tab.is_some() && s.tab().map(|t| t.id) == s.edit.pi.tab)
+}
+
+/// Pick `what` on page `page` of the tab shown.
+pub(crate) fn pick(s: &mut App, page: usize, what: Pick) {
+    s.edit.pi.tab = s.tab().map(|t| t.id);
+    s.edit.pi.picked = Some((page, what));
+}
+
 /// The picked image drawn by the page, if that's what's picked.
 fn picked_drawn(s: &App, page: usize) -> Option<PageImage> {
-    let Some((p, Pick::Drawn(i))) = &s.edit.pi.picked else { return None };
+    let Some((p, Pick::Drawn(i))) = current(s) else { return None };
     (*p == page).then(|| drawn(s, page).get(*i).cloned()).flatten()
 }
 
 /// Why the picked image can't be moved, for the pill over the pages.
 pub fn pill(s: &App) -> Option<String> {
-    let (page, _) = s.edit.pi.picked.as_ref()?;
+    let (page, _) = current(s)?;
     picked_drawn(s, *page)?.fixed
 }
 
 /// Put the image in file `path` on page `page`, centred on `at` (page space), and pick it.
 fn insert(s: &mut App, page: usize, at: [f64; 2], path: &Path) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let bytes = match crate::files::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            s.edit.error = Some(t::cant_read(name, e));
-            return;
-        }
-    };
+    match crate::files::read(path) {
+        Ok(b) => insert_bytes(s, page, at, name, b),
+        Err(e) => s.edit.error = Some(t::cant_read(name, e)),
+    }
+}
+
+/// Put image `bytes` (PNG or JPEG) named `name` on page `page`, centred on `at`, and pick it.
+fn insert_bytes(s: &mut App, page: usize, at: [f64; 2], name: String, bytes: Vec<u8>) {
     let natural = match engine::natural_size(&name, &bytes) {
         Ok(n) => n,
         Err(e) => {
@@ -139,7 +161,7 @@ fn insert(s: &mut App, page: usize, at: [f64; 2], path: &Path) {
         }
         // Picked, to be dragged into place.
         super::markup::set_tool(s, Tool::Select);
-        s.edit.pi.picked = Some((page, Pick::Added(id)));
+        pick(s, page, Pick::Added(id));
     }
 }
 
@@ -150,19 +172,114 @@ pub fn add_dialog(s: &mut App, tx: &mut Tx) {
     }
     let options = FileDialogOptions { title: t::add_image_title().into(), ..Default::default() }.filter(t::images_filter(), &KINDS);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
-        let viewport = s.viewport;
-        let Some(tab) = s.tab_mut() else { return };
-        let page = tab.view.current_page(viewport);
-        let Some(size) = tab.view.layout.sizes.get(page).copied() else { return };
-        // The middle of what shows of the page, else of the page.
-        let l = &tab.view.layout;
-        let top = (tab.view.scroll[1] - l.tops[page]) / l.zoom;
-        let mid_y = (top + viewport[1] / l.zoom / 2.0).clamp(0.0, size.h);
+        let Some((page, [x, y])) = middle(s) else { return };
         for (n, p) in paths.iter().enumerate() {
-            insert(s, page, [size.w as f64 / 2.0 + 18.0 * n as f64, mid_y as f64 + 18.0 * n as f64], p);
+            insert(s, page, [x + 18.0 * n as f64, y + 18.0 * n as f64], p);
             crate::files::release(p);
         }
     });
+}
+
+/// The page in view and the middle of what shows of it (page space).
+fn middle(s: &App) -> Option<(usize, [f64; 2])> {
+    let tab = s.tab()?;
+    let page = tab.view.current_page(s.viewport);
+    let size = tab.view.layout.sizes.get(page).copied()?;
+    let l = &tab.view.layout;
+    let top = (tab.view.scroll[1] - l.tops[page]) / l.zoom;
+    let mid_y = (top + s.viewport[1] / l.zoom / 2.0).clamp(0.0, size.h);
+    Some((page, [size.w as f64 / 2.0, mid_y as f64]))
+}
+
+/// The picked image, on pages shown with no text selected (⌘C copies the selection then).
+pub fn picked_image(s: &App) -> bool {
+    current(s).is_some() && !crate::export::has_selection(s) && !s.tab().is_some_and(|t| t.reading.shows())
+}
+
+/// ⌘C on the picked image: Copy image's, of the image the page draws there.
+pub fn copy(s: &mut App, tx: &mut Tx) {
+    let Some((page, what)) = current(s).cloned() else { return };
+    let rect = match what {
+        Pick::Added(id) => placed(s, page).iter().find(|p| p.id == id).map(|p| p.rect),
+        Pick::Drawn(_) => picked_drawn(s, page).map(|p| p.rect),
+    };
+    let Some(r) = rect.map(|r| r.map(|v| v as f32)) else { return };
+    // The one drawn nearest the picked box of those it overlaps (a clip may hide its middle),
+    // the topmost of equals, as the press picks.
+    let Some(hits) = crate::reading::images::hits(s, page) else { return };
+    let over = |h: &&reader_ops::inspect::PageImageHit| {
+        let b = h.visible_bbox;
+        b[0] <= r[2] && b[2] >= r[0] && b[1] <= r[3] && b[3] >= r[1]
+    };
+    let off = |h: &&reader_ops::inspect::PageImageHit| h.visible_bbox.iter().zip(r).map(|(a, b)| (a - b).abs()).sum::<f32>();
+    if let Some(hit) = hits.iter().rev().filter(over).min_by(|a, b| off(a).total_cmp(&off(b))) {
+        crate::reading::images::copy_page_image(s, hit, tx);
+    }
+}
+
+/// Keep `png`, just copied, for a paste the system's clipboard can't serve; `refused` marks it
+/// when that clipboard turned the write down.
+pub(crate) fn remember(s: &mut App, png: Arc<Vec<u8>>) {
+    s.edit.pi.clip = Some((png, false));
+}
+
+pub fn refused(s: &mut App, png: &Arc<Vec<u8>>) {
+    if let Some(c) = s.edit.pi.clip.as_mut().filter(|c| Arc::ptr_eq(&c.0, png)) {
+        c.1 = true;
+    }
+}
+
+/// Paste is offered: a document shown as pages, not presented (an edit would end it).
+pub fn pastes(s: &App) -> bool {
+    s.tab().is_some_and(|t| t.doc.is_some() && !t.reading.shows()) && !crate::present::is_active(s)
+}
+
+/// A paste can put an image on the page in view: [`pastes`], with nothing modal over it.
+fn can_paste(s: &App, tx: &Tx) -> bool {
+    pastes(s) && !crate::keymap::document_blocked(s, tx)
+}
+
+/// Edit ▸ Paste (⌘V off the browser): the clipboard read on purpose, which answers even when
+/// it holds nothing readable, so the image kept here pastes then too.
+pub fn paste_command(s: &mut App, tx: &mut Tx) {
+    paste_at(s, None, tx);
+}
+
+/// The clipboard read for a paste on the tab shown (`at`: where its page was pressed).
+pub fn paste_at(s: &App, at: Option<(usize, [f64; 2])>, tx: &mut Tx) {
+    let tab = s.tab().map(|t| t.id);
+    tx.read_clipboard(move |s: &mut App, content, tx| {
+        // Another tab came to the front meanwhile: the page and point were this one's.
+        if s.tab().map(|t| t.id) == tab {
+            paste(s, at, content, tx);
+        }
+    });
+}
+
+/// Rune's root paste, with no field focused (the browser's ⌘V, the system's Edit ▸ Paste on
+/// macOS): the image in the middle of the page in view.
+pub fn on_paste(s: &mut App, content: &rune::ClipboardContent, tx: &mut Tx) {
+    paste(s, None, content, tx);
+}
+
+/// What the clipboard holds as an image, on the page: the system's image or image file first (a
+/// screenshot, a picture copied in another app since), else the one copied here when the system's
+/// clipboard gave nothing or refused it.
+fn paste(s: &mut App, at: Option<(usize, [f64; 2])>, content: &rune::ClipboardContent, tx: &mut Tx) {
+    if !can_paste(s, tx) {
+        return;
+    }
+    let Some((page, at)) = at.or_else(|| middle(s)) else { return };
+    if let Some(img) = content.image() {
+        return insert_bytes(s, page, at, "clipboard.png".into(), img.png().to_vec());
+    }
+    let image = |p: &&PathBuf| p.extension().is_some_and(|x| KINDS.contains(&x.to_string_lossy().to_lowercase().as_str()));
+    if let Some(p) = content.files().iter().find(image) {
+        return insert(s, page, at, p);
+    }
+    if let Some((png, _)) = s.edit.pi.clip.clone().filter(|c| c.1 || content.is_empty()) {
+        insert_bytes(s, page, at, "clipboard.png".into(), png.to_vec());
+    }
 }
 
 /// Page `i` takes dropped images (at zoom `z`), and draws the picked one's frame.
@@ -191,7 +308,7 @@ pub fn page(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     if s.edit.pi.drop_over == Some(i) {
         e = e.child(el().key("image-drop-ring").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).border(2.0, k.c.border_focus));
     }
-    let rect = match (&s.edit.pi.grab, &s.edit.pi.picked) {
+    let rect = match (&s.edit.pi.grab, current(s)) {
         (Some(g), _) if g.page == i => Some(g.rect),
         (Some(_), _) => None,
         (None, Some((p, Pick::Added(id)))) if *p == i => placed(s, i).iter().find(|p| &p.id == id).map(|p| p.rect),
@@ -248,7 +365,7 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
             }
             let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
             let list = placed(s, page);
-            let picked = match &s.edit.pi.picked {
+            let picked = match current(s) {
                 Some((p, Pick::Added(id))) if *p == page => list.iter().find(|a| &a.id == id),
                 _ => None,
             };
@@ -256,7 +373,7 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
             let room = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()).map_or([0.0; 4], |p| [0.0, 0.0, p.w as f64, p.h as f64]);
             if let Some((p, corner)) = taken {
                 s.edit.mk.picked = None;
-                s.edit.pi.picked = Some((page, Pick::Added(p.id.clone())));
+                pick(s, page, Pick::Added(p.id.clone()));
                 s.edit.pi.grab = Some(Grab { page, what: Pick::Added(p.id), from: pt, start: p.rect, rect: p.rect, corner, room, going: false });
                 return true;
             }
@@ -281,7 +398,7 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
                 return false;
             };
             s.edit.mk.picked = None;
-            s.edit.pi.picked = Some((page, Pick::Drawn(p.index)));
+            pick(s, page, Pick::Drawn(p.index));
             // One that can't move is picked to be removed; the pill says why.
             if p.fixed.is_none() {
                 s.edit.pi.grab = Some(Grab { page, what: Pick::Drawn(p.index), from: pt, start: p.rect, rect: p.rect, corner, room: p.room, going: false });
@@ -299,7 +416,7 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
         }
         Phase::Up => {
             let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-            let Some(g) = s.edit.pi.grab.take() else { return s.edit.pi.picked.as_ref().is_some_and(|p| matches!(p.1, Pick::Drawn(_))) };
+            let Some(g) = s.edit.pi.grab.take() else { return current(s).is_some_and(|p| matches!(p.1, Pick::Drawn(_))) };
             if g.going && moved(g.rect, g.start, z) {
                 if s.trace {
                     eprintln!("trace: image moved on page {} to {:?}", g.page + 1, g.rect.map(|v| v.round()));
@@ -317,7 +434,8 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
 
 /// ⌫ on the picked image.
 pub fn delete(s: &mut App) -> bool {
-    let Some((page, what)) = s.edit.pi.picked.take() else { return false };
+    let Some((page, what)) = current(s).cloned() else { return false };
+    s.edit.pi.picked = None;
     if s.trace {
         eprintln!("trace: image removed from page {}: {what:?}", page + 1);
     }
@@ -339,7 +457,7 @@ pub(crate) fn grabbing(s: &App) -> bool {
 
 pub fn reset(s: &mut App) -> bool {
     s.edit.pi.grab = None;
-    s.edit.pi.picked.take().is_some()
+    s.edit.pi.picked.take().is_some_and(|_| s.edit.pi.tab.take() == s.tab().map(|t| t.id))
 }
 
 #[cfg(test)]

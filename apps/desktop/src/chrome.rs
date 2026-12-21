@@ -860,8 +860,11 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         }
         // Changing the page's own text, from where people look for it: on the text itself.
         let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
+        // An image copied here goes where the page was pressed (edit/picture.rs).
+        let paste = edit_at.is_some() && s.edit.pi.clip.is_some();
         rows = rows
             .group()
+            .item_if(paste, Item::new("paste-image", t::paste()).icon(&ic::PHOTO))
             .item_if(editable, Item::new("edit-text-here", t::markup_edit_text()).icon(&crate::edit::text_edit::ICON).shortcut_of("edit-text"))
             .item(Item::new("take-snapshot", t::take_snapshot()).icon(&crate::tools::SNAPSHOT).shortcut_of("take-snapshot"))
             .group()
@@ -891,6 +894,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                     crate::reading::images::save_page_image(s, hit, tx);
                 }
             }
+            "paste-image" => crate::edit::picture::paste_at(s, edit_at, tx),
             "take-snapshot" => crate::snapshot::open(s),
             "width" => s.fit(Fit::Width),
             "page" => s.fit(Fit::Page),

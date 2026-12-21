@@ -395,6 +395,8 @@ pub fn copy(s: &mut App, tx: &mut Tx) {
     };
     s.snapshot.error = None;
     s.snapshot.copy_failed = false;
+    // The snapshot is what's copied now, not an image kept for a paste (edit/picture.rs).
+    s.edit.pi.clip = None;
     tx.copy_rich_then(rune::ClipboardContent::default().with_image(image), move |s: &mut App, result, _tx| match result {
         Ok(()) => {
             s.snapshot.error = None;

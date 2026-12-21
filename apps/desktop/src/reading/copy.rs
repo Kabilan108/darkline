@@ -126,6 +126,8 @@ pub fn menu_under_selection(s: &mut App) {
 
 /// `sel`'s text and HTML on the clipboard, as Cmd+C copies it (Cmd+A's: the whole document's).
 fn copy_text(s: &mut App, sel: &TextSelection, tx: &mut Tx) {
+    // The text is what's copied now: a paste no longer falls back to an image copied before.
+    s.edit.pi.clip = None;
     let Some(tab) = s.tab_mut() else { return };
     let r = &mut tab.reading;
     if r.all.on && is_all(sel) {
@@ -146,6 +148,7 @@ fn copy_text(s: &mut App, sel: &TextSelection, tx: &mut Tx) {
 
 /// `sel` as Markdown on the clipboard (Cmd+A's: the whole document's, built on a worker).
 pub fn copy_markdown(s: &mut App, sel: &TextSelection, tx: &mut Tx) {
+    s.edit.pi.clip = None;
     let Some(tab) = s.tab_mut() else { return };
     let (doc, r) = (tab.doc.clone(), &mut tab.reading);
     if r.all.on && is_all(sel) {

@@ -1824,6 +1824,8 @@ impl App {
         if sel.is_empty() {
             return;
         }
+        // The text is what's copied now: a paste no longer falls back to an image copied before.
+        self.edit.pi.clip = None;
         let (tx, rx) = channel();
         self.copy_rx = Some(rx);
         let waker = self.waker.clone();
@@ -1844,6 +1846,8 @@ impl App {
         if sel.is_empty() {
             return;
         }
+        // The text is what's copied now: a paste no longer falls back to an image copied before.
+        self.edit.pi.clip = None;
         let (tx, rx) = channel();
         self.copy_rx = Some(rx);
         let waker = self.waker.clone();

@@ -1910,6 +1910,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An image copied in one document pastes into another: ⌘C on the image picked in the first,
+    /// then ⌘V in the second, here with nothing on the system's clipboard (as headless), from the
+    /// copy kept. It lands as one edit, undone and redone, its pixels as copied; the signed second
+    /// document keeps its original and saves a copy; copying text drops the image kept.
+    #[cfg(feature = "fs")]
+    #[test]
+    fn an_image_copied_in_one_document_pastes_into_another() {
+        use super::picture::{self, Pick};
+        let dir = test_dir("paste-image");
+        let (a, b) = (dir.join("a.pdf"), dir.join("b.pdf"));
+        let pixels: Vec<u8> = (0..6u8).flat_map(|i| [40 * i, 255 - 40 * i, 7 * i]).collect();
+        let mut png = Vec::new();
+        {
+            let mut e = ::png::Encoder::new(&mut png, 3, 2);
+            e.set_color(::png::ColorType::Rgb);
+            e.write_header().unwrap().write_image_data(&pixels).unwrap();
+        }
+        let input = edit::ImageInput { name: "p.png".into(), bytes: png };
+        let doc = edit::images_to_pdf(&[input], edit::PageSize::Fixed { w: 300.0, h: 300.0, margin: 0.0 }).unwrap();
+        std::fs::write(&a, doc.to_bytes(&SaveOptions::default()).unwrap()).unwrap();
+        let signed = form_with_field(b"<< /FT /Sig /T (Signature) /V << /Type /Sig /SubFilter /ETSI.CAdES.detached /ByteRange [0 10 20 10] /Contents <0102> >> /Type /Annot /Subtype /Widget /Rect [20 10 120 30] /P 3 0 R >>");
+        std::fs::write(&b, &signed).unwrap();
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.open_path(a);
+        s.open_path(b.clone());
+        let mut tx = rune::Tx::default();
+        // Picked in the first (the Edit text tool's pick of an image the page draws), copied.
+        s.activate(0);
+        super::editor(&mut s).unwrap();
+        picture::pick(&mut s, 0, Pick::Drawn(0));
+        assert!(crate::commands::by_id("copy-picked-image").unwrap().is_enabled(&s));
+        picture::copy(&mut s, &mut tx);
+        assert_eq!(crate::reading::images::pill(&s).as_deref(), Some(t::image_copied()));
+        let (kept, _) = s.edit.pi.clip.clone().expect("the image copied is kept");
+        let mut r = ::png::Decoder::new(std::io::Cursor::new(kept.as_slice())).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (3, 2));
+        // Pasted in the second, as ⌘V does with no field focused. The pick was the first's.
+        s.activate(1);
+        assert!(picture::current(&s).is_none());
+        assert!(s.tabs[1].edit.signed);
+        picture::on_paste(&mut s, &rune::ClipboardContent::default(), &mut tx);
+        let added = |s: &App| edit::picture::placed(&s.tabs[1].edit.editor.as_ref().unwrap().doc, 0).unwrap();
+        let placed = added(&s);
+        assert_eq!(placed.len(), 1, "the image is on the page");
+        assert_eq!(s.edit.pi.picked, Some((0, Pick::Added(placed[0].id.clone()))), "picked, to be moved");
+        // At its size on the first page (300 × 200), at most half the 200 × 120 page.
+        let r = placed[0].rect;
+        assert!(((r[2] - r[0]) - 90.0).abs() < 0.01 && ((r[3] - r[1]) - 60.0).abs() < 0.01, "{r:?}");
+        // The page draws the pixels copied.
+        let shown = s.tabs[1].doc.clone().unwrap();
+        let insp = reader_ops::inspect::Inspector::from_document(&shown).unwrap();
+        let hit = insp.page_image_hits(0).unwrap().pop().expect("the page draws it");
+        match insp.extract_image(0, &hit.info.id, reader_ops::inspect::ExtractMode::Decoded, None).unwrap().unwrap().1 {
+            reader_ops::inspect::PixelData::Raw { width, height, channels, data } => {
+                assert_eq!((width, height, channels), (3, 2, 3));
+                assert_eq!(data, pixels);
+            }
+            _ => panic!("decoded pixels"),
+        }
+        super::undo(&mut s);
+        assert!(added(&s).is_empty(), "undo takes it off");
+        super::redo(&mut s);
+        assert_eq!(added(&s).len(), 1, "redo puts it back");
+        // Signed: the original stays, the save asks for a copy.
+        assert!(!save(&mut s, 1, None));
+        assert_eq!(s.edit.signed_save, Some(s.tabs[1].id));
+        assert_eq!(std::fs::read(&b).unwrap(), signed);
+        // Text selected: ⌘C copies the text, and a paste no longer brings the image back.
+        s.edit.signed_save = None;
+        s.select_all();
+        assert!(!crate::commands::by_id("copy-picked-image").unwrap().is_enabled(&s));
+        s.copy();
+        assert!(s.edit.pi.clip.is_none());
+        picture::on_paste(&mut s, &rune::ClipboardContent::default(), &mut tx);
+        assert_eq!(added(&s).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[cfg(feature = "fs")]
     fn form_with_field(field: &[u8]) -> Vec<u8> {
         let content = b"BT /F1 12 Tf 20 95 Td (First line of paragraph) Tj ET\nBT /F1 12 Tf 20 81 Td (Second line of paragraph) Tj ET\n";

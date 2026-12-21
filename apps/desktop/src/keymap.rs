@@ -412,7 +412,6 @@ pub fn stack(s: &App, tx: &Tx) -> Vec<Layer> {
     ORDER.into_iter().filter(|l| l.open(s, tx)).collect()
 }
 
-#[cfg(feature = "fs")]
 pub(crate) fn document_blocked(s: &App, tx: &Tx) -> bool {
     ORDER.into_iter().any(|layer| layer.blocks() && layer.open(s, tx))
 }
