@@ -64,10 +64,10 @@ impl TrueTypeFont {
         }
     }
 
-    pub(crate) fn program(&self) -> FontProgram {
+    pub(crate) fn program(&self, code: u8) -> FontProgram {
         match &self.kind {
             Kind::Embedded(e) => e.base_font.clone(),
-            Kind::Standard(s) => s.program.clone(),
+            Kind::Standard(s) => s.program(code).clone(),
         }
     }
 

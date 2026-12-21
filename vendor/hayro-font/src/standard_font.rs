@@ -4,7 +4,7 @@ use crate::generated::{glyph_names, metrics, standard, symbol, win_ansi, zapf_di
 use crate::program::FontProgram;
 use crate::true_type::{Width, read_encoding, read_widths};
 use crate::{
-    Encoding, FontQuery, glyph_fit, glyph_name_to_unicode, normalized_glyph_name,
+    Encoding, FallbackFontQuery, FontQuery, glyph_fit, glyph_name_to_unicode, normalized_glyph_name,
     strip_subset_prefix,
 };
 use hayro_cmap::BfString;
@@ -292,13 +292,20 @@ impl StandardFont {
 #[derive(Debug)]
 pub(crate) struct StandardKind {
     base_font: StandardFont,
-    pub(crate) program: FontProgram,
+    program: FontProgram,
+    supplement: Option<Box<Supplement>>,
     encoding: Encoding,
     widths: Vec<Width>,
     missing_width: f32,
     fallback: bool,
     code_to_glyph: Box<[GlyphId; 256]>,
     encodings: FxHashMap<u8, String>,
+}
+
+#[derive(Debug)]
+struct Supplement {
+    program: FontProgram,
+    codes: [bool; 256],
 }
 
 impl StandardKind {
@@ -329,6 +336,7 @@ impl StandardKind {
         let mut kind = Self {
             base_font,
             program,
+            supplement: None,
             widths,
             missing_width,
             encodings: encoding_map,
@@ -338,7 +346,47 @@ impl StandardKind {
         };
         kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
 
+        // A Differences name can have a Unicode value but no outline in the
+        // standard face. Ask the host once, only for those missing letters.
+        if !matches!(base_font, StandardFont::Symbol | StandardFont::ZapfDingBats) {
+            let substitute = std::cell::OnceCell::new();
+            for (&code, name) in &kind.encodings {
+                if kind.map_code(code) != GlyphId::NOTDEF {
+                    continue;
+                }
+                let Some(BfString::Char(ch)) = glyph_name_to_unicode(name, false) else {
+                    continue;
+                };
+                let font = substitute.get_or_init(|| {
+                    let mut query = FallbackFontQuery::new(dict);
+                    query.is_bold |= base_font.is_bold();
+                    query.is_italic |= base_font.is_italic();
+                    query.is_serif |= base_font.is_serif();
+                    query.is_fixed_pitch |= base_font.is_monospace();
+                    loader.resolve(&FontQuery::Fallback(query))
+                });
+                if let Some(program) = font
+                    && let Some(id) = program.cmap_glyph(ch)
+                    && id != GlyphId::NOTDEF
+                {
+                    let extra = kind.supplement.get_or_insert_with(|| Box::new(Supplement {
+                        program: program.clone(),
+                        codes: [false; 256],
+                    }));
+                    extra.codes[code as usize] = true;
+                    kind.code_to_glyph[code as usize] = id;
+                }
+            }
+        }
         Some(kind)
+    }
+
+    fn supplement(&self, code: u8) -> Option<&FontProgram> {
+        self.supplement.as_ref().filter(|s| s.codes[code as usize]).map(|s| &s.program)
+    }
+
+    pub(crate) fn program(&self, code: u8) -> &FontProgram {
+        self.supplement(code).unwrap_or(&self.program)
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
@@ -377,7 +425,7 @@ impl StandardKind {
     // The substitute font might have different metrics than the standard font it
     // replaces, so its glyphs need to be fitted to the expected widths.
     pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
-        let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
+        let Some(actual_width) = self.program(code).advance_width(glyph).or_else(|| {
             self.code_to_ps_name(code)
                 .and_then(|name| self.base_font.get_width(name))
         }) else {
@@ -412,7 +460,8 @@ impl StandardKind {
             Some(Width::Missing) => Some(self.missing_width),
             None => self
                 .code_to_ps_name(code)
-                .and_then(|c| self.base_font.get_width(c)),
+                .and_then(|c| self.base_font.get_width(c))
+                .or_else(|| self.supplement(code)?.advance_width(self.map_code(code))),
         }
     }
 

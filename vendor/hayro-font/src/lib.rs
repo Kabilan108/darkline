@@ -389,7 +389,7 @@ impl OutlineGlyph {
     ///
     /// Returns `None` for Type1 fonts.
     pub fn font_data(&self) -> Option<OutlineFontData> {
-        self.font.font_data()
+        self.font.font_data(&self.program)
     }
 
     /// Get the glyph ID within the font.
@@ -426,7 +426,7 @@ impl OutlineGlyph {
     fn new(font: OutlineFont, id: GlyphId, char_code: u32) -> Self {
         Self {
             id,
-            program: font.program(),
+            program: font.program(char_code),
             hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
             turn: font.turn(id, char_code),
             font,

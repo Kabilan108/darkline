@@ -32,10 +32,10 @@ pub(crate) enum OutlineFont {
 }
 
 impl OutlineFont {
-    pub(crate) fn program(&self) -> FontProgram {
+    pub(crate) fn program(&self, code: u32) -> FontProgram {
         match self {
-            Self::Type1(t) => t.program(),
-            Self::TrueType(t) => t.program(),
+            Self::Type1(t) => t.program(code as u8),
+            Self::TrueType(t) => t.program(code as u8),
             Self::Type0(t) => t.program(),
         }
     }
@@ -98,8 +98,8 @@ impl OutlineFont {
     /// Get raw font bytes and metadata.
     ///
     /// Returns None for Type1 fonts and non-embedded TrueType fonts.
-    pub(crate) fn font_data(&self) -> Option<OutlineFontData> {
-        let cache_key = self.program().content_hash();
+    pub(crate) fn font_data(&self, program: &FontProgram) -> Option<OutlineFontData> {
+        let cache_key = program.content_hash();
 
         match self {
             Self::Type1(_) => None,

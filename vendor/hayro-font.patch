@@ -929,6 +929,15 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          }
      }
  
+@@ -359,7 +389,7 @@
+     ///
+     /// Returns `None` for Type1 fonts.
+     pub fn font_data(&self) -> Option<OutlineFontData> {
+-        self.font.font_data()
++        self.font.font_data(&self.program)
+     }
+ 
+     /// Get the glyph ID within the font.
 @@ -380,11 +410,25 @@
          self.font.glyph_advance_width(self.char_code)
      }
@@ -949,7 +958,8 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      fn new(font: OutlineFont, id: GlyphId, char_code: u32) -> Self {
          Self {
              id,
-             program: font.program(),
+-            program: font.program(),
++            program: font.program(char_code),
              hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
 +            turn: font.turn(id, char_code),
              font,
@@ -1216,6 +1226,20 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/outline.rs b/src/outline.rs
 --- a/src/outline.rs
 +++ b/src/outline.rs
+@@ -32,10 +32,10 @@
+ }
+ 
+ impl OutlineFont {
+-    pub(crate) fn program(&self) -> FontProgram {
++    pub(crate) fn program(&self, code: u32) -> FontProgram {
+         match self {
+-            Self::Type1(t) => t.program(),
+-            Self::TrueType(t) => t.program(),
++            Self::Type1(t) => t.program(code as u8),
++            Self::TrueType(t) => t.program(code as u8),
+             Self::Type0(t) => t.program(),
+         }
+     }
 @@ -45,11 +45,28 @@
      pub(crate) fn hides_notdef(&self) -> bool {
          match self {
@@ -1246,7 +1270,7 @@ diff -ruN a/src/outline.rs b/src/outline.rs
      pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
          match self {
              Self::Type1(t) => t.char_code_to_unicode(char_code),
-@@ -67,6 +84,17 @@
+@@ -67,11 +84,22 @@
          }
      }
  
@@ -1264,6 +1288,13 @@ diff -ruN a/src/outline.rs b/src/outline.rs
      /// Get raw font bytes and metadata.
      ///
      /// Returns None for Type1 fonts and non-embedded TrueType fonts.
+-    pub(crate) fn font_data(&self) -> Option<OutlineFontData> {
+-        let cache_key = self.program().content_hash();
++    pub(crate) fn font_data(&self, program: &FontProgram) -> Option<OutlineFontData> {
++        let cache_key = program.content_hash();
+ 
+         match self {
+             Self::Type1(_) => None,
 diff -ruN a/src/program/mod.rs b/src/program/mod.rs
 --- a/src/program/mod.rs
 +++ b/src/program/mod.rs
@@ -1418,7 +1449,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
  use crate::true_type::{Width, read_encoding, read_widths};
  use crate::{
 -    Encoding, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
-+    Encoding, FontQuery, glyph_fit, glyph_name_to_unicode, normalized_glyph_name,
++    Encoding, FallbackFontQuery, FontQuery, glyph_fit, glyph_name_to_unicode, normalized_glyph_name,
      strip_subset_prefix,
  };
  use hayro_cmap::BfString;
@@ -1559,7 +1590,88 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
  
          match self {
              Self::Helvetica => metrics::HELVETICA.get(name).copied(),
-@@ -247,24 +360,28 @@
+@@ -179,7 +292,8 @@
+ #[derive(Debug)]
+ pub(crate) struct StandardKind {
+     base_font: StandardFont,
+-    pub(crate) program: FontProgram,
++    program: FontProgram,
++    supplement: Option<Box<Supplement>>,
+     encoding: Encoding,
+     widths: Vec<Width>,
+     missing_width: f32,
+@@ -188,6 +302,12 @@
+     encodings: FxHashMap<u8, String>,
+ }
+ 
++#[derive(Debug)]
++struct Supplement {
++    program: FontProgram,
++    codes: [bool; 256],
++}
++
+ impl StandardKind {
+     pub(crate) fn new(dict: &Dict<'_>, loader: &ProgramLoader<'_>) -> Option<Self> {
+         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+@@ -216,6 +336,7 @@
+         let mut kind = Self {
+             base_font,
+             program,
++            supplement: None,
+             widths,
+             missing_width,
+             encodings: encoding_map,
+@@ -225,9 +346,49 @@
+         };
+         kind.code_to_glyph = Box::new(std::array::from_fn(|code| kind.lookup_glyph(code as u8)));
+ 
++        // A Differences name can have a Unicode value but no outline in the
++        // standard face. Ask the host once, only for those missing letters.
++        if !matches!(base_font, StandardFont::Symbol | StandardFont::ZapfDingBats) {
++            let substitute = std::cell::OnceCell::new();
++            for (&code, name) in &kind.encodings {
++                if kind.map_code(code) != GlyphId::NOTDEF {
++                    continue;
++                }
++                let Some(BfString::Char(ch)) = glyph_name_to_unicode(name, false) else {
++                    continue;
++                };
++                let font = substitute.get_or_init(|| {
++                    let mut query = FallbackFontQuery::new(dict);
++                    query.is_bold |= base_font.is_bold();
++                    query.is_italic |= base_font.is_italic();
++                    query.is_serif |= base_font.is_serif();
++                    query.is_fixed_pitch |= base_font.is_monospace();
++                    loader.resolve(&FontQuery::Fallback(query))
++                });
++                if let Some(program) = font
++                    && let Some(id) = program.cmap_glyph(ch)
++                    && id != GlyphId::NOTDEF
++                {
++                    let extra = kind.supplement.get_or_insert_with(|| Box::new(Supplement {
++                        program: program.clone(),
++                        codes: [false; 256],
++                    }));
++                    extra.codes[code as usize] = true;
++                    kind.code_to_glyph[code as usize] = id;
++                }
++            }
++        }
+         Some(kind)
+     }
+ 
++    fn supplement(&self, code: u8) -> Option<&FontProgram> {
++        self.supplement.as_ref().filter(|s| s.codes[code as usize]).map(|s| &s.program)
++    }
++
++    pub(crate) fn program(&self, code: u8) -> &FontProgram {
++        self.supplement(code).unwrap_or(&self.program)
++    }
++
+     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
+         let bf = self.base_font;
+ 
+@@ -247,24 +408,28 @@
      fn lookup_glyph(&self, code: u8) -> GlyphId {
          self.code_to_ps_name(code)
              .and_then(|c| {
@@ -1585,9 +1697,10 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      // The substitute font might have different metrics than the standard font it
 -    // replaces, so its glyphs need to be stretched to the expected widths.
 -    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
+-        let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
 +    // replaces, so its glyphs need to be fitted to the expected widths.
 +    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
-         let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
++        let Some(actual_width) = self.program(code).advance_width(glyph).or_else(|| {
              self.code_to_ps_name(code)
                  .and_then(|name| self.base_font.get_width(name))
          }) else {
@@ -1596,7 +1709,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
          };
  
          // From my experiments: Most PDF viewers, if they detect a font is a
-@@ -275,7 +392,7 @@
+@@ -275,7 +440,7 @@
          let expected_width = if self.fallback {
              match self.widths.get(code as usize).copied() {
                  Some(Width::Value(w)) => w,
@@ -1605,7 +1718,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
              }
          } else if let Some(w) = self
              .code_to_ps_name(code)
-@@ -283,10 +400,10 @@
+@@ -283,10 +448,10 @@
          {
              w
          } else {
@@ -1618,7 +1731,17 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      }
  
      pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
-@@ -402,3 +519,50 @@
+@@ -295,7 +460,8 @@
+             Some(Width::Missing) => Some(self.missing_width),
+             None => self
+                 .code_to_ps_name(code)
+-                .and_then(|c| self.base_font.get_width(c)),
++                .and_then(|c| self.base_font.get_width(c))
++                .or_else(|| self.supplement(code)?.advance_width(self.map_code(code))),
+         }
+     }
+ 
+@@ -402,3 +568,50 @@
      Courier,
      Times,
  }
@@ -1683,7 +1806,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
  };
  use hayro_cmap::{BfString, CMap};
  use hayro_syntax::object::Array;
-@@ -54,6 +54,11 @@
+@@ -54,26 +54,35 @@
                  kind: Kind::Standard(standard),
                  to_unicode,
              })
@@ -1695,7 +1818,14 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          } else {
              fallback()
          }
-@@ -66,14 +71,18 @@
+     }
+ 
+-    pub(crate) fn program(&self) -> FontProgram {
++    pub(crate) fn program(&self, code: u8) -> FontProgram {
+         match &self.kind {
+             Kind::Embedded(e) => e.base_font.clone(),
+-            Kind::Standard(s) => s.program.clone(),
++            Kind::Standard(s) => s.program(code).clone(),
          }
      }
  
@@ -1878,6 +2008,18 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
 diff -ruN a/src/type1.rs b/src/type1.rs
 --- a/src/type1.rs
 +++ b/src/type1.rs
+@@ -62,9 +62,9 @@
+         }
+     }
+ 
+-    pub(crate) fn program(&self) -> FontProgram {
++    pub(crate) fn program(&self, code: u8) -> FontProgram {
+         match &self.0 {
+-            Kind::Standard(s) => s.program.clone(),
++            Kind::Standard(s) => s.program(code).clone(),
+             Kind::Embedded(e) => e.program.clone(),
+         }
+     }
 @@ -73,10 +73,10 @@
          matches!(self.0, Kind::Standard(_))
      }

@@ -539,3 +539,31 @@ fn standard_font_aliases_draw_with_the_same_widths() {
     assert!(expected.as_chunks::<4>().0.iter().any(|p| p != &expected[..4]));
     assert!(actual == expected, "aliases changed the rendered glyphs or their spacing");
 }
+
+#[cfg(feature = "system-fonts")]
+#[test]
+fn standard_font_draws_missing_letters_with_a_system_face() {
+    // Requires Helvetica or a metric twin such as Liberation Sans with Ő and ő.
+    if std::env::var_os("READER_TEST_SYSTEM_FONTS").is_none() {
+        return;
+    }
+    use reader_core::{CancelToken, Document, RenderRequest};
+    let extent = |text: &str, widths: &str| {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {widths} /Encoding << /Differences [65 /Odblacute /odblacute] >> >>").into_bytes(),
+            stream("", format!("BT /F 24 Tf 10 12 Td ({text}) Tj ET").as_bytes()),
+        ]);
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        let pixels = page.data.as_chunks::<4>().0;
+        pixels.iter().enumerate().filter(|(_, p)| **p != pixels[0]).map(|(i, _)| i % page.width as usize).max().expect("letter did not draw")
+    };
+    let first = extent("A", "");
+    let second = extent("B", "");
+    assert!(extent("AB", "") > first.max(second), "letters overlap");
+    let widths = "/FirstChar 65 /LastChar 66 /Widths [1500 600]";
+    assert_eq!(extent("AB", widths), extent("B", widths) + 36, "explicit width must advance by 1.5 em");
+}
