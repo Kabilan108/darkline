@@ -182,9 +182,9 @@ impl Renderer<'_> {
         bbox: Rect,
     ) -> Option<BezPath> {
         self.apply_draw_props(props);
-        self.set_stroke_properties(stroke_props, true);
+        let coverage = self.set_stroke_properties(stroke_props, true);
 
-        let clip_path = self.set_paint(&props.paint, || bbox, true);
+        let clip_path = self.set_paint(&props.paint, || bbox, Some(coverage));
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, FillRule::NonZero);
         }
@@ -250,7 +250,7 @@ impl Renderer<'_> {
                     self.ctx.scale_bound();
                 }
                 let outlines = self.transformed_fill_outlines(glyph_run, props.transform);
-                let clip_path = self.set_paint(&props.paint, || Self::outline_bbox(&outlines), false);
+                let clip_path = self.set_paint(&props.paint, || Self::outline_bbox(&outlines), None);
                 if let Some(clip_path) = clip_path.as_ref() {
                     self.push_clip_path_inner(clip_path, FillRule::NonZero);
                 }

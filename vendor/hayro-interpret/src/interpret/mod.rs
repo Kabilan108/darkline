@@ -617,11 +617,7 @@ pub fn interpret<'a>(
             }
             TypedInstruction::DashPattern(p) => {
                 context.stroke_props_mut().dash_offset = p.1.as_f32();
-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
-                context.stroke_props_mut().dash_array =
-                    p.0.iter::<f32>()
-                        .map(|n| if n == 0.0 { 0.01 } else { n })
-                        .collect();
+                context.stroke_props_mut().dash_array = p.0.iter::<f32>().collect();
             }
             TypedInstruction::RenderingIntent(_) => {
                 // Ignore for now.

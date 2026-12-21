@@ -73,7 +73,7 @@ fn clip_line(a: Point, b: Point, r: Rect) -> Option<(f64, f64)> {
 }
 
 impl Renderer<'_> {
-    pub(super) fn set_stroke_properties(&mut self, stroke_props: &StrokeProps, is_text: bool) {
+    pub(super) fn set_stroke_properties(&mut self, stroke_props: &StrokeProps, is_text: bool) -> f32 {
         let spec = StrokeSpec {
             line_width: stroke_props.line_width,
             // If we are stroking text, we reduce the threshold as it will otherwise lead to very
@@ -89,10 +89,14 @@ impl Renderer<'_> {
         };
         // Dashes too fine to draw here show at a larger scale, where a stroke with that many is
         // dashed only where it's seen (`bounded_dashes`): a list keeps its scale.
-        if self.ctx.recording() && spec.drops_dashes(max_factor(self.ctx.transform())) {
+        self.ctx.set_stroke_spec(&spec);
+        if spec.dash.is_empty() || !self.ctx.stroke().dash_pattern.is_empty() {
+            return 1.0;
+        }
+        if self.ctx.recording() {
             self.ctx.scale_bound();
         }
-        self.ctx.set_stroke_spec(&spec);
+        spec.dash_coverage(self.ctx.stroke().width)
     }
 
     pub(super) fn stroke_path(
@@ -103,7 +107,7 @@ impl Renderer<'_> {
         is_text: bool,
     ) {
         self.apply_draw_props(&props);
-        self.set_stroke_properties(stroke_props, is_text);
+        let coverage = self.set_stroke_properties(stroke_props, is_text);
 
         let stroke = self.ctx.stroke();
         let extent = stroke.width / 2.0 * stroke.miter_limit.max(SQRT_2);
@@ -123,7 +127,7 @@ impl Renderer<'_> {
             path = &dashed;
         }
 
-        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), true);
+        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), Some(coverage));
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, FillRule::NonZero);
         }
@@ -144,7 +148,7 @@ impl Renderer<'_> {
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.apply_draw_props(&props);
 
-        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), false);
+        let clip_path = self.set_paint(&props.paint, || path.bounding_box(), None);
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, fill_rule);
         }
@@ -188,7 +192,7 @@ impl Renderer<'_> {
                 self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
                 self.apply_draw_props(&props);
 
-                let clip_path = self.set_paint(&props.paint, || *rect, false);
+                let clip_path = self.set_paint(&props.paint, || *rect, None);
                 if let Some(clip_path) = clip_path.as_ref() {
                     self.push_clip_path_inner(clip_path, *fill_rule);
                 }
@@ -291,16 +295,52 @@ impl StrokeSpec {
             miter_limit: self.miter_limit as f64,
             start_cap: cap,
             end_cap: cap,
-            dash_pattern: if self.drops_dashes(min_factor) { kurbo::Dashes::new() } else { self.dash.clone() },
+            dash_pattern: if self.subpixel_dashes(min_factor) {
+                kurbo::Dashes::new()
+            } else {
+                // Keep kurbo's existing zero-length workaround for resolved dashes.
+                self.dash.iter().map(|&d| if d == 0.0 { f64::from(0.01_f32) } else { d }).collect()
+            },
             dash_offset: self.dash_offset as f64,
         }
     }
 
-    /// Whether its dashes are too fine to draw at `factor` (`max_factor`): drawn solid.
-    fn drops_dashes(&self, factor: f32) -> bool {
+    fn subpixel_dashes(&self, factor: f32) -> bool {
         let period: f32 = self.dash.iter().map(|n| (*n as f32).abs()).sum();
-        let drawn = period * factor >= MIN_DASH_PERIOD;
-        !self.dash.is_empty() && !drawn
+        // An odd list repeats with the roles reversed before the phase recurs.
+        let cycle = if self.dash.len().is_multiple_of(2) { period } else { period * 2.0 };
+        let resolved = cycle * factor >= MIN_DASH_PERIOD;
+        !self.dash.is_empty() && !resolved
+    }
+
+    // Mean area of ink over a complete cycle. A pair of projecting caps
+    // covers at most the intervening gap. For round caps integrate the
+    // circular chord clipped to the gap, then divide by the stroke width.
+    fn dash_coverage(&self, width: f64) -> f32 {
+        use kurbo::Cap;
+        let period: f64 = self.dash.iter().sum();
+        // An invalid transform can defeat the minimum-width calculation.
+        // Neither a negative width nor a malformed pattern can define coverage.
+        if !width.is_finite() || width <= 0.0 || !period.is_finite() || period <= 0.0
+            || self.dash.iter().any(|&n| n < 0.0)
+        {
+            return 1.0;
+        }
+        let cap_ink = |gap: f64| match self.cap {
+            Cap::Butt => 0.0,
+            Cap::Square => gap.min(width),
+            Cap::Round => {
+                let t = (gap / width).min(1.0);
+                0.5 * width * (t.asin() + t * (1.0 - t * t).sqrt())
+            }
+        };
+        if self.dash.len().is_multiple_of(2) {
+            let ink: f64 = self.dash.chunks_exact(2).map(|pair| pair[0] + cap_ink(pair[1])).sum();
+            (ink / period).min(1.0) as f32
+        } else {
+            let caps: f64 = self.dash.iter().copied().map(cap_ink).sum();
+            (0.5 + 0.5 * caps / period).min(1.0) as f32
+        }
     }
 }
 

@@ -4,20 +4,44 @@ use hayro_syntax::object::Stream;
 use hayro_syntax::reader::Reader;
 use hayro_syntax::reader::{ReaderContext, ReaderExt};
 use std::array;
-use std::ops::Rem;
+use std::sync::OnceLock;
 
-/// A type 4 function (postscript function).
+mod batch;
+use batch::Program;
+
 #[derive(Debug)]
 pub(crate) struct Type4 {
     program: Vec<PostScriptOp>,
+    // Most uses (e.g. transfer functions) supply one sample at a time.
+    // Only lower when a caller actually has a span to sample.
+    compiled: OnceLock<Option<Program>>,
 }
 
 impl Type4 {
-    /// Create a new type 4 function.
     pub(crate) fn new(stream: &Stream<'_>) -> Option<Self> {
-        Some(Self {
-            program: parse_procedure(&stream.decoded_data().ok()?)?,
-        })
+        Some(Self::from_ops(parse_procedure(
+            &stream.decoded_data().ok()?,
+        )?))
+    }
+
+    fn from_ops(program: Vec<PostScriptOp>) -> Self {
+        Self {
+            program,
+            compiled: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn eval_span(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        domain: &[super::Interval],
+        range: &[super::Interval],
+    ) -> Option<()> {
+        self.compiled
+            .get_or_init(|| Program::lower(&self.program, domain, range.len()))
+            .as_ref()?
+            .eval(input, output, domain, range)
     }
 
     /// Evaluate the function with the given input.
@@ -80,6 +104,7 @@ impl Argument {
     }
 }
 
+#[derive(Clone)]
 struct ArgumentsStack<T: Default, const C: usize> {
     stack: [T; C],
     len: usize,
@@ -154,260 +179,263 @@ impl<T: Default, const C: usize> ArgumentsStack<T, C> {
     }
 }
 
-type InterpreterStack = ArgumentsStack<Argument, 100>;
+const STACK_SIZE: usize = 100;
+type InterpreterStack = ArgumentsStack<Argument, STACK_SIZE>;
 type ParseStack = ArgumentsStack<Vec<PostScriptOp>, 2>;
 
-fn eval_inner(procedure: &[PostScriptOp], arg_stack: &mut InterpreterStack) -> Option<()> {
-    macro_rules! zero {
-        ($eval:expr) => {
-            arg_stack.push($eval);
-        };
+// Both machines use the same shuffles. Only the scalar machine can resolve
+// a sample-dependent count, index or rotation.
+fn shuffle<T: Copy + Default>(
+    op: &PostScriptOp,
+    stack: &mut ArgumentsStack<T, STACK_SIZE>,
+    value: impl Fn(T) -> Option<f32>,
+) -> Option<()> {
+    match op {
+        PostScriptOp::Copy => {
+            let n = value(stack.pop()?)? as u32 as usize;
+            let start = stack.len().checked_sub(n)?;
+            for i in start..stack.len() {
+                stack.push(*stack.at(i)?)?;
+            }
+        }
+        PostScriptOp::Dup => stack.push(*stack.last()?)?,
+        PostScriptOp::Exch => {
+            let b = stack.pop()?;
+            let a = stack.pop()?;
+            stack.push(b)?;
+            stack.push(a)?;
+        }
+        PostScriptOp::Index => {
+            let n = value(stack.pop()?)? as u32 as usize;
+            let index = stack.len().checked_sub(n)?.checked_sub(1)?;
+            stack.push(*stack.at(index)?)?;
+        }
+        PostScriptOp::Pop => {
+            stack.pop()?;
+        }
+        PostScriptOp::Roll => {
+            let j = value(stack.pop()?)? as i32;
+            let n = value(stack.pop()?)? as u32 as usize;
+            let start = stack.len().checked_sub(n)?;
+            if n != 0 {
+                stack.items_mut()[start..].rotate_right(j.rem_euclid(n as i32) as usize);
+            }
+        }
+        _ => return None,
     }
+    Some(())
+}
 
-    macro_rules! one_f {
-        ($eval:expr) => {
-            let n1 = arg_stack.pop()?;
-            arg_stack.push(Argument::Float($eval(n1.as_f32())));
-        };
-    }
-
-    macro_rules! two_f {
-        ($eval:expr) => {
-            let n2 = arg_stack.pop()?;
-            let n1 = arg_stack.pop()?;
-            arg_stack.push(Argument::Float($eval(n1.as_f32(), n2.as_f32())));
-        };
-    }
-
-    macro_rules! four {
-        ($eval_f:expr, $eval_b:expr) => {
-            let n2 = arg_stack.pop()?;
-            let n1 = arg_stack.pop()?;
-
-            let res = match (n1, n2) {
-                (Argument::Float(f1), Argument::Float(f2)) => Argument::Float($eval_f(f1, f2)),
-                (Argument::Float(_), Argument::Bool(f2)) => {
-                    Argument::Bool($eval_b(n1.as_bool(), f2))
-                }
-                (Argument::Bool(f1), Argument::Float(_)) => {
-                    Argument::Bool($eval_b(f1, n2.as_bool()))
-                }
-                (Argument::Bool(f1), Argument::Bool(f2)) => Argument::Bool($eval_b(f1, f2)),
-            };
-
-            arg_stack.push(res);
-        };
-    }
-
-    fn bf(cond: bool) -> f32 {
-        (cond as i32) as f32
-    }
-
+fn eval_inner(procedure: &[PostScriptOp], stack: &mut InterpreterStack) -> Option<()> {
     for op in procedure {
-        match op {
-            PostScriptOp::Number(n) => arg_stack.push(Argument::Float(n.as_f64() as f32))?,
-            PostScriptOp::Abs => {
-                one_f!(|n: f32| n.abs());
+        let result = match op {
+            PostScriptOp::Number(n) => Argument::Float(n.as_f64() as f32),
+            PostScriptOp::True => Argument::Bool(true),
+            PostScriptOp::False => Argument::Bool(false),
+            PostScriptOp::Math(op) => {
+                let b = stack.pop()?;
+                let a = if op.unary() { b } else { stack.pop()? };
+                let op = op.typed(matches!(a, Argument::Bool(_)) || matches!(b, Argument::Bool(_)));
+                let [value] = op.apply(&[a.as_f32()], &[b.as_f32()])?;
+                if op.boolean() {
+                    Argument::Bool(value != 0.0)
+                } else {
+                    Argument::Float(value)
+                }
             }
-            PostScriptOp::Add => {
-                two_f!(|n1: f32, n2: f32| n1 + n2);
-            }
-            PostScriptOp::Atan => {
-                two_f!(|n1: f32, n2: f32| {
-                    let mut res = n1.atan2(n2).to_degrees() % 360.0;
-                    if res < 0.0 {
-                        res += 360.0;
-                    }
-
-                    res
-                });
-            }
-            PostScriptOp::Ceiling => {
-                one_f!(|n: f32| n.ceil());
-            }
-            PostScriptOp::Cos => {
-                one_f!(|n: f32| n.to_radians().cos());
-            }
-            PostScriptOp::Cvi => {
-                one_f!(|n: f32| n.trunc());
-            }
-            PostScriptOp::Cvr => {
-                one_f!(|n: f32| n);
-            }
-            PostScriptOp::Div => {
-                two_f!(|n1: f32, n2: f32| n1 / n2);
-            }
-            PostScriptOp::Exp => {
-                two_f!(|n1: f32, n2: f32| n1.powf(n2));
-            }
-            PostScriptOp::Floor => {
-                one_f!(|n: f32| n.floor());
-            }
-            PostScriptOp::Idiv => {
-                let n2 = arg_stack.pop()?;
-                let n1 = arg_stack.pop()?;
-                // PostScript `idiv` truncates to integers; a zero divisor is undefined and
-                // `i32::MIN / -1` overflows. Either must refuse the evaluation, not panic: a
-                // function's stream is untrusted.
-                let quotient = (n1.as_f32() as i32).checked_div(n2.as_f32() as i32)?;
-                arg_stack.push(Argument::Float(quotient as f32))?;
-            }
-            PostScriptOp::Ln => {
-                one_f!(|n: f32| n.ln());
-            }
-            PostScriptOp::Log => {
-                one_f!(|n: f32| n.log10());
-            }
-            PostScriptOp::Mod => {
-                two_f!(|n1: f32, n2: f32| n1.rem(n2));
-            }
-            PostScriptOp::Mul => {
-                two_f!(|n1: f32, n2: f32| n1 * n2);
-            }
-            PostScriptOp::Neg => {
-                one_f!(|n: f32| -n);
-            }
-            PostScriptOp::Round => {
-                one_f!(|n: f32| n.round());
-            }
-            PostScriptOp::Sin => {
-                one_f!(|n: f32| n.to_radians().sin());
-            }
-            PostScriptOp::Sqrt => {
-                one_f!(|n: f32| n.sqrt());
-            }
-            PostScriptOp::Sub => {
-                two_f!(|n1: f32, n2: f32| n1 - n2);
-            }
-            PostScriptOp::Truncate => {
-                one_f!(|n: f32| n.trunc());
-            }
-            PostScriptOp::And => {
-                two_f!(|n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32);
-            }
-            PostScriptOp::Bitshift => {
-                two_f!(|n1: f32, n2: f32| {
-                    let num = n1 as u32;
-                    let shift = n2 as i32;
-
-                    if shift >= 0 {
-                        (num << shift) as f32
-                    } else {
-                        (num >> -shift) as f32
-                    }
-                });
-            }
-            PostScriptOp::Eq => {
-                two_f!(|n1: f32, n2: f32| bf(n1 == n2));
-            }
-            PostScriptOp::False => {
-                zero!(Argument::Bool(false));
-            }
-            PostScriptOp::Ge => {
-                two_f!(|n1: f32, n2: f32| bf(n1 >= n2));
-            }
-            PostScriptOp::Gt => {
-                two_f!(|n1: f32, n2: f32| bf(n1 > n2));
-            }
-            PostScriptOp::Le => {
-                two_f!(|n1: f32, n2: f32| bf(n1 <= n2));
-            }
-            PostScriptOp::Lt => {
-                two_f!(|n1: f32, n2: f32| bf(n1 < n2));
-            }
-            PostScriptOp::Ne => {
-                two_f!(|n1: f32, n2: f32| bf(n1 != n2));
-            }
-            PostScriptOp::Not => {
-                let arg = arg_stack.pop()?;
-
-                let res = match arg {
-                    Argument::Float(f) => Argument::Float(!(f as i32) as f32),
-                    Argument::Bool(b) => Argument::Bool(!b),
+            PostScriptOp::If(branches) => {
+                let branch = if stack.pop()?.as_bool() {
+                    &branches.0
+                } else {
+                    &branches.1
                 };
+                eval_inner(branch, stack)?;
+                continue;
+            }
+            _ => {
+                shuffle(op, stack, |v| Some(v.as_f32()))?;
+                continue;
+            }
+        };
+        stack.push(result)?;
+    }
+    Some(())
+}
 
-                arg_stack.push(res);
-            }
-            PostScriptOp::Or => {
-                four!(
-                    |n1: f32, n2: f32| ((n1 as i32) | (n2 as i32)) as f32,
-                    |b1: bool, b2: bool| b1 || b2
-                );
-            }
-            PostScriptOp::True => {
-                zero!(Argument::Bool(true));
-            }
-            PostScriptOp::Xor => {
-                four!(
-                    |n1: f32, n2: f32| ((n1 as i32) ^ (n2 as i32)) as f32,
-                    |b1: bool, b2: bool| b1 ^ b2
-                );
-            }
-            PostScriptOp::If(p) => {
-                let cond = arg_stack.pop()?.as_bool();
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Math {
+    Abs,
+    Atan,
+    Add,
+    Ceiling,
+    Cos,
+    Cvi,
+    Cvr,
+    Div,
+    Exp,
+    Floor,
+    Idiv,
+    Ln,
+    Log,
+    Mod,
+    Mul,
+    Neg,
+    Round,
+    Sin,
+    Sqrt,
+    Sub,
+    Truncate,
+    And,
+    Bitshift,
+    Eq,
+    Ge,
+    Gt,
+    Le,
+    Lt,
+    Ne,
+    Not,
+    Or,
+    Xor,
+    BoolAnd,
+    BoolNot,
+    BoolOr,
+    BoolXor,
+}
 
-                if cond {
-                    eval_inner(p, arg_stack)?;
-                }
-            }
-            PostScriptOp::IfElse(p1, p2) => {
-                let cond = arg_stack.pop()?.as_bool();
+impl Math {
+    fn unary(self) -> bool {
+        use Math::*;
+        matches!(
+            self,
+            Abs | Ceiling
+                | Cos
+                | Cvi
+                | Cvr
+                | Floor
+                | Ln
+                | Log
+                | Neg
+                | Round
+                | Sin
+                | Sqrt
+                | Truncate
+                | Not
+                | BoolNot
+        )
+    }
 
-                if cond {
-                    eval_inner(p1, arg_stack)?;
-                } else {
-                    eval_inner(p2, arg_stack)?;
-                }
-            }
-            PostScriptOp::Copy => {
-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
-                let start = arg_stack.len().checked_sub(n)?;
-                for i in start..arg_stack.len() {
-                    arg_stack.push(*arg_stack.at(i)?);
-                }
-            }
-            PostScriptOp::Dup => {
-                arg_stack.push(*arg_stack.last()?);
-            }
-            PostScriptOp::Exch => {
-                let n2 = arg_stack.pop()?;
-                let n1 = arg_stack.pop()?;
-
-                arg_stack.push(n2);
-                arg_stack.push(n1);
-            }
-            PostScriptOp::Index => {
-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
-                let n = arg_stack.len().checked_sub(n + 1)?;
-
-                arg_stack.push(*arg_stack.at(n)?);
-            }
-            PostScriptOp::Pop => {
-                arg_stack.pop()?;
-            }
-            PostScriptOp::Roll => {
-                let j = arg_stack.pop()?.as_f32() as i32;
-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
-                let trimmed_n = arg_stack.len().checked_sub(n)?;
-
-                let target = &mut arg_stack.items_mut()[trimmed_n..];
-
-                if target.is_empty() {
-                    continue;
-                }
-
-                if j >= 0 {
-                    let shift = j as usize % target.len();
-                    target.rotate_right(shift);
-                } else {
-                    let shift = (-j) as usize % target.len();
-                    target.rotate_left(shift);
-                }
-            }
+    fn typed(self, logical: bool) -> Self {
+        if !logical {
+            return self;
+        }
+        match self {
+            Self::And => Self::BoolAnd,
+            Self::Not => Self::BoolNot,
+            Self::Or => Self::BoolOr,
+            Self::Xor => Self::BoolXor,
+            op => op,
         }
     }
 
-    Some(())
+    fn boolean(self) -> bool {
+        use Math::*;
+        matches!(
+            self,
+            Eq | Ge | Gt | Le | Lt | Ne | BoolAnd | BoolNot | BoolOr | BoolXor
+        )
+    }
+
+    // Dispatch once for all lanes. The interpreter uses the same kernels with N = 1.
+    #[inline]
+    fn apply<const N: usize>(self, a: &[f32; N], b: &[f32; N]) -> Option<[f32; N]> {
+        use Math::*;
+        macro_rules! lanes {
+            ($i:ident, $expr:expr) => {
+                array::from_fn(|$i| $expr)
+            };
+        }
+        Some(match self {
+            Abs => lanes!(i, b[i].abs()),
+            Add => lanes!(i, a[i] + b[i]),
+            Atan => lanes!(i, {
+                let angle = a[i].atan2(b[i]).to_degrees() % 360.0;
+                if angle < 0.0 { angle + 360.0 } else { angle }
+            }),
+            Ceiling => lanes!(i, b[i].ceil()),
+            Cos => lanes!(i, b[i].to_radians().cos()),
+            Cvi | Truncate => lanes!(i, b[i].trunc()),
+            Cvr => *b,
+            Div => lanes!(i, a[i] / b[i]),
+            Exp => lanes!(i, a[i].powf(b[i])),
+            Floor => lanes!(i, b[i].floor()),
+            Idiv => {
+                // Zero and MIN / -1 must fail the evaluation, not panic.
+                let mut values = [0.0; N];
+                for i in 0..N {
+                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f32;
+                }
+                values
+            }
+            Ln => lanes!(i, b[i].ln()),
+            Log => lanes!(i, b[i].log10()),
+            Mod => remainder(a, b),
+            Mul => lanes!(i, a[i] * b[i]),
+            Neg => lanes!(i, -b[i]),
+            // PostScript breaks half ties towards positive infinity.
+            Round => lanes!(
+                i,
+                if b[i].fract() == -0.5 {
+                    b[i].ceil()
+                } else {
+                    b[i].round()
+                }
+            ),
+            Sin => lanes!(i, b[i].to_radians().sin()),
+            Sqrt => lanes!(i, b[i].sqrt()),
+            Sub => lanes!(i, a[i] - b[i]),
+            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
+            Bitshift => lanes!(i, {
+                let num = a[i] as u32;
+                let shift = b[i] as i32;
+                if shift >= 0 {
+                    num.wrapping_shl(shift as u32) as f32
+                } else {
+                    num.wrapping_shr(shift.unsigned_abs()) as f32
+                }
+            }),
+            Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
+            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
+            Gt => lanes!(i, u8::from(a[i] > b[i]) as f32),
+            Le => lanes!(i, u8::from(a[i] <= b[i]) as f32),
+            Lt => lanes!(i, u8::from(a[i] < b[i]) as f32),
+            Ne => lanes!(i, u8::from(a[i] != b[i]) as f32),
+            Not => lanes!(i, (!(b[i] as i32)) as f32),
+            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f32),
+            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f32),
+            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f32),
+            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f32),
+            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f32),
+            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f32),
+        })
+    }
+}
+
+// For a quotient with at most 28 integer bits, division in f64 cannot
+// round across an integer: a nonintegral ratio of f32 mantissas near an
+// integer is at least 2^-24 away, and the rounding error is < 2^-25.
+// The truncated quotient times the divisor fits in 28 + 24 bits, so the
+// subtraction is exact too. This avoids a scalar library call per lane.
+fn remainder<const N: usize>(a: &[f32; N], b: &[f32; N]) -> [f32; N] {
+    if N > 1 {
+        let q: [f64; N] = array::from_fn(|i| f64::from(a[i]) / f64::from(b[i]));
+        if (0..N).all(|i| q[i].abs() < f64::from(1 << 28) && b[i].is_finite()) {
+            return array::from_fn(|i| {
+                let product = f64::from(q[i] as i32) * f64::from(b[i]);
+                ((f64::from(a[i]) - product) as f32).copysign(a[i])
+            });
+        }
+    }
+    array::from_fn(|i| a[i] % b[i])
 }
 
 /// The deepest nested `{ ... }` procedure a type 4 function may contain. A legitimate
@@ -452,44 +480,12 @@ fn parse_procedure_inner(r: &mut Reader<'_>, depth: usize) -> Option<Vec<PostScr
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum PostScriptOp {
+enum PostScriptOp {
     Number(Number),
-    Abs,
-    Add,
-    Atan,
-    Ceiling,
-    Cos,
-    Cvi,
-    Cvr,
-    Div,
-    Exp,
-    Floor,
-    Idiv,
-    Ln,
-    Log,
-    Mod,
-    Mul,
-    Neg,
-    Round,
-    Sin,
-    Sqrt,
-    Sub,
-    Truncate,
-    And,
-    Bitshift,
-    Eq,
-    False,
-    Ge,
-    Gt,
-    Le,
-    Lt,
-    Ne,
-    Not,
-    Or,
+    Math(Math),
     True,
-    Xor,
-    If(Vec<Self>),
-    IfElse(Vec<Self>, Vec<Self>),
+    False,
+    If(Box<(Vec<Self>, Vec<Self>)>),
     Copy,
     Dup,
     Exch,
@@ -506,45 +502,45 @@ impl PostScriptOp {
         } else {
             let op = r.read::<content::Operator<'_>>(&ReaderContext::dummy())?;
             match op.as_ref() {
-                b"abs" => Self::Abs,
-                b"add" => Self::Add,
-                b"atan" => Self::Atan,
-                b"ceiling" => Self::Ceiling,
-                b"cos" => Self::Cos,
-                b"cvi" => Self::Cvi,
-                b"cvr" => Self::Cvr,
-                b"div" => Self::Div,
-                b"exp" => Self::Exp,
-                b"floor" => Self::Floor,
-                b"idiv" => Self::Idiv,
-                b"ln" => Self::Ln,
-                b"log" => Self::Log,
-                b"mod" => Self::Mod,
-                b"mul" => Self::Mul,
-                b"neg" => Self::Neg,
-                b"round" => Self::Round,
-                b"sin" => Self::Sin,
-                b"sqrt" => Self::Sqrt,
-                b"sub" => Self::Sub,
-                b"truncate" => Self::Truncate,
-                b"and" => Self::And,
-                b"bitshift" => Self::Bitshift,
-                b"eq" => Self::Eq,
+                b"abs" => Self::Math(Math::Abs),
+                b"add" => Self::Math(Math::Add),
+                b"atan" => Self::Math(Math::Atan),
+                b"ceiling" => Self::Math(Math::Ceiling),
+                b"cos" => Self::Math(Math::Cos),
+                b"cvi" => Self::Math(Math::Cvi),
+                b"cvr" => Self::Math(Math::Cvr),
+                b"div" => Self::Math(Math::Div),
+                b"exp" => Self::Math(Math::Exp),
+                b"floor" => Self::Math(Math::Floor),
+                b"idiv" => Self::Math(Math::Idiv),
+                b"ln" => Self::Math(Math::Ln),
+                b"log" => Self::Math(Math::Log),
+                b"mod" => Self::Math(Math::Mod),
+                b"mul" => Self::Math(Math::Mul),
+                b"neg" => Self::Math(Math::Neg),
+                b"round" => Self::Math(Math::Round),
+                b"sin" => Self::Math(Math::Sin),
+                b"sqrt" => Self::Math(Math::Sqrt),
+                b"sub" => Self::Math(Math::Sub),
+                b"truncate" => Self::Math(Math::Truncate),
+                b"and" => Self::Math(Math::And),
+                b"bitshift" => Self::Math(Math::Bitshift),
+                b"eq" => Self::Math(Math::Eq),
                 b"false" => Self::False,
-                b"ge" => Self::Ge,
-                b"gt" => Self::Gt,
-                b"le" => Self::Le,
-                b"lt" => Self::Lt,
-                b"ne" => Self::Ne,
-                b"not" => Self::Not,
-                b"or" => Self::Or,
+                b"ge" => Self::Math(Math::Ge),
+                b"gt" => Self::Math(Math::Gt),
+                b"le" => Self::Math(Math::Le),
+                b"lt" => Self::Math(Math::Lt),
+                b"ne" => Self::Math(Math::Ne),
+                b"not" => Self::Math(Math::Not),
+                b"or" => Self::Math(Math::Or),
                 b"true" => Self::True,
-                b"xor" => Self::Xor,
-                b"if" => Self::If(stack.pop()?),
+                b"xor" => Self::Math(Math::Xor),
+                b"if" => Self::If(Box::new((stack.pop()?, Vec::new()))),
                 b"ifelse" => {
                     let s = stack.pop()?;
                     let f = stack.pop()?;
-                    Self::IfElse(f, s)
+                    Self::If(Box::new((f, s)))
                 }
                 b"copy" => Self::Copy,
                 b"dup" => Self::Dup,
@@ -596,11 +592,14 @@ mod tests {
         assert_eq!(
             parsed,
             vec![
-                PostScriptOp::If(vec![PostScriptOp::Dup, PostScriptOp::Exch]),
-                PostScriptOp::IfElse(
+                PostScriptOp::If(Box::new((
+                    vec![PostScriptOp::Dup, PostScriptOp::Exch],
+                    vec![]
+                ))),
+                PostScriptOp::If(Box::new((
                     vec![PostScriptOp::Number(Number::from_i32(0))],
                     vec![PostScriptOp::Number(Number::from_i32(1))]
-                )
+                )))
             ]
         );
     }
@@ -609,7 +608,7 @@ mod tests {
         let procedure = format!("{{{prog}}}");
         let procedure = parse_procedure(procedure.as_bytes()).unwrap();
 
-        let type4 = Type4 { program: procedure };
+        let type4 = Type4::from_ops(procedure);
         let stack = type4.run(&[]).unwrap();
         let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
 
@@ -719,8 +718,7 @@ mod tests {
         op_impl("3.2 round", &[3.0]);
         op_impl("6.5 round", &[7.0]);
         op_impl("-4.8 round", &[-5.0]);
-        // TODO: This rounding doesn't match the PS spec.
-        // op_impl("-6.5 round", &[-6.0]);
+        op_impl("-6.5 round", &[-6.0]);
         op_impl("99 round", &[99.0]);
     }
 
@@ -750,6 +748,7 @@ mod tests {
 
     #[test]
     fn op_and() {
+        op_impl("true true and not", &[0.0]);
         op_impl("true true and", &[1.0]);
         op_impl("true false and", &[0.0]);
         op_impl("false true and", &[0.0]);
@@ -766,6 +765,7 @@ mod tests {
 
     #[test]
     fn op_eq() {
+        op_impl("4 4 eq not", &[0.0]);
         op_impl("4.0 4 eq", &[1.0]);
         op_impl("-2.0 -3 eq", &[0.0]);
     }
@@ -902,7 +902,7 @@ mod tests {
             ],
             range: None,
             num_outputs: 3,
-            function_type: FunctionType::Type4(Type4 { program: procedure }),
+            function_type: FunctionType::Type4(Type4::from_ops(procedure)),
         }));
 
         let res = type4.eval_one(&[-10.0, -2.0, 6.0]).unwrap();

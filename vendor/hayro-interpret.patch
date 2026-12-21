@@ -135,6 +135,158 @@ diff -ruN a/src/device.rs b/src/device.rs
      /// Draw a run of positioned glyphs.
      fn draw_glyph_run(
          &mut self,
+diff -ruN a/src/encode.rs b/src/encode.rs
+--- a/src/encode.rs
++++ b/src/encode.rs
+@@ -96,17 +96,102 @@
+     pub fn sample(&self, pos: Point) -> [f32; 4] {
+         self.shading_type
+             .eval(pos, self.background_color, &self.color_space)
+-            .map(|v| {
+-                let mut components = v.components();
+-                components[3] *= self.opacity;
++            .map(|v| self.finish(v))
++            .unwrap_or([0.0; 4])
++    }
+ 
+-                if let Some(tf) = &self.transfer_function {
+-                    return tf.apply(&AlphaColor::new(components)).components();
+-                }
++    fn finish(&self, color: AlphaColor) -> [f32; 4] {
++        let mut components = color.components();
++        components[3] *= self.opacity;
++        if let Some(tf) = &self.transfer_function {
++            return tf.apply(&AlphaColor::new(components)).components();
++        }
++        components
++    }
+ 
+-                components
+-            })
+-            .unwrap_or([0.0, 0.0, 0.0, 0.0])
++    /// First sample of each row, horizontal step and texture transform. Advance
++    /// incrementally even when sampling rows in parallel: reassociating these
++    /// additions can move a coordinate across a calculator's branch boundary.
++    pub fn texture_rows(
++        &self,
++        bbox: Rect,
++        scale: f32,
++    ) -> (impl Iterator<Item = Point> + use<>, kurbo::Vec2, Affine) {
++        let (_, height) = texture_dimensions(bbox, scale);
++        let inv_scale = 1.0 / scale as f64;
++        let (dx, dy) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
++        let mut point = self.base_transform
++            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
++            * Point::new(bbox.x0, bbox.y0);
++        let rows = (0..height).map(move |_| {
++            let start = point;
++            point += dy;
++            start
++        });
++        (
++            rows,
++            dx,
++            Affine::translate((bbox.x0, bbox.y0)) * Affine::scale(inv_scale),
++        )
++    }
++
++    /// Sample one row of the grid returned by [`Self::texture_rows`].
++    pub fn sample_row(
++        &self,
++        mut point: Point,
++        dx: kurbo::Vec2,
++        width: usize,
++        mut f: impl FnMut([f32; 4]),
++    ) {
++        let EncodedShadingType::FunctionBased(shading) = &self.shading_type else {
++            for _ in 0..width {
++                f(self.sample(point));
++                point += dx;
++            }
++            return;
++        };
++
++        let channels = shading.function.num_outputs();
++        if channels == 0 {
++            for _ in 0..width {
++                f(self.sample(point));
++                point += dx;
++            }
++            return;
++        }
++        let mut input = Vec::with_capacity(width * 2);
++        let mut output = Vec::with_capacity(width * channels);
++        let mut remaining = width;
++        while remaining > 0 {
++            if !shading.domain.contains(point) {
++                f(self.finish(self.background_color));
++                point += dx;
++                remaining -= 1;
++                continue;
++            }
++            input.clear();
++            while remaining > 0 && shading.domain.contains(point) {
++                input.extend([point.x as f32, point.y as f32]);
++                point += dx;
++                remaining -= 1;
++            }
++            output.resize(input.len() / 2 * channels, 0.0);
++            if shading.function.eval_pairs(&input, &mut output).is_some() {
++                for components in output.chunks_exact(channels) {
++                    f(self.finish(self.color_space.to_rgba(components, 1.0)));
++                }
++            } else {
++                // One invalid sample must not blank the rest of the span.
++                for pair in input.chunks_exact(2) {
++                    let components = &mut output[..channels];
++                    let color = shading
++                        .function
++                        .eval(pair, components)
++                        .map(|()| self.finish(self.color_space.to_rgba(components, 1.0)));
++                    f(color.unwrap_or([0.0; 4]));
++                }
++            }
++        }
+     }
+ 
+     /// Sample the shading on a pixel grid covering `bbox`, with `scale`
+@@ -125,32 +210,11 @@
+         mut f: impl FnMut([f32; 4]),
+     ) -> (u32, u32, Affine) {
+         let (width, height) = texture_dimensions(bbox, scale);
+-        let inv_scale = 1.0 / scale as f64;
+-
+-        let (x_advance, y_advance) =
+-            x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
+-
+-        let mut start_point = self.base_transform
+-            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
+-            * Point::new(bbox.x0, bbox.y0);
+-
+-        for _ in 0..height {
+-            let mut point = start_point;
+-
+-            for _ in 0..width {
+-                f(self.sample(point));
+-
+-                point += x_advance;
+-            }
+-
+-            start_point += y_advance;
++        let (rows, dx, transform) = self.texture_rows(bbox, scale);
++        for start in rows {
++            self.sample_row(start, dx, width as usize, &mut f);
+         }
+-
+-        (
+-            width,
+-            height,
+-            Affine::translate((bbox.x0, bbox.y0)) * Affine::scale(inv_scale),
+-        )
++        (width, height, transform)
+     }
+ 
+     /// Rasterize the shading into a straight (non-premultiplied) RGBA8
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
@@ -220,6 +372,23 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
                  let num_outputs = function.num_outputs();
  
                  (FunctionType::Type3(function), num_outputs)
+@@ -150,6 +161,16 @@
+             return None;
+         }
+ 
++        // A failed speculative operation (e.g. idiv in an untaken arm)
++        // retries with the exact per-sample control flow below.
++        if input.len() > num_inputs
++            && let FunctionType::Type4(f) = &repr.function_type
++            && let Some(range) = &repr.range
++            && f.eval_span(input, output, &repr.domain, range).is_some()
++        {
++            return Some(());
++        }
++
+         let mut clamped = [0.0; MAX_COMPONENTS];
+         let clamped = &mut clamped[..num_inputs];
+ 
 diff -ruN a/src/function/type0.rs b/src/function/type0.rs
 --- a/src/function/type0.rs
 +++ b/src/function/type0.rs
@@ -258,33 +427,815 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
              .collect::<Option<Vec<_>>>()?;
  
          let num_outputs = functions.first().map(Function::num_outputs)?;
+diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
+--- a/src/function/type4/batch.rs
++++ b/src/function/type4/batch.rs
+@@ -0,0 +1,245 @@
++//! Run the stack machine once on symbolic operands. Shuffles become aliases,
++//! arithmetic works on arrays of samples, and compatible branches join with
++//! per-lane selects. A dynamic stack shape leaves the original program intact.
++use super::{ArgumentsStack, Math, PostScriptOp, STACK_SIZE, shuffle};
++use crate::function::Interval;
++use std::array;
++
++type Reg = u16;
++type Stack = ArgumentsStack<Slot, STACK_SIZE>;
++const LANES: usize = 64;
++
++#[derive(Clone, Copy, Default)]
++struct Slot {
++    reg: Option<Reg>,
++    value: f32,
++    boolean: bool,
++}
++
++impl Slot {
++    fn literal(value: f32, boolean: bool) -> Self {
++        Self {
++            reg: None,
++            value,
++            boolean,
++        }
++    }
++
++    fn register(reg: Reg, boolean: bool) -> Self {
++        Self {
++            reg: Some(reg),
++            value: 0.0,
++            boolean,
++        }
++    }
++
++    fn constant(self) -> Option<f32> {
++        self.reg.is_none().then_some(self.value)
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++enum Instruction {
++    Load(f32, Reg),
++    Apply(Math, Reg, Reg, Reg),
++    Select(Reg, Reg, Reg, Reg),
++}
++
++#[derive(Debug)]
++pub(super) struct Program {
++    code: Vec<Instruction>,
++    registers: usize,
++    outputs: Vec<Reg>,
++}
++
++impl Program {
++    pub(super) fn lower(ops: &[PostScriptOp], domain: &[Interval], outputs: usize) -> Option<Self> {
++        let mut compiler = Compiler::default();
++        let mut stack = Stack::new();
++        for _ in domain {
++            let reg = compiler.allocate(&stack)?;
++            stack.push(Slot::register(reg, false))?;
++        }
++        compiler.walk(ops, &mut stack)?;
++        let start = stack.len().checked_sub(outputs)?;
++        let outputs = stack.items()[start..]
++            .iter()
++            .map(|&v| compiler.hold(&stack, v))
++            .collect::<Option<_>>()?;
++        Some(Self {
++            code: compiler.code,
++            registers: compiler.registers,
++            outputs,
++        })
++    }
++
++    pub(super) fn eval(
++        &self,
++        input: &[f32],
++        output: &mut [f32],
++        domain: &[Interval],
++        range: &[Interval],
++    ) -> Option<()> {
++        let mut regs = vec![[0.0; LANES]; self.registers];
++        for (src, dst) in input
++            .chunks(LANES * domain.len())
++            .zip(output.chunks_mut(LANES * range.len()))
++        {
++            for (sample, values) in src.chunks_exact(domain.len()).enumerate() {
++                for (i, v) in values.iter().enumerate() {
++                    regs[i][sample] = domain[i].clamp(*v);
++                }
++            }
++            // Inactive lanes must not spuriously fail checked operations.
++            let samples = src.len() / domain.len();
++            if samples < LANES {
++                for input in &mut regs[..domain.len()] {
++                    let first = input[0];
++                    input[samples..].fill(first);
++                }
++            }
++            for &instruction in &self.code {
++                match instruction {
++                    Instruction::Load(value, out) => regs[out as usize].fill(value),
++                    Instruction::Apply(op, a, b, out) => {
++                        regs[out as usize] = op.apply(&regs[a as usize], &regs[b as usize])?;
++                    }
++                    Instruction::Select(test, yes, no, out) => {
++                        let test = &regs[test as usize];
++                        let yes = &regs[yes as usize];
++                        let no = &regs[no as usize];
++                        regs[out as usize] =
++                            array::from_fn(|i| if test[i] != 0.0 { yes[i] } else { no[i] });
++                    }
++                }
++            }
++            for (sample, values) in dst.chunks_exact_mut(range.len()).enumerate() {
++                for (i, v) in values.iter_mut().enumerate() {
++                    *v = range[i].clamp(regs[self.outputs[i] as usize][sample]);
++                }
++            }
++        }
++        Some(())
++    }
++}
++
++#[derive(Default)]
++struct Compiler {
++    code: Vec<Instruction>,
++    registers: usize,
++    // Registers still needed across an instruction or the other arm of a branch.
++    held: Vec<Reg>,
++}
++
++impl Compiler {
++    // Reuse dead slots as we go. Scratch space depends on live values, not
++    // program length. A register number that doesn't fit falls back to scalar.
++    fn allocate(&mut self, stack: &Stack) -> Option<Reg> {
++        let reg = (0..=Reg::MAX)
++            .find(|r| !self.held.contains(r) && !stack.items().iter().any(|s| s.reg == Some(*r)))?;
++        self.registers = self.registers.max(reg as usize + 1);
++        Some(reg)
++    }
++
++    fn hold(&mut self, stack: &Stack, v: Slot) -> Option<Reg> {
++        let reg = match v.reg {
++            Some(r) => r,
++            None => {
++                let r = self.allocate(stack)?;
++                self.code.push(Instruction::Load(v.value, r));
++                r
++            }
++        };
++        self.held.push(reg);
++        Some(reg)
++    }
++
++    fn walk(&mut self, ops: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
++        for op in ops {
++            match op {
++                PostScriptOp::Number(n) => stack.push(Slot::literal(n.as_f64() as f32, false))?,
++                PostScriptOp::True => stack.push(Slot::literal(1.0, true))?,
++                PostScriptOp::False => stack.push(Slot::literal(0.0, true))?,
++                PostScriptOp::Math(op) => {
++                    let b = *stack.last()?;
++                    let a = if op.unary() {
++                        b
++                    } else {
++                        *stack.at(stack.len().checked_sub(2)?)?
++                    };
++                    let op = op.typed(a.boolean || b.boolean);
++                    let result = if let (Some(x), Some(y)) = (a.constant(), b.constant()) {
++                        Slot::literal(op.apply(&[x], &[y])?[0], op.boolean())
++                    } else {
++                        let mark = self.held.len();
++                        let x = self.hold(stack, a)?;
++                        let y = self.hold(stack, b)?;
++                        let dest = self.allocate(stack)?;
++                        self.code.push(Instruction::Apply(op, x, y, dest));
++                        self.held.truncate(mark);
++                        Slot::register(dest, op.boolean())
++                    };
++                    stack.pop()?;
++                    if !op.unary() {
++                        stack.pop()?;
++                    }
++                    stack.push(result)?;
++                }
++                PostScriptOp::If(branches) => {
++                    let test = stack.pop()?;
++                    if let Some(value) = test.constant() {
++                        self.walk(
++                            if value != 0.0 {
++                                &branches.0
++                            } else {
++                                &branches.1
++                            },
++                            stack,
++                        )?;
++                    } else {
++                        self.branch(test, &branches.0, &branches.1, stack)?;
++                    }
++                }
++                _ => shuffle(op, stack, Slot::constant)?,
++            }
++        }
++        Some(())
++    }
++
++    fn branch(
++        &mut self,
++        test: Slot,
++        yes: &[PostScriptOp],
++        no: &[PostScriptOp],
++        stack: &mut Stack,
++    ) -> Option<()> {
++        let mark = self.held.len();
++        let cond = self.hold(stack, test)?;
++        self.held.extend(stack.items().iter().filter_map(|v| v.reg));
++        let mut left = Box::new(stack.clone());
++        self.walk(yes, &mut left)?;
++        self.held.extend(left.items().iter().filter_map(|v| v.reg));
++        self.walk(no, stack)?;
++        if left.len() != stack.len() {
++            return None;
++        }
++        for (i, &a) in left.items().iter().enumerate() {
++            let b = *stack.at(i)?;
++            if a.boolean != b.boolean {
++                return None;
++            }
++            if a.reg == b.reg && a.value.to_bits() == b.value.to_bits() {
++                continue;
++            }
++            let temps = self.held.len();
++            let x = self.hold(stack, a)?;
++            let y = self.hold(stack, b)?;
++            let dest = self.allocate(stack)?;
++            self.code.push(Instruction::Select(cond, x, y, dest));
++            self.held.truncate(temps);
++            stack.items_mut()[i] = Slot::register(dest, a.boolean);
++        }
++        self.held.truncate(mark);
++        Some(())
++    }
++}
 diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 --- a/src/function/type4.rs
 +++ b/src/function/type4.rs
-@@ -244,12 +244,13 @@
-                 one_f!(|n: f32| n.floor());
-             }
-             PostScriptOp::Idiv => {
+@@ -4,20 +4,44 @@
+ use hayro_syntax::reader::Reader;
+ use hayro_syntax::reader::{ReaderContext, ReaderExt};
+ use std::array;
+-use std::ops::Rem;
++use std::sync::OnceLock;
++
++mod batch;
++use batch::Program;
+ 
+-/// A type 4 function (postscript function).
+ #[derive(Debug)]
+ pub(crate) struct Type4 {
+     program: Vec<PostScriptOp>,
++    // Most uses (e.g. transfer functions) supply one sample at a time.
++    // Only lower when a caller actually has a span to sample.
++    compiled: OnceLock<Option<Program>>,
+ }
+ 
+ impl Type4 {
+-    /// Create a new type 4 function.
+     pub(crate) fn new(stream: &Stream<'_>) -> Option<Self> {
+-        Some(Self {
+-            program: parse_procedure(&stream.decoded_data().ok()?)?,
+-        })
++        Some(Self::from_ops(parse_procedure(
++            &stream.decoded_data().ok()?,
++        )?))
++    }
++
++    fn from_ops(program: Vec<PostScriptOp>) -> Self {
++        Self {
++            program,
++            compiled: OnceLock::new(),
++        }
++    }
++
++    pub(super) fn eval_span(
++        &self,
++        input: &[f32],
++        output: &mut [f32],
++        domain: &[super::Interval],
++        range: &[super::Interval],
++    ) -> Option<()> {
++        self.compiled
++            .get_or_init(|| Program::lower(&self.program, domain, range.len()))
++            .as_ref()?
++            .eval(input, output, domain, range)
+     }
+ 
+     /// Evaluate the function with the given input.
+@@ -80,6 +104,7 @@
+     }
+ }
+ 
++#[derive(Clone)]
+ struct ArgumentsStack<T: Default, const C: usize> {
+     stack: [T; C],
+     len: usize,
+@@ -154,267 +179,282 @@
+     }
+ }
+ 
+-type InterpreterStack = ArgumentsStack<Argument, 100>;
++const STACK_SIZE: usize = 100;
++type InterpreterStack = ArgumentsStack<Argument, STACK_SIZE>;
+ type ParseStack = ArgumentsStack<Vec<PostScriptOp>, 2>;
+ 
+-fn eval_inner(procedure: &[PostScriptOp], arg_stack: &mut InterpreterStack) -> Option<()> {
+-    macro_rules! zero {
+-        ($eval:expr) => {
+-            arg_stack.push($eval);
+-        };
+-    }
+-
+-    macro_rules! one_f {
+-        ($eval:expr) => {
+-            let n1 = arg_stack.pop()?;
+-            arg_stack.push(Argument::Float($eval(n1.as_f32())));
+-        };
+-    }
+-
+-    macro_rules! two_f {
+-        ($eval:expr) => {
+-            let n2 = arg_stack.pop()?;
+-            let n1 = arg_stack.pop()?;
+-            arg_stack.push(Argument::Float($eval(n1.as_f32(), n2.as_f32())));
+-        };
+-    }
+-
+-    macro_rules! four {
+-        ($eval_f:expr, $eval_b:expr) => {
+-            let n2 = arg_stack.pop()?;
+-            let n1 = arg_stack.pop()?;
+-
+-            let res = match (n1, n2) {
+-                (Argument::Float(f1), Argument::Float(f2)) => Argument::Float($eval_f(f1, f2)),
+-                (Argument::Float(_), Argument::Bool(f2)) => {
+-                    Argument::Bool($eval_b(n1.as_bool(), f2))
+-                }
+-                (Argument::Bool(f1), Argument::Float(_)) => {
+-                    Argument::Bool($eval_b(f1, n2.as_bool()))
+-                }
+-                (Argument::Bool(f1), Argument::Bool(f2)) => Argument::Bool($eval_b(f1, f2)),
+-            };
+-
+-            arg_stack.push(res);
+-        };
+-    }
+-
+-    fn bf(cond: bool) -> f32 {
+-        (cond as i32) as f32
++// Both machines use the same shuffles. Only the scalar machine can resolve
++// a sample-dependent count, index or rotation.
++fn shuffle<T: Copy + Default>(
++    op: &PostScriptOp,
++    stack: &mut ArgumentsStack<T, STACK_SIZE>,
++    value: impl Fn(T) -> Option<f32>,
++) -> Option<()> {
++    match op {
++        PostScriptOp::Copy => {
++            let n = value(stack.pop()?)? as u32 as usize;
++            let start = stack.len().checked_sub(n)?;
++            for i in start..stack.len() {
++                stack.push(*stack.at(i)?)?;
++            }
++        }
++        PostScriptOp::Dup => stack.push(*stack.last()?)?,
++        PostScriptOp::Exch => {
++            let b = stack.pop()?;
++            let a = stack.pop()?;
++            stack.push(b)?;
++            stack.push(a)?;
++        }
++        PostScriptOp::Index => {
++            let n = value(stack.pop()?)? as u32 as usize;
++            let index = stack.len().checked_sub(n)?.checked_sub(1)?;
++            stack.push(*stack.at(index)?)?;
++        }
++        PostScriptOp::Pop => {
++            stack.pop()?;
++        }
++        PostScriptOp::Roll => {
++            let j = value(stack.pop()?)? as i32;
++            let n = value(stack.pop()?)? as u32 as usize;
++            let start = stack.len().checked_sub(n)?;
++            if n != 0 {
++                stack.items_mut()[start..].rotate_right(j.rem_euclid(n as i32) as usize);
++            }
++        }
++        _ => return None,
+     }
++    Some(())
++}
+ 
++fn eval_inner(procedure: &[PostScriptOp], stack: &mut InterpreterStack) -> Option<()> {
+     for op in procedure {
+-        match op {
+-            PostScriptOp::Number(n) => arg_stack.push(Argument::Float(n.as_f64() as f32))?,
+-            PostScriptOp::Abs => {
+-                one_f!(|n: f32| n.abs());
+-            }
+-            PostScriptOp::Add => {
+-                two_f!(|n1: f32, n2: f32| n1 + n2);
+-            }
+-            PostScriptOp::Atan => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let mut res = n1.atan2(n2).to_degrees() % 360.0;
+-                    if res < 0.0 {
+-                        res += 360.0;
+-                    }
+-
+-                    res
+-                });
+-            }
+-            PostScriptOp::Ceiling => {
+-                one_f!(|n: f32| n.ceil());
+-            }
+-            PostScriptOp::Cos => {
+-                one_f!(|n: f32| n.to_radians().cos());
+-            }
+-            PostScriptOp::Cvi => {
+-                one_f!(|n: f32| n.trunc());
+-            }
+-            PostScriptOp::Cvr => {
+-                one_f!(|n: f32| n);
+-            }
+-            PostScriptOp::Div => {
+-                two_f!(|n1: f32, n2: f32| n1 / n2);
+-            }
+-            PostScriptOp::Exp => {
+-                two_f!(|n1: f32, n2: f32| n1.powf(n2));
+-            }
+-            PostScriptOp::Floor => {
+-                one_f!(|n: f32| n.floor());
+-            }
+-            PostScriptOp::Idiv => {
 -                two_f!(|n1: f32, n2: f32| {
 -                    let n1 = n1 as i32;
 -                    let n2 = n2 as i32;
 -
 -                    (n1 / n2) as f32
 -                });
-+                let n2 = arg_stack.pop()?;
-+                let n1 = arg_stack.pop()?;
-+                // PostScript `idiv` truncates to integers; a zero divisor is undefined and
-+                // `i32::MIN / -1` overflows. Either must refuse the evaluation, not panic: a
-+                // function's stream is untrusted.
-+                let quotient = (n1.as_f32() as i32).checked_div(n2.as_f32() as i32)?;
-+                arg_stack.push(Argument::Float(quotient as f32))?;
+-            }
+-            PostScriptOp::Ln => {
+-                one_f!(|n: f32| n.ln());
+-            }
+-            PostScriptOp::Log => {
+-                one_f!(|n: f32| n.log10());
+-            }
+-            PostScriptOp::Mod => {
+-                two_f!(|n1: f32, n2: f32| n1.rem(n2));
+-            }
+-            PostScriptOp::Mul => {
+-                two_f!(|n1: f32, n2: f32| n1 * n2);
+-            }
+-            PostScriptOp::Neg => {
+-                one_f!(|n: f32| -n);
+-            }
+-            PostScriptOp::Round => {
+-                one_f!(|n: f32| n.round());
+-            }
+-            PostScriptOp::Sin => {
+-                one_f!(|n: f32| n.to_radians().sin());
+-            }
+-            PostScriptOp::Sqrt => {
+-                one_f!(|n: f32| n.sqrt());
+-            }
+-            PostScriptOp::Sub => {
+-                two_f!(|n1: f32, n2: f32| n1 - n2);
+-            }
+-            PostScriptOp::Truncate => {
+-                one_f!(|n: f32| n.trunc());
+-            }
+-            PostScriptOp::And => {
+-                two_f!(|n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32);
+-            }
+-            PostScriptOp::Bitshift => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let num = n1 as u32;
+-                    let shift = n2 as i32;
+-
+-                    if shift >= 0 {
+-                        (num << shift) as f32
+-                    } else {
+-                        (num >> -shift) as f32
+-                    }
+-                });
+-            }
+-            PostScriptOp::Eq => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 == n2));
+-            }
+-            PostScriptOp::False => {
+-                zero!(Argument::Bool(false));
+-            }
+-            PostScriptOp::Ge => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 >= n2));
+-            }
+-            PostScriptOp::Gt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 > n2));
+-            }
+-            PostScriptOp::Le => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 <= n2));
++        let result = match op {
++            PostScriptOp::Number(n) => Argument::Float(n.as_f64() as f32),
++            PostScriptOp::True => Argument::Bool(true),
++            PostScriptOp::False => Argument::Bool(false),
++            PostScriptOp::Math(op) => {
++                let b = stack.pop()?;
++                let a = if op.unary() { b } else { stack.pop()? };
++                let op = op.typed(matches!(a, Argument::Bool(_)) || matches!(b, Argument::Bool(_)));
++                let [value] = op.apply(&[a.as_f32()], &[b.as_f32()])?;
++                if op.boolean() {
++                    Argument::Bool(value != 0.0)
++                } else {
++                    Argument::Float(value)
++                }
              }
-             PostScriptOp::Ln => {
-                 one_f!(|n: f32| n.ln());
-@@ -409,12 +410,23 @@
-     Some(())
+-            PostScriptOp::Lt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 < n2));
++            PostScriptOp::If(branches) => {
++                let branch = if stack.pop()?.as_bool() {
++                    &branches.0
++                } else {
++                    &branches.1
++                };
++                eval_inner(branch, stack)?;
++                continue;
+             }
+-            PostScriptOp::Ne => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 != n2));
++            _ => {
++                shuffle(op, stack, |v| Some(v.as_f32()))?;
++                continue;
+             }
+-            PostScriptOp::Not => {
+-                let arg = arg_stack.pop()?;
++        };
++        stack.push(result)?;
++    }
++    Some(())
++}
+ 
+-                let res = match arg {
+-                    Argument::Float(f) => Argument::Float(!(f as i32) as f32),
+-                    Argument::Bool(b) => Argument::Bool(!b),
+-                };
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Math {
++    Abs,
++    Atan,
++    Add,
++    Ceiling,
++    Cos,
++    Cvi,
++    Cvr,
++    Div,
++    Exp,
++    Floor,
++    Idiv,
++    Ln,
++    Log,
++    Mod,
++    Mul,
++    Neg,
++    Round,
++    Sin,
++    Sqrt,
++    Sub,
++    Truncate,
++    And,
++    Bitshift,
++    Eq,
++    Ge,
++    Gt,
++    Le,
++    Lt,
++    Ne,
++    Not,
++    Or,
++    Xor,
++    BoolAnd,
++    BoolNot,
++    BoolOr,
++    BoolXor,
++}
++
++impl Math {
++    fn unary(self) -> bool {
++        use Math::*;
++        matches!(
++            self,
++            Abs | Ceiling
++                | Cos
++                | Cvi
++                | Cvr
++                | Floor
++                | Ln
++                | Log
++                | Neg
++                | Round
++                | Sin
++                | Sqrt
++                | Truncate
++                | Not
++                | BoolNot
++        )
++    }
++
++    fn typed(self, logical: bool) -> Self {
++        if !logical {
++            return self;
++        }
++        match self {
++            Self::And => Self::BoolAnd,
++            Self::Not => Self::BoolNot,
++            Self::Or => Self::BoolOr,
++            Self::Xor => Self::BoolXor,
++            op => op,
++        }
++    }
+ 
+-                arg_stack.push(res);
+-            }
+-            PostScriptOp::Or => {
+-                four!(
+-                    |n1: f32, n2: f32| ((n1 as i32) | (n2 as i32)) as f32,
+-                    |b1: bool, b2: bool| b1 || b2
+-                );
+-            }
+-            PostScriptOp::True => {
+-                zero!(Argument::Bool(true));
+-            }
+-            PostScriptOp::Xor => {
+-                four!(
+-                    |n1: f32, n2: f32| ((n1 as i32) ^ (n2 as i32)) as f32,
+-                    |b1: bool, b2: bool| b1 ^ b2
+-                );
+-            }
+-            PostScriptOp::If(p) => {
+-                let cond = arg_stack.pop()?.as_bool();
++    fn boolean(self) -> bool {
++        use Math::*;
++        matches!(
++            self,
++            Eq | Ge | Gt | Le | Lt | Ne | BoolAnd | BoolNot | BoolOr | BoolXor
++        )
++    }
+ 
+-                if cond {
+-                    eval_inner(p, arg_stack)?;
++    // Dispatch once for all lanes. The interpreter uses the same kernels with N = 1.
++    #[inline]
++    fn apply<const N: usize>(self, a: &[f32; N], b: &[f32; N]) -> Option<[f32; N]> {
++        use Math::*;
++        macro_rules! lanes {
++            ($i:ident, $expr:expr) => {
++                array::from_fn(|$i| $expr)
++            };
++        }
++        Some(match self {
++            Abs => lanes!(i, b[i].abs()),
++            Add => lanes!(i, a[i] + b[i]),
++            Atan => lanes!(i, {
++                let angle = a[i].atan2(b[i]).to_degrees() % 360.0;
++                if angle < 0.0 { angle + 360.0 } else { angle }
++            }),
++            Ceiling => lanes!(i, b[i].ceil()),
++            Cos => lanes!(i, b[i].to_radians().cos()),
++            Cvi | Truncate => lanes!(i, b[i].trunc()),
++            Cvr => *b,
++            Div => lanes!(i, a[i] / b[i]),
++            Exp => lanes!(i, a[i].powf(b[i])),
++            Floor => lanes!(i, b[i].floor()),
++            Idiv => {
++                // Zero and MIN / -1 must fail the evaluation, not panic.
++                let mut values = [0.0; N];
++                for i in 0..N {
++                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f32;
+                 }
++                values
+             }
+-            PostScriptOp::IfElse(p1, p2) => {
+-                let cond = arg_stack.pop()?.as_bool();
+-
+-                if cond {
+-                    eval_inner(p1, arg_stack)?;
++            Ln => lanes!(i, b[i].ln()),
++            Log => lanes!(i, b[i].log10()),
++            Mod => remainder(a, b),
++            Mul => lanes!(i, a[i] * b[i]),
++            Neg => lanes!(i, -b[i]),
++            // PostScript breaks half ties towards positive infinity.
++            Round => lanes!(
++                i,
++                if b[i].fract() == -0.5 {
++                    b[i].ceil()
+                 } else {
+-                    eval_inner(p2, arg_stack)?;
+-                }
+-            }
+-            PostScriptOp::Copy => {
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let start = arg_stack.len().checked_sub(n)?;
+-                for i in start..arg_stack.len() {
+-                    arg_stack.push(*arg_stack.at(i)?);
++                    b[i].round()
+                 }
+-            }
+-            PostScriptOp::Dup => {
+-                arg_stack.push(*arg_stack.last()?);
+-            }
+-            PostScriptOp::Exch => {
+-                let n2 = arg_stack.pop()?;
+-                let n1 = arg_stack.pop()?;
+-
+-                arg_stack.push(n2);
+-                arg_stack.push(n1);
+-            }
+-            PostScriptOp::Index => {
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let n = arg_stack.len().checked_sub(n + 1)?;
+-
+-                arg_stack.push(*arg_stack.at(n)?);
+-            }
+-            PostScriptOp::Pop => {
+-                arg_stack.pop()?;
+-            }
+-            PostScriptOp::Roll => {
+-                let j = arg_stack.pop()?.as_f32() as i32;
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let trimmed_n = arg_stack.len().checked_sub(n)?;
+-
+-                let target = &mut arg_stack.items_mut()[trimmed_n..];
+-
+-                if target.is_empty() {
+-                    continue;
+-                }
+-
+-                if j >= 0 {
+-                    let shift = j as usize % target.len();
+-                    target.rotate_right(shift);
++            ),
++            Sin => lanes!(i, b[i].to_radians().sin()),
++            Sqrt => lanes!(i, b[i].sqrt()),
++            Sub => lanes!(i, a[i] - b[i]),
++            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
++            Bitshift => lanes!(i, {
++                let num = a[i] as u32;
++                let shift = b[i] as i32;
++                if shift >= 0 {
++                    num.wrapping_shl(shift as u32) as f32
+                 } else {
+-                    let shift = (-j) as usize % target.len();
+-                    target.rotate_left(shift);
++                    num.wrapping_shr(shift.unsigned_abs()) as f32
+                 }
+-            }
+-        }
++            }),
++            Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
++            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
++            Gt => lanes!(i, u8::from(a[i] > b[i]) as f32),
++            Le => lanes!(i, u8::from(a[i] <= b[i]) as f32),
++            Lt => lanes!(i, u8::from(a[i] < b[i]) as f32),
++            Ne => lanes!(i, u8::from(a[i] != b[i]) as f32),
++            Not => lanes!(i, (!(b[i] as i32)) as f32),
++            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f32),
++            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f32),
++            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f32),
++            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f32),
++            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f32),
++            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f32),
++        })
+     }
+-
+-    Some(())
  }
  
++// For a quotient with at most 28 integer bits, division in f64 cannot
++// round across an integer: a nonintegral ratio of f32 mantissas near an
++// integer is at least 2^-24 away, and the rounding error is < 2^-25.
++// The truncated quotient times the divisor fits in 28 + 24 bits, so the
++// subtraction is exact too. This avoids a scalar library call per lane.
++fn remainder<const N: usize>(a: &[f32; N], b: &[f32; N]) -> [f32; N] {
++    if N > 1 {
++        let q: [f64; N] = array::from_fn(|i| f64::from(a[i]) / f64::from(b[i]));
++        if (0..N).all(|i| q[i].abs() < f64::from(1 << 28) && b[i].is_finite()) {
++            return array::from_fn(|i| {
++                let product = f64::from(q[i] as i32) * f64::from(b[i]);
++                ((f64::from(a[i]) - product) as f32).copysign(a[i])
++            });
++        }
++    }
++    array::from_fn(|i| a[i] % b[i])
++}
++
 +/// The deepest nested `{ ... }` procedure a type 4 function may contain. A legitimate
 +/// PostScript calculator function never nests anywhere near this.
 +const MAX_PROCEDURE_DEPTH: usize = 50;
@@ -307,7 +1258,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      let mut stack = ParseStack::new();
  
      let mut ops = vec![];
-@@ -429,7 +441,7 @@
+@@ -429,7 +469,7 @@
  
              break;
          } else if r.peek_byte()? == b'{' {
@@ -316,6 +1267,197 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          } else {
              let op = PostScriptOp::from_reader(r, &mut stack)?;
              ops.push(op);
+@@ -440,44 +480,12 @@
+ }
+ 
+ #[derive(Debug, Clone, PartialEq)]
+-pub(super) enum PostScriptOp {
++enum PostScriptOp {
+     Number(Number),
+-    Abs,
+-    Add,
+-    Atan,
+-    Ceiling,
+-    Cos,
+-    Cvi,
+-    Cvr,
+-    Div,
+-    Exp,
+-    Floor,
+-    Idiv,
+-    Ln,
+-    Log,
+-    Mod,
+-    Mul,
+-    Neg,
+-    Round,
+-    Sin,
+-    Sqrt,
+-    Sub,
+-    Truncate,
+-    And,
+-    Bitshift,
+-    Eq,
+-    False,
+-    Ge,
+-    Gt,
+-    Le,
+-    Lt,
+-    Ne,
+-    Not,
+-    Or,
++    Math(Math),
+     True,
+-    Xor,
+-    If(Vec<Self>),
+-    IfElse(Vec<Self>, Vec<Self>),
++    False,
++    If(Box<(Vec<Self>, Vec<Self>)>),
+     Copy,
+     Dup,
+     Exch,
+@@ -494,45 +502,45 @@
+         } else {
+             let op = r.read::<content::Operator<'_>>(&ReaderContext::dummy())?;
+             match op.as_ref() {
+-                b"abs" => Self::Abs,
+-                b"add" => Self::Add,
+-                b"atan" => Self::Atan,
+-                b"ceiling" => Self::Ceiling,
+-                b"cos" => Self::Cos,
+-                b"cvi" => Self::Cvi,
+-                b"cvr" => Self::Cvr,
+-                b"div" => Self::Div,
+-                b"exp" => Self::Exp,
+-                b"floor" => Self::Floor,
+-                b"idiv" => Self::Idiv,
+-                b"ln" => Self::Ln,
+-                b"log" => Self::Log,
+-                b"mod" => Self::Mod,
+-                b"mul" => Self::Mul,
+-                b"neg" => Self::Neg,
+-                b"round" => Self::Round,
+-                b"sin" => Self::Sin,
+-                b"sqrt" => Self::Sqrt,
+-                b"sub" => Self::Sub,
+-                b"truncate" => Self::Truncate,
+-                b"and" => Self::And,
+-                b"bitshift" => Self::Bitshift,
+-                b"eq" => Self::Eq,
++                b"abs" => Self::Math(Math::Abs),
++                b"add" => Self::Math(Math::Add),
++                b"atan" => Self::Math(Math::Atan),
++                b"ceiling" => Self::Math(Math::Ceiling),
++                b"cos" => Self::Math(Math::Cos),
++                b"cvi" => Self::Math(Math::Cvi),
++                b"cvr" => Self::Math(Math::Cvr),
++                b"div" => Self::Math(Math::Div),
++                b"exp" => Self::Math(Math::Exp),
++                b"floor" => Self::Math(Math::Floor),
++                b"idiv" => Self::Math(Math::Idiv),
++                b"ln" => Self::Math(Math::Ln),
++                b"log" => Self::Math(Math::Log),
++                b"mod" => Self::Math(Math::Mod),
++                b"mul" => Self::Math(Math::Mul),
++                b"neg" => Self::Math(Math::Neg),
++                b"round" => Self::Math(Math::Round),
++                b"sin" => Self::Math(Math::Sin),
++                b"sqrt" => Self::Math(Math::Sqrt),
++                b"sub" => Self::Math(Math::Sub),
++                b"truncate" => Self::Math(Math::Truncate),
++                b"and" => Self::Math(Math::And),
++                b"bitshift" => Self::Math(Math::Bitshift),
++                b"eq" => Self::Math(Math::Eq),
+                 b"false" => Self::False,
+-                b"ge" => Self::Ge,
+-                b"gt" => Self::Gt,
+-                b"le" => Self::Le,
+-                b"lt" => Self::Lt,
+-                b"ne" => Self::Ne,
+-                b"not" => Self::Not,
+-                b"or" => Self::Or,
++                b"ge" => Self::Math(Math::Ge),
++                b"gt" => Self::Math(Math::Gt),
++                b"le" => Self::Math(Math::Le),
++                b"lt" => Self::Math(Math::Lt),
++                b"ne" => Self::Math(Math::Ne),
++                b"not" => Self::Math(Math::Not),
++                b"or" => Self::Math(Math::Or),
+                 b"true" => Self::True,
+-                b"xor" => Self::Xor,
+-                b"if" => Self::If(stack.pop()?),
++                b"xor" => Self::Math(Math::Xor),
++                b"if" => Self::If(Box::new((stack.pop()?, Vec::new()))),
+                 b"ifelse" => {
+                     let s = stack.pop()?;
+                     let f = stack.pop()?;
+-                    Self::IfElse(f, s)
++                    Self::If(Box::new((f, s)))
+                 }
+                 b"copy" => Self::Copy,
+                 b"dup" => Self::Dup,
+@@ -584,11 +592,14 @@
+         assert_eq!(
+             parsed,
+             vec![
+-                PostScriptOp::If(vec![PostScriptOp::Dup, PostScriptOp::Exch]),
+-                PostScriptOp::IfElse(
++                PostScriptOp::If(Box::new((
++                    vec![PostScriptOp::Dup, PostScriptOp::Exch],
++                    vec![]
++                ))),
++                PostScriptOp::If(Box::new((
+                     vec![PostScriptOp::Number(Number::from_i32(0))],
+                     vec![PostScriptOp::Number(Number::from_i32(1))]
+-                )
++                )))
+             ]
+         );
+     }
+@@ -597,7 +608,7 @@
+         let procedure = format!("{{{prog}}}");
+         let procedure = parse_procedure(procedure.as_bytes()).unwrap();
+ 
+-        let type4 = Type4 { program: procedure };
++        let type4 = Type4::from_ops(procedure);
+         let stack = type4.run(&[]).unwrap();
+         let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
+ 
+@@ -707,8 +718,7 @@
+         op_impl("3.2 round", &[3.0]);
+         op_impl("6.5 round", &[7.0]);
+         op_impl("-4.8 round", &[-5.0]);
+-        // TODO: This rounding doesn't match the PS spec.
+-        // op_impl("-6.5 round", &[-6.0]);
++        op_impl("-6.5 round", &[-6.0]);
+         op_impl("99 round", &[99.0]);
+     }
+ 
+@@ -738,6 +748,7 @@
+ 
+     #[test]
+     fn op_and() {
++        op_impl("true true and not", &[0.0]);
+         op_impl("true true and", &[1.0]);
+         op_impl("true false and", &[0.0]);
+         op_impl("false true and", &[0.0]);
+@@ -754,6 +765,7 @@
+ 
+     #[test]
+     fn op_eq() {
++        op_impl("4 4 eq not", &[0.0]);
+         op_impl("4.0 4 eq", &[1.0]);
+         op_impl("-2.0 -3 eq", &[0.0]);
+     }
+@@ -890,7 +902,7 @@
+             ],
+             range: None,
+             num_outputs: 3,
+-            function_type: FunctionType::Type4(Type4 { program: procedure }),
++            function_type: FunctionType::Type4(Type4::from_ops(procedure)),
+         }));
+ 
+         let res = type4.eval_one(&[-10.0, -2.0, 6.0]).unwrap();
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
@@ -1426,7 +2568,20 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
      let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
  
      context.save_state();
-@@ -493,36 +647,48 @@
+@@ -463,11 +617,7 @@
+             }
+             TypedInstruction::DashPattern(p) => {
+                 context.stroke_props_mut().dash_offset = p.1.as_f32();
+-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
+-                context.stroke_props_mut().dash_array =
+-                    p.0.iter::<f32>()
+-                        .map(|n| if n == 0.0 { 0.01 } else { n })
+-                        .collect();
++                context.stroke_props_mut().dash_array = p.0.iter::<f32>().collect();
+             }
+             TypedInstruction::RenderingIntent(_) => {
+                 // Ignore for now.
+@@ -493,36 +643,48 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -1499,7 +2654,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -556,13 +722,14 @@
+@@ -556,13 +718,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -1515,7 +2670,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +740,23 @@
+@@ -573,17 +736,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -1541,7 +2696,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -754,4 +927,7 @@
+@@ -754,4 +923,7 @@
      while context.num_states() > num_states {
          context.restore_state(device);
      }
@@ -1598,6 +2753,19 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          }
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
+@@ -375,11 +386,7 @@
+             let dash_phase = iter.next()?.into_number()?.as_f32();
+ 
+             context.stroke_props_mut().dash_offset = dash_phase;
+-            context.stroke_props_mut().dash_array = dash_array
+-                .iter::<f32>()
+-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
+-                .map(|n| if n == 0.0 { 0.01 } else { n })
+-                .collect();
++            context.stroke_props_mut().dash_array = dash_array.iter::<f32>().collect();
+         }
+         "Type" => {}
+         _ => {}
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs
@@ -2225,6 +3393,32 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
              colors,
          ))
      }
+diff -ruN a/src/shading.rs b/src/shading.rs
+--- a/src/shading.rs
++++ b/src/shading.rs
+@@ -59,6 +59,22 @@
+         }
+     }
+ 
++    pub(crate) fn eval_pairs(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
++        match self {
++            Self::Single(function) => function.eval(input, output),
++            Self::Multiple(functions) => {
++                let mut channel = vec![0.0; input.len() / 2];
++                for (i, function) in functions.iter().enumerate() {
++                    function.eval(input, &mut channel)?;
++                    for (pixel, &v) in output.chunks_exact_mut(functions.len()).zip(&channel) {
++                        pixel[i] = v;
++                    }
++                }
++                Some(())
++            }
++        }
++    }
++
+     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+         let mut bounds = vec![];
+ 
 diff -ruN a/src/types.rs b/src/types.rs
 --- a/src/types.rs
 +++ b/src/types.rs

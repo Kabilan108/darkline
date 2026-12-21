@@ -96,17 +96,102 @@ impl EncodedShadingPattern {
     pub fn sample(&self, pos: Point) -> [f32; 4] {
         self.shading_type
             .eval(pos, self.background_color, &self.color_space)
-            .map(|v| {
-                let mut components = v.components();
-                components[3] *= self.opacity;
+            .map(|v| self.finish(v))
+            .unwrap_or([0.0; 4])
+    }
 
-                if let Some(tf) = &self.transfer_function {
-                    return tf.apply(&AlphaColor::new(components)).components();
+    fn finish(&self, color: AlphaColor) -> [f32; 4] {
+        let mut components = color.components();
+        components[3] *= self.opacity;
+        if let Some(tf) = &self.transfer_function {
+            return tf.apply(&AlphaColor::new(components)).components();
+        }
+        components
+    }
+
+    /// First sample of each row, horizontal step and texture transform. Advance
+    /// incrementally even when sampling rows in parallel: reassociating these
+    /// additions can move a coordinate across a calculator's branch boundary.
+    pub fn texture_rows(
+        &self,
+        bbox: Rect,
+        scale: f32,
+    ) -> (impl Iterator<Item = Point> + use<>, kurbo::Vec2, Affine) {
+        let (_, height) = texture_dimensions(bbox, scale);
+        let inv_scale = 1.0 / scale as f64;
+        let (dx, dy) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
+        let mut point = self.base_transform
+            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
+            * Point::new(bbox.x0, bbox.y0);
+        let rows = (0..height).map(move |_| {
+            let start = point;
+            point += dy;
+            start
+        });
+        (
+            rows,
+            dx,
+            Affine::translate((bbox.x0, bbox.y0)) * Affine::scale(inv_scale),
+        )
+    }
+
+    /// Sample one row of the grid returned by [`Self::texture_rows`].
+    pub fn sample_row(
+        &self,
+        mut point: Point,
+        dx: kurbo::Vec2,
+        width: usize,
+        mut f: impl FnMut([f32; 4]),
+    ) {
+        let EncodedShadingType::FunctionBased(shading) = &self.shading_type else {
+            for _ in 0..width {
+                f(self.sample(point));
+                point += dx;
+            }
+            return;
+        };
+
+        let channels = shading.function.num_outputs();
+        if channels == 0 {
+            for _ in 0..width {
+                f(self.sample(point));
+                point += dx;
+            }
+            return;
+        }
+        let mut input = Vec::with_capacity(width * 2);
+        let mut output = Vec::with_capacity(width * channels);
+        let mut remaining = width;
+        while remaining > 0 {
+            if !shading.domain.contains(point) {
+                f(self.finish(self.background_color));
+                point += dx;
+                remaining -= 1;
+                continue;
+            }
+            input.clear();
+            while remaining > 0 && shading.domain.contains(point) {
+                input.extend([point.x as f32, point.y as f32]);
+                point += dx;
+                remaining -= 1;
+            }
+            output.resize(input.len() / 2 * channels, 0.0);
+            if shading.function.eval_pairs(&input, &mut output).is_some() {
+                for components in output.chunks_exact(channels) {
+                    f(self.finish(self.color_space.to_rgba(components, 1.0)));
                 }
-
-                components
-            })
-            .unwrap_or([0.0, 0.0, 0.0, 0.0])
+            } else {
+                // One invalid sample must not blank the rest of the span.
+                for pair in input.chunks_exact(2) {
+                    let components = &mut output[..channels];
+                    let color = shading
+                        .function
+                        .eval(pair, components)
+                        .map(|()| self.finish(self.color_space.to_rgba(components, 1.0)));
+                    f(color.unwrap_or([0.0; 4]));
+                }
+            }
+        }
     }
 
     /// Sample the shading on a pixel grid covering `bbox`, with `scale`
@@ -125,32 +210,11 @@ impl EncodedShadingPattern {
         mut f: impl FnMut([f32; 4]),
     ) -> (u32, u32, Affine) {
         let (width, height) = texture_dimensions(bbox, scale);
-        let inv_scale = 1.0 / scale as f64;
-
-        let (x_advance, y_advance) =
-            x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
-
-        let mut start_point = self.base_transform
-            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
-            * Point::new(bbox.x0, bbox.y0);
-
-        for _ in 0..height {
-            let mut point = start_point;
-
-            for _ in 0..width {
-                f(self.sample(point));
-
-                point += x_advance;
-            }
-
-            start_point += y_advance;
+        let (rows, dx, transform) = self.texture_rows(bbox, scale);
+        for start in rows {
+            self.sample_row(start, dx, width as usize, &mut f);
         }
-
-        (
-            width,
-            height,
-            Affine::translate((bbox.x0, bbox.y0)) * Affine::scale(inv_scale),
-        )
+        (width, height, transform)
     }
 
     /// Rasterize the shading into a straight (non-premultiplied) RGBA8

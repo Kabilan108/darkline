@@ -553,7 +553,7 @@ impl Renderer<'_> {
                                 if push_layer {
                                     self.ctx.push_layer(None, Some(blend_mode), None, None, None);
                                 }
-                                let clip_path = self.set_paint(paint, || stencil_rect, false);
+                                let clip_path = self.set_paint(paint, || stencil_rect, None);
                                 if let Some(clip_path) = clip_path.as_ref() {
                                     self.push_clip_path_inner(clip_path, FillRule::NonZero);
                                 }
@@ -612,7 +612,7 @@ impl Renderer<'_> {
                                 );
                                 self.ctx.set_transform(transform);
 
-                                let clip_path = self.set_paint(paint, || stencil_rect, false);
+                                let clip_path = self.set_paint(paint, || stencil_rect, None);
                                 if let Some(clip_path) = clip_path.as_ref() {
                                     self.push_clip_path_inner(clip_path, FillRule::NonZero);
                                 }

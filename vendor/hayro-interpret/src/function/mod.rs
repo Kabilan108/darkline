@@ -161,6 +161,16 @@ impl Function {
             return None;
         }
 
+        // A failed speculative operation (e.g. idiv in an untaken arm)
+        // retries with the exact per-sample control flow below.
+        if input.len() > num_inputs
+            && let FunctionType::Type4(f) = &repr.function_type
+            && let Some(range) = &repr.range
+            && f.eval_span(input, output, &repr.domain, range).is_some()
+        {
+            return Some(());
+        }
+
         let mut clamped = [0.0; MAX_COMPONENTS];
         let clamped = &mut clamped[..num_inputs];
 

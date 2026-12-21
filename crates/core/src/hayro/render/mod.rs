@@ -5,7 +5,7 @@
 // size of the whole target: a page at 8x would be gigabytes). Fidelity
 // fixes: a small stencil mask painted with a pattern is filled as the outline
 // of its set pixels (image.rs, `set_pixels`); a dash pattern finer than a tenth of a pixel is
-// stroked solid (path.rs, backport of upstream #1748); a stroke with more than 100,000 dashes
+// drawn at its mean ink coverage (path.rs); a stroke with more than 100,000 dashes
 // along it is dashed only where it crosses the target (path.rs, `visible_dashes`).
 #![allow(dead_code, unused_imports, clippy::all)]
 

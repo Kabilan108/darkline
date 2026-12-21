@@ -59,6 +59,22 @@ impl ShadingFunction {
         }
     }
 
+    pub(crate) fn eval_pairs(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        match self {
+            Self::Single(function) => function.eval(input, output),
+            Self::Multiple(functions) => {
+                let mut channel = vec![0.0; input.len() / 2];
+                for (i, function) in functions.iter().enumerate() {
+                    function.eval(input, &mut channel)?;
+                    for (pixel, &v) in output.chunks_exact_mut(functions.len()).zip(&channel) {
+                        pixel[i] = v;
+                    }
+                }
+                Some(())
+            }
+        }
+    }
+
     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
         let mut bounds = vec![];
 

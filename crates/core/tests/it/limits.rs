@@ -973,3 +973,15 @@ fn a_closed_document_leaves_no_render_caches_behind() {
     worker.join().unwrap();
     assert!(!left, "the closed document is still parsed in an idle thread's render cache");
 }
+
+#[test]
+fn invalid_stroke_width_cannot_make_pattern_coverage_negative() {
+    let huge = format!("1{}", "0".repeat(309));
+    let content = format!("/Pattern CS /P SCN {huge} 0 0 {huge} 0 0 cm 0 0 0 0 0 0 cm
+        -5 w 2 J [.01 .03] 0 d BT /F1 12 Tf 1 Tr (A) Tj ET");
+    let resources = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>
+        /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray
+        /Coords [0 0 0 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> >> >>";
+    let doc = open(pdf_with_resources("[0 0 1 1]", content.as_bytes(), resources, vec![]));
+    doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+}

@@ -59,3 +59,48 @@ fn a_sampled_shadings_edge_pixels_are_its_own_edge() {
     let edges = [("function-based", 65), ("mesh", 145)].map(|(kind, y)| (kind, px(&b, 20, y)[0], px(&b, 120, y)[0]));
     assert!(edges.iter().all(|&(_, black, white)| (110..=145).contains(&black) && white >= 250), "(kind, black end, white end): {edges:?}");
 }
+
+#[test]
+fn calculator_boolean_results_and_half_ties_choose_the_right_color() {
+    for expr in ["4 4 eq not", "true true and not", "-6.5 round -6 ne"] {
+        // A partial final batch, a branch varying within a batch and a
+        // constant predicate. Red would signal a wrong calculator result.
+        let program = format!("{{ pop 32 lt {expr} {{ pop 1 0 0 }} {{ {{ 0 1 0 }} {{ 0 0 1 }} ifelse }} ifelse }}");
+        let bytes = pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 75 8] /Resources << /Shading << /S 5 0 R >> >> /Contents 4 0 R >>"),
+            stream("", b"/S sh"),
+            obj("<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 75 0 8] /Function 6 0 R >>"),
+            stream("/FunctionType 4 /Domain [0 75 0 8] /Range [0 1 0 1 0 1]", program.as_bytes()),
+        ]);
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let b = doc.render(&RenderRequest::page(0, 1.0).threads(2), &CancelToken::new()).unwrap();
+        assert_eq!(px(&b, 16, 4), [0, 255, 0], "{expr}");
+        assert_eq!(px(&b, 70, 4), [0, 0, 255], "{expr}");
+    }
+}
+
+#[test]
+fn unresolved_dashes_cover_only_the_ink_fraction() {
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 60] /Resources << >> /Contents 4 0 R >>"),
+        stream("", b"6 w [.01 .03] .007 d 0 55 m 64 55 l S
+            [.01 .02 .01] 0 d 0 45 m 64 45 l S
+            [0 .02] 0 d 0 35 m 64 35 l S
+            1 J 0 25 m 64 25 l S
+            0 J [8 8] 0 d 0 15 m 64 15 l S
+            [] 0 d 0 5 m 64 5 l S"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let gray = |x, y| px(&b, x, y)[0];
+    assert!((190..=192).contains(&gray(12, 5)));
+    assert!((127..=128).contains(&gray(12, 15)));
+    assert_eq!(gray(12, 25), 255);
+    assert_eq!(gray(12, 35), 0);
+    assert_eq!((gray(4, 45), gray(12, 45)), (0, 255));
+    assert_eq!(gray(12, 55), 0);
+}
