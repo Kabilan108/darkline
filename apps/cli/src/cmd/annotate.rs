@@ -19,7 +19,7 @@ fn nums(s: &str, what: &str) -> Result<Vec<f64>, Fail> {
 }
 
 /// `x,y,w,h` as a page-space rectangle.
-fn box_of(s: &str, what: &str) -> Result<[f64; 4], Fail> {
+pub(super) fn box_of(s: &str, what: &str) -> Result<[f64; 4], Fail> {
     match nums(s, what)?[..] {
         [x, y, w, h] if w > 0.0 && h > 0.0 => Ok([x, y, x + w, y + h]),
         _ => Err(Fail::usage(format!("{what} `{s}` needs x,y,w,h with a positive size"))),
@@ -799,7 +799,7 @@ fn annotate_move(a: &AnnotateMoveArgs, g: &Global) -> Result<(), Fail> {
 }
 
 /// A drawn signature's strokes: one per `|`, its points `x,y` separated by `;`.
-fn strokes_of(s: &str) -> Result<Vec<Vec<[f32; 2]>>, Fail> {
+pub(super) fn strokes_of(s: &str) -> Result<Vec<Vec<[f32; 2]>>, Fail> {
     let mut out = Vec::new();
     for piece in s.split('|').map(str::trim).filter(|p| !p.is_empty()) {
         let mut stroke = Vec::new();
@@ -818,7 +818,7 @@ fn strokes_of(s: &str) -> Result<Vec<Vec<[f32; 2]>>, Fail> {
 }
 
 /// The handwriting font a typed signature is set in when none is given (SIL OFL).
-static SIGNATURE_FONT: &[u8] = include_bytes!("../../../desktop/assets/DancingScript.ttf");
+pub(super) static SIGNATURE_FONT: &[u8] = include_bytes!("../../../desktop/assets/DancingScript.ttf");
 
 fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
     let rect = box_of(&a.rect, "--box")?;

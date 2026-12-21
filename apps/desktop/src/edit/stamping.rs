@@ -247,7 +247,7 @@ fn say(s: &mut App, what: String) {
 
 fn start_placing(s: &mut App, which: Which) {
     s.edit.sp.menu_open = false;
-    s.edit.sg.placing = None;
+    super::sign::reset(s);
     s.edit.sp.placing = Some(which);
     s.edit.mk.picked = None;
 }

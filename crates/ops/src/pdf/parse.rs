@@ -221,6 +221,8 @@ pub fn startxref(b: &[u8]) -> Option<u64> {
 pub struct Section {
     pub trailer: Dict,
     pub entries: Vec<(u32, u16, u64)>,
+    /// Objects this section marks free (deleted), object 0's list head aside.
+    pub freed: Vec<u32>,
     pub stream: bool,
 }
 
@@ -230,13 +232,13 @@ pub fn section(b: &[u8], off: u64, decode: &dyn Fn(u32, u16) -> Option<Vec<u8>>)
     p.skip_ws();
     if p.peek_word(b"xref") {
         p.i += 4;
-        let mut entries = Vec::new();
+        let (mut entries, mut freed) = (Vec::new(), Vec::new());
         loop {
             p.skip_ws();
             if p.peek_word(b"trailer") {
                 p.i += 7;
                 let Obj::Dict(trailer) = p.obj(0, 0)? else { return None };
-                return Some(Section { trailer, entries, stream: false });
+                return Some(Section { trailer, entries, freed, stream: false });
             }
             let start = p.uint()? as u32;
             let count = p.uint()? as u32;
@@ -246,8 +248,11 @@ pub fn section(b: &[u8], off: u64, decode: &dyn Fn(u32, u16) -> Option<Vec<u8>>)
                 p.skip_ws();
                 let kind = *p.b.get(p.i)?;
                 p.i += 1;
+                let num = start.checked_add(k)?;
                 if kind == b'n' && o > 0 {
-                    entries.push((start.checked_add(k)?, g, o));
+                    entries.push((num, g, o));
+                } else if kind == b'f' && num != 0 {
+                    freed.push(num);
                 }
             }
         }
@@ -280,7 +285,7 @@ pub fn section(b: &[u8], off: u64, decode: &dyn Fn(u32, u16) -> Option<Vec<u8>>)
         let s: usize = w[..i].iter().sum();
         r[s..s + w[i]].iter().fold(0u64, |a, &c| a << 8 | c as u64)
     };
-    let mut entries = Vec::new();
+    let (mut entries, mut freed) = (Vec::new(), Vec::new());
     let mut rows = data.chunks_exact(row);
     for pair in index.chunks(2) {
         let [start, count] = pair else { break };
@@ -291,11 +296,12 @@ pub fn section(b: &[u8], off: u64, decode: &dyn Fn(u32, u16) -> Option<Vec<u8>>)
             match t {
                 1 => entries.push((num, field(r, 2) as u16, field(r, 1))),
                 2 => entries.push((num, 0, 0)),
+                0 if num != 0 => freed.push(num),
                 _ => {}
             }
         }
     }
-    Some(Section { trailer, entries, stream: true })
+    Some(Section { trailer, entries, freed, stream: true })
 }
 
 /// The chain of sections from the last one back through `/Prev` (newest first).

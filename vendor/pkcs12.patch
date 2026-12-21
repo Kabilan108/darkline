@@ -1,0 +1,35 @@
+diff -ruN a/src/kdf.rs b/src/kdf.rs
+--- a/src/kdf.rs
++++ b/src/kdf.rs
+@@ -54,8 +54,17 @@
+ where
+     D: Digest + FixedOutputReset + BlockSizeUser,
+ {
+-    let password_bmp = BmpString::from_utf8(password)?;
+-    derive_key_bmp::<D>(password_bmp, salt, id, rounds, key_len)
++    // Encode straight into a buffer wiped when dropped, with room for the terminating zeros:
++    // a BmpString and its growth would leave unwiped copies of the password behind. The
++    // characters accepted are BmpString's: the Basic Multilingual Plane, short of U+FFFF.
++    let capacity = password.len().checked_mul(2).and_then(|n| n.checked_add(2)).ok_or_else(|| Tag::BmpString.length_error())?;
++    let mut bmp = Zeroizing::new(Vec::with_capacity(capacity));
++    for c in password.chars() {
++        let unit = u16::try_from(u32::from(c)).ok().filter(|&u| u < u16::MAX).ok_or_else(|| Tag::BmpString.value_error())?;
++        bmp.extend(unit.to_be_bytes());
++    }
++    bmp.extend([0u8; 2]);
++    derive_key::<D>(&bmp, salt, id, rounds, key_len)
+ }
+ 
+ /// Derives `key` of type `id` from `pass` (as a [`BmpString`]) and `salt` with length `key_len`
+@@ -73,7 +82,10 @@
+ where
+     D: Digest + FixedOutputReset + BlockSizeUser,
+ {
+-    let mut password = Zeroizing::new(Vec::from(password.into_bytes()));
++    let mut bytes = password.into_bytes();
++    let mut password = Zeroizing::new(Vec::with_capacity(bytes.len() + 2));
++    password.extend_from_slice(&bytes);
++    bytes.zeroize();
+ 
+     // Password is NULL terminated
+     password.extend([0u8; 2]);

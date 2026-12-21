@@ -740,7 +740,7 @@ fn table() -> Vec<Command> {
         item("File", msg::SHORTCUTS_TITLE, per("", "ctrl+shift+slash", "ctrl+shift+slash"), crate::settings::open_shortcuts).app_menu_().always_(),
         separator("File").app_menu_(),
         // macOS: the app menu's own ⌘Q; Windows: Alt+F4, the window's.
-        item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")).needs(Needs::Quit),
+        item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.request_quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")).needs(Needs::Quit),
         item("Edit", msg::UNDO, same("mod+z"), |s, _| crate::edit::undo(s)).popup_only_().when(crate::edit::can_undo),
         // Off macOS both redo chords word-processors give it work (Ctrl+Y as Word's and
         // Notepad's, Ctrl+Shift+Z as most editors'); macOS keeps ⇧⌘Z alone.
@@ -783,6 +783,10 @@ fn table() -> Vec<Command> {
         item("Edit", msg::MARKUP_REDACT, per("shift+cmd+r", "ctrl+shift+r", "ctrl+shift+r"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Redact)).after_standard().tool("redact", &crate::edit::markup::REDACT).sub_(msg::MARK_UP, msg::MARKUP_REDACT),
         item("Edit", msg::MARKUP_EDIT_TEXT, per("ctrl+cmd+e", "ctrl+shift+e", "ctrl+shift+e"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Text)).after_standard().tool("edit-text", &crate::edit::text_edit::ICON).sub_(msg::MARK_UP, msg::MARKUP_EDIT_TEXT),
         item("Edit", msg::SIGN, per("ctrl+cmd+k", "ctrl+shift+k", "ctrl+shift+k"), |s, _| crate::edit::sign::start(s)).after_standard().tool("sign", &crate::edit::sign::SIGN),
+        #[cfg(feature = "fs")]
+        plain("Edit", msg::CERT_COMMAND, |s, _| crate::edit::sign::certificate::open(s)).after_standard().doc(),
+        #[cfg(not(feature = "fs"))]
+        plain("Edit", msg::CERT_COMMAND, |s, _| crate::signatures::sign(s)).after_standard().doc(),
         item("Edit", msg::STAMPS, per("ctrl+cmd+j", "ctrl+shift+j", "ctrl+shift+j"), |s, _| crate::edit::stamping::start(s)).after_standard().tool("stamps", &crate::edit::stamping::ICON),
         plain("Edit", msg::STAMP, |s, tx| crate::edit::document::pick(s, "stamp", tx)).after_standard().tool("stamp", &crate::tools::STAMP),
         plain("Edit", msg::REMOVE_WATERMARKS, crate::edit::watermarks::open).after_standard().id_("remove-watermarks").keywords_(msg::KW_WATERMARKS).when(has_document).doc(),
@@ -855,6 +859,10 @@ fn table() -> Vec<Command> {
         item("View", msg::OUTLINE, per("mod+alt+3", "f12", "ctrl+alt+3"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Outline)).doc(),
         // Only for a document with layers, as Next change only while comparing.
         item("View", msg::LAYERS, per("mod+alt+5", "ctrl+shift+6", "ctrl+alt+5"), |s, _| crate::layers::show(s)).when(crate::layers::available).doc(),
+        #[cfg(feature = "fs")]
+        plain("View", msg::SIGNATURES_TITLE, |s, _| crate::signatures::open(s)).doc().id_("signatures"),
+        #[cfg(not(feature = "fs"))]
+        plain("View", msg::WEB_SIGN_VERIFY, |s, _| crate::signatures::open(s)).doc().id_("signatures"),
         // Preview's key for its notes; the list is on the right (edit::notes). Ctrl+Alt types
         // characters on Windows (AltGr), so Ctrl+Shift there.
         item("View", msg::NOTES, per("mod+alt+4", "ctrl+shift+4", "ctrl+alt+4"), |s, _| crate::edit::notes::toggle(s)).doc().id_("notes"),
@@ -1066,7 +1074,7 @@ fn table() -> Vec<Command> {
         key(Picked, msg::PICKED_SHRINK, same("alt+left, alt+down"), |s, _| crate::edit::stamping::grow(s, 1.0 / 1.05)).when(crate::edit::stamping::picked_movable).instead(&["back", "next-page", "outline-fold-all"]).id_("picked-shrink"),
         key(Picked, msg::STAMPS_TURN_RIGHT, same("r"), |s, _| crate::edit::stamping::turn_by(s, 15.0)).when(crate::edit::stamping::picked_stamp).id_("stamp-turn"),
         key(Picked, msg::STAMPS_TURN_LEFT, same("shift+r"), |s, _| crate::edit::stamping::turn_by(s, -15.0)).when(crate::edit::stamping::picked_stamp).id_("stamp-turn-back"),
-        key(Sign, msg::STAMPS_PLACE_MIDDLE, same("enter"), |s, _| crate::edit::stamping::place_middle(s)).when(crate::edit::stamping::placing).instead(&["grid-open"]).id_("stamp-place-middle"),
+        key(Sign, msg::STAMPS_PLACE_MIDDLE, same("enter"), |s, _| crate::edit::sign::place_middle(s)).instead(&["grid-open"]).id_("stamp-place-middle"),
         key(Markup, msg::REMOVE_LAST_MARK, same("backspace, delete"), |s, _| {
             crate::edit::redact::remove_last(s);
         })
@@ -1115,6 +1123,7 @@ fn table() -> Vec<Command> {
         key(Customize, msg::MOVE_TOOL_RIGHT, same("alt+right"), |s, tx| crate::tools::move_focused(s, tx, true)).instead(&["forward", "picked-grow"]),
         key(Dialog, msg::CLOSE_ABOUT, same("mod+w"), |s, _| crate::about::close(s)).when(|s| s.about.open).id_("close-about"),
         key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::whats_new::close(s)).when(|s| s.whats_new.open).id_("close-whats-new"),
+        key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::signatures::close(s)).when(crate::signatures::active).id_("close-signatures"),
     ];
     // Tabs 1–8 by place, after the last (Show last tab is ⌘9).
     for n in 1..=8u8 {

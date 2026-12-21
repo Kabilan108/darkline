@@ -160,6 +160,40 @@ fn a_structurally_signed_docmdp_certifies() {
     assert_eq!(forms::certification(&open(&docmdp(no_p))), Some(2));
 }
 
+/// A /P that is present but not 1, 2 or 3 (out of range, or not a number) grants no edit: it is
+/// not the omitted /P's default, and not clamped up to the most permissive level.
+fn a_malformed_p_permits_nothing() {
+    for p in ["4", "(2)", "true"] {
+        let sig = format!("<< /Type /Sig /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P {p} >> >>] >>");
+        let base = form_with(&format!("/Perms << /DocMDP {sig} >> "));
+        let mut d = open(&base);
+        assert_eq!(forms::certification(&d), Some(1), "/P {p}");
+        let name = forms::fields(&d).into_iter().find(|f| f.name == "name").unwrap().field;
+        d.apply(Op::SetFields { values: vec![(name, Value::Text("Ada".into()))] }).unwrap();
+        assert!(d.requires_signed_copy(), "/P {p} let a fill append to the certified file");
+    }
+}
+
+/// A certified form whose other signature locks every field once signed: filling one is not an
+/// update the certification permits, whichever way the fill is made.
+fn a_signed_field_lock_stops_filling_in_place() {
+    let cert = "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 2 >> >>] >>";
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP {cert} >> /AcroForm << /Fields [5 0 R 6 0 R] >> >>");
+    let base = pdf(&[
+        catalog.as_str(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /FT /Tx /T (name) /Type /Annot /Subtype /Widget /Rect [20 350 200 370] /P 3 0 R >>",
+        "<< /FT /Sig /T (approval) /Type /Annot /Subtype /Widget /Rect [20 300 200 330] /P 3 0 R /Lock << /Type /SigFieldLock /Action /All >> /V << /Type /Sig /ByteRange [0 10 20 10] /Contents <0304> >> >>",
+    ]);
+    let mut d = open(&base);
+    assert_eq!(forms::certification(&d), Some(2));
+    let name = forms::fields(&d).into_iter().find(|f| f.name == "name").unwrap().field;
+    d.apply(Op::SetFields { values: vec![(name, Value::Text("Ada".into()))] }).unwrap();
+    assert!(d.requires_signed_copy(), "a fill of a locked field appended to the signed file");
+}
+
 #[test]
 fn only_docmdp_level_three_permits_appending_markup() {
     for level in 1..=3 {
@@ -258,6 +292,7 @@ fn filling_keeps_certifications() {
     let cases: &[(&str, fn())] = &[
         ("filling_keeps_the_certification", filling_keeps_the_certification),
         ("signatures_inherit_their_type_and_count_certifications", signatures_inherit_their_type_and_count_certifications),
+        ("a_signed_field_lock_stops_filling_in_place", a_signed_field_lock_stops_filling_in_place),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");
@@ -274,6 +309,7 @@ fn forged_docmdp_does_not_certify() {
         ("a_placeholder_contents_does_not_certify", a_placeholder_contents_does_not_certify),
         ("a_malformed_byte_range_does_not_certify", a_malformed_byte_range_does_not_certify),
         ("a_structurally_signed_docmdp_certifies", a_structurally_signed_docmdp_certifies),
+        ("a_malformed_p_permits_nothing", a_malformed_p_permits_nothing),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

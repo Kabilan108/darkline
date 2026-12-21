@@ -212,7 +212,9 @@ impl Live {
             return Err(format!("{name} {op} changes the document: pass rev, from status or your last call"));
         }
         let signatures = name == "annotations" && matches!(op, "sign" | "signatures");
-        let Answer::Edit(mut e) = ask(session, Action::Editable { doc, rev, signatures, claim: !pdf::reads(op), figure: Figure::of(name, op) })? else { return Err("no document".into()) };
+        let signed_revision = name == "document" && matches!(op, "signatures" | "verify" | "extract_signed_version");
+        let action = Action::Editable { doc, rev, signatures, signed_revision, claim: !pdf::reads(op), figure: Figure::of(name, op) };
+        let Answer::Edit(mut e) = ask(session, action)? else { return Err("no document".into()) };
         let host = Here { live: self, session, progress, password: e.password.take(), saved: std::mem::take(&mut e.saved), doc, rev: e.rev };
         let done = pdf::call(Kind::Live, name, a, &mut e.doc, &e.base, &host)?;
         let mut answer = done.answer;
@@ -467,7 +469,7 @@ pub(crate) enum Action {
     /// the person's saved signatures with it when asked.
     /// `claim`: the call changes the document, so takes it for the session (as show does).
     /// `figure`: what the call does, for the grid.
-    Editable { doc: u64, rev: Option<u64>, signatures: bool, claim: bool, figure: Figure },
+    Editable { doc: u64, rev: Option<u64>, signatures: bool, signed_revision: bool, claim: bool, figure: Figure },
     /// An agent needs `path`'s password: the dialog shows until the person answers (`AskPassword`'s
     /// reply waits), declines, or `ForgetPassword` (timed out) takes it down.
     AskPassword { id: u64, path: PathBuf },
@@ -723,7 +725,7 @@ pub(crate) fn run(s: &mut App, r: Request) {
             s.agents.pointers = (!rects.is_empty()).then_some((doc, p, rects));
             Ok(Answer::Json(json!({"doc": doc, "page": p + 1})))
         }),
-        Action::Editable { doc, rev, signatures, claim: claims, figure } => tab_index(s, doc).and_then(|i| {
+        Action::Editable { doc, rev, signatures, signed_revision, claim: claims, figure } => tab_index(s, doc).and_then(|i| {
             if claims {
                 claim(s, doc, &session)?;
             }
@@ -739,7 +741,11 @@ pub(crate) fn run(s: &mut App, r: Request) {
                 return Err(format!("the document changed since you read it (its rev is now {now}); look again"));
             }
             let ed = s.tabs[i].edit.editor.as_ref().ok_or("no editor")?;
-            let (doc, base) = (ed.doc.clone(), ed.base.clone());
+            let (doc, base) = if signed_revision {
+                ed.signature_edit(&s.tabs[i].path).map_err(|e| e.to_string())?
+            } else {
+                (ed.doc.clone(), ed.base.clone())
+            };
             let password = crate::edit::document::password(&s.tabs[i].path);
             let saved = if signatures { crate::edit::sign::saved(s) } else { Vec::new() };
             Ok(Answer::Edit(Box::new(Editable { doc, base, rev: now, password, saved })))

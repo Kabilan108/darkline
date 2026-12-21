@@ -814,6 +814,7 @@ impl EditDoc {
         }
         if let Some(Obj::Dict(perms)) = self.dget(&cat, b"Perms")
             && let Some(mdp) = perms.get(b"DocMDP")
+            && !matches!(mdp, Obj::Null)
             && !matches!(mdp, Obj::Ref(r) if values.contains(r))
         {
             info.fields += 1;
@@ -839,13 +840,20 @@ impl EditDoc {
     /// form fills and annotation changes at their respective DocMDP levels. Page content
     /// changes aren't permitted at any level, even if the signed bytes survive an append.
     fn permitted_update(&self) -> bool {
-        fn permitted(op: &Op, level: u8) -> bool {
+        fn permitted(op: &Op, level: u8, fills: &mut bool) -> bool {
             match op {
-                Op::SetFields { .. } => level >= 2,
+                Op::SetFields { .. } => {
+                    *fills = true;
+                    level >= 2
+                }
+                Op::UpdateForm { changes, .. } => {
+                    *fills = true;
+                    level >= 2 && !changes.is_empty() && changes.iter().all(|change| change.is_fill())
+                }
                 Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::AddStamp { .. }
                 | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. }
                 | Op::AddSignature { .. } => level == 3,
-                Op::Group(ops) => ops.iter().all(|op| permitted(op, level)),
+                Op::Group(ops) => ops.iter().all(|op| permitted(op, level, fills)),
                 _ => false,
             }
         }
@@ -855,8 +863,9 @@ impl EditDoc {
         if self.history.is_empty() {
             return self.st.objs.is_empty();
         }
-        crate::edit::forms::certification(self)
-            .is_some_and(|level| self.history.iter().all(|op| permitted(op, level)))
+        let mut fills = false;
+        crate::edit::forms::certification(self).is_some_and(|level| self.history.iter().all(|op| permitted(op, level, &mut fills)))
+            && (!fills || crate::edit::forms::only_doc_mdp(self))
     }
 
     // Check the input, even if the edit removed signature fields from the overlay.
@@ -870,7 +879,7 @@ impl EditDoc {
         info.signed && !self.decide(&SaveOptions::default(), &info).0
     }
 
-    fn save_plan(&self, o: &SaveOptions, replaces_original: impl FnOnce() -> bool) -> Result<(bool, SaveReport)> {
+    pub(crate) fn save_plan(&self, o: &SaveOptions, replaces_original: impl FnOnce() -> bool) -> Result<(bool, SaveReport)> {
         let info = self.input_signatures();
         let (incremental, mut reason) = self.decide(o, &info);
         if info.signed && !incremental {
@@ -1065,22 +1074,25 @@ impl EditDoc {
         self.check_bytes(Arc::new(crate::util::Bytes::open(file)?), appended_to, password)
     }
 
-    fn check_bytes(&self, bytes: Arc<crate::util::Bytes>, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
-        let bad = |why: String| Error::new(ErrorKind::Io, format!("not saved: the written file {why}"));
+    pub(crate) fn expected_pages(&self) -> Option<usize> {
         // With the page list unchanged, the pages the engine reads too: one that isn't an object of
         // its own, or is listed twice, isn't in `page_count`, and a save that would drop it is
         // refused.
         let unlisted = if self.st.pages.is_none() && self.sources.len() == 1 { self.sources[0].engine_pages().saturating_sub(self.source_pages(0).len()) } else { 0 };
         // A document made from nothing (images, a scan, blank pages) has no source to count its
         // pages from: the page tree the edits built is what must read back with them.
-        let pages = if self.st.root.is_some() {
+        if self.st.root.is_some() {
             Some(self.page_count())
         } else if !self.sources.is_empty() {
             Some(self.page_count() + unlisted)
         } else {
             None
-        };
-        let last = Source::check(bytes, password, pages).map_err(bad)?;
+        }
+    }
+
+    fn check_bytes(&self, bytes: Arc<crate::util::Bytes>, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
+        let bad = |why: String| Error::new(ErrorKind::Io, format!("not saved: the written file {why}"));
+        let last = Source::check(bytes, password, self.expected_pages()).map_err(bad)?;
         if appended_to.is_some_and(|len| last < len) {
             return Err(bad("ends without the update's cross-reference data".into()));
         }
@@ -1196,7 +1208,12 @@ impl EditDoc {
 
     /// The update section: changed objects with their numbers, new and foreign objects
     /// reachable from them with fresh numbers. Returns the end position.
-    fn write_incremental(&self, mut w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
+    fn write_incremental(&self, w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
+        self.write_update(w, start, report, None)
+    }
+
+    pub(crate) fn write_update(&self, mut w: impl Write, start: u64, report: &mut SaveReport, reserved: Option<(Ref, &[u8], &mut u64)>) -> Result<u64> {
+        let mut reserved = reserved;
         let base = &self.sources[0];
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
         let mut changed: Vec<Ref> = self.st.objs.keys().filter(|r| r.src == 0).copied().collect();
@@ -1224,8 +1241,12 @@ impl EditDoc {
         }
         while let Some(r) = m.queue.pop_front() {
             let num = m.map[&r];
-            let o = self.get(r).unwrap_or(Obj::Null);
-            self.emit(&mut wr, &mut m, num, 0, o, None)?;
+            if let Some((id, body, offset)) = &mut reserved && *id == r {
+                **offset = wr.plain_object(num, 0, body).map_err(io)?;
+            } else {
+                let o = self.get(r).unwrap_or(Obj::Null);
+                self.emit(&mut wr, &mut m, num, 0, o, None)?;
+            }
             written += 1;
         }
         let mut t = Dict::new();

@@ -248,12 +248,12 @@ pub fn log_failure(f: &Fail) {
     tracing::warn!("{}: error[{}]: {file}{}", command_line(std::env::args()), f.code, f.message);
 }
 
-/// The arguments, with every password's value replaced.
+/// Timestamp services can carry credentials in the URL path or query.
 fn command_line(args: impl Iterator<Item = String>) -> String {
     let mut out = Vec::new();
     let mut secret = false;
     for a in args {
-        let flag = a.starts_with('-') && a.contains("password");
+        let flag = a.starts_with('-') && a.contains("password") || matches!(a.split('=').next(), Some("--timestamp" | "--tsa"));
         out.push(match a.split_once('=') {
             Some((k, _)) if flag => format!("{k}=…"),
             _ if secret => "…".to_string(),
@@ -358,5 +358,7 @@ mod tests {
     fn passwords_stay_out_of_the_log() {
         let args = ["cli", "decrypt", "x.pdf", "--password", "hunter2", "--owner-password=s3cret", "-o", "y.pdf"].map(String::from);
         assert_eq!(super::command_line(args.into_iter()), "cli decrypt x.pdf --password … --owner-password=… -o y.pdf");
+        let args = ["cli", "sign", "--timestamp", "https://example.org/?token=secret", "--timestamp=https://user:secret@example.org"].map(String::from);
+        assert_eq!(super::command_line(args.into_iter()), "cli sign --timestamp … --timestamp=…");
     }
 }

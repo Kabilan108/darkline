@@ -1,5 +1,4 @@
-//! Signatures for filling and signing (not certificate signatures, which sign a `/Sig` field
-//! and come later; nothing here is in their way): drawn strokes, typed text as glyph outlines,
+//! Visual signatures for stamps and certificate fields: drawn strokes, typed text as glyph outlines,
 //! or an imported image with its paper taken out, placed on a page as a `/Stamp` annotation
 //! whose appearance is the signature, which every reader shows and prints. Moving or resizing
 //! one is a change of its `/Rect` (readers fit the appearance to it), for any stamp.
@@ -392,9 +391,12 @@ pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
 
 /// The appearance stream: the signature in its box, turned against the page's rotation so it
 /// stands upright as the page is shown.
-fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
+pub(super) fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
     let (body, image) = content(sig)?;
-    let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
+    Ok(appearance_stream(d, sig.size.map(f64::from), rotate, body, image, Dict::new()))
+}
+
+pub(super) fn appearance_stream(d: &mut EditDoc, [w, h]: [f64; 2], rotate: i32, body: String, image: Option<Obj>, mut res: Dict) -> Obj {
     let mut f = Dict::new();
     f.set("Type", Obj::name(b"XObject"));
     f.set("Subtype", Obj::name(b"Form"));
@@ -408,7 +410,6 @@ fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
     if let Some(m) = m {
         f.set("Matrix", Obj::Array(m.iter().map(|v| real(*v)).collect()));
     }
-    let mut res = Dict::new();
     if let Some(im) = image {
         // The image (and its mask) as objects of their own.
         let Obj::Stream(mut s) = im else { unreachable!() };
@@ -429,7 +430,7 @@ fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
     } else {
         data
     };
-    Ok(Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) })))
+    Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) }))
 }
 
 /// Put `sig` on page `page` (0-based) filling `rect` (page space). Returns the annotation.

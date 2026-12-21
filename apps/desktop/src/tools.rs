@@ -99,7 +99,7 @@ fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
     words + 2.0 * m.padding_x + if icon { m.icon + 6.0 } else { 0.0 }
 }
 
-/// The toolbar's ends with the group's words or without: the sidebar, page and Read buttons on
+/// The toolbar's ends with the group's words or without: the sidebar, page, signatures and Read buttons on
 /// the left; page layout, zoom, Find, Notes and ⋯ on the right (chrome::toolbar).
 fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
     let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
@@ -121,7 +121,8 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         (false, true) => button_w(k, t::reading_read(), true) + 2.0,
         (false, false) => 30.0,
     };
-    let lead = 6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + read;
+    let signatures = if cfg!(feature = "fs") && s.tab().is_some_and(|t| t.edit.signed) { 30.0 } else { 0.0 };
+    let lead = 6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read;
     // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.
     let notes = match crate::edit::notes::count(s) {
         _ if narrow => 0.0,

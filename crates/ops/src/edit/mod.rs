@@ -23,6 +23,8 @@ pub mod assemble;
 pub mod attachments;
 pub mod blank;
 pub mod catalog;
+#[cfg(feature = "signing")]
+pub mod certificate;
 pub mod compress;
 pub mod content;
 pub mod crop;

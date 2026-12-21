@@ -8,15 +8,16 @@
 //! directory it runs in) and never touch stdin. The workers, the queue, panics and the framing
 //! of document content are `reader-mcp`'s.
 
-use crate::out::{Fail, base64};
-use crate::write::WriteOpts;
+use crate::out::{Fail, base64, schema};
+use crate::write::{WriteOpts, WriteReport, Written};
 use crate::{Cli, Global, run_captured};
 use clap::{Args, CommandFactory};
 use reader_mcp::pdf::{self, Kind};
 use reader_mcp::{Backend, Call, Failure, Info, Limits, Reply, Tool};
+use reader_ops::edit::certificate::{self, Identity, Options, Placement, Source};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Args, Debug)]
 pub struct McpArgs {
@@ -36,10 +37,32 @@ pub struct McpArgs {
     /// network on a prompt's say-so).
     #[arg(long)]
     pub allow_any_scanner: bool,
+    /// List one identity from a PKCS#12 file outside the explicit --root directories.
+    /// Signing requires --allow-signing as well.
+    #[arg(long, value_name = "PATH", group = "sign_source", requires = "roots")]
+    sign_p12: Option<PathBuf>,
+    /// List one identity from a PEM chain and key outside the explicit --root directories.
+    /// Signing requires --allow-signing as well.
+    #[arg(long, value_name = "PATH", group = "sign_source", requires = "roots")]
+    sign_pem: Option<PathBuf>,
+    /// Separate private key for --sign-pem, outside the roots.
+    #[arg(long, value_name = "PATH", requires = "sign_pem")]
+    sign_key: Option<PathBuf>,
+    /// File holding the signing key password, outside the roots. Never uses the PDF password.
+    #[arg(long, value_name = "PATH", requires = "sign_source")]
+    sign_password_file: Option<String>,
+    /// Authorize offline signing of PDFs in --root with this exact SHA-256 fingerprint
+    /// from the configured file. By default no call can sign.
+    #[arg(long, value_name = "SHA256", requires = "sign_source")]
+    allow_signing: Option<String>,
 }
 
 /// `optimize` is `compress` without --images until it linearizes.
-const SKIP: &[&str] = &["batch", "mcp", "help", "optimize"];
+/// Never forward the general-purpose signing or key management commands.
+const SKIP: &[&str] = &["batch", "mcp", "help", "optimize", "sign", "certs"];
+/// A call can select a document and an intact revision, never trust anchors, credentials
+/// or a network service. Use the same allowlist when advertising and dispatching.
+const REVISION_ARGS: &[&str] = &["file", "signed_version", "output"];
 /// Commands the document tools (`reader_mcp::pdf`) do as operations, with the app's: served
 /// as those tools here, not as commands of their own (one name for each, in the tools the app has).
 const AS_DOCUMENT_TOOLS: &[&str] = &[
@@ -130,7 +153,7 @@ pub(crate) fn input_schema(c: &clap::Command, skip: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
-fn tool_list() -> Vec<Tool> {
+fn tool_list(signing: Option<&Signing>) -> Vec<Tool> {
     let mut root = Cli::command();
     root.build();
     let mut tools: Vec<Tool> = root
@@ -140,6 +163,19 @@ fn tool_list() -> Vec<Tool> {
         // by that name runs it (`call`), so the command listed as well would be unreachable.
         .filter(|c| !SKIP.contains(&c.get_name()) && c.get_name() != "scan" && !AS_DOCUMENT_TOOLS.contains(&c.get_name()) && !pdf::TOOLS.contains(&c.get_name()))
         .map(|c| {
+            if matches!(c.get_name(), "signatures" | "verify") {
+                let mut input = input_schema(c, &[]);
+                if let Some(props) = input["properties"].as_object_mut() {
+                    props.retain(|k, _| REVISION_ARGS.contains(&k.as_str()));
+                }
+                input["additionalProperties"] = json!(false);
+                let action = if c.get_name() == "verify" {
+                    "Verify PDF signatures offline against system roots. verified requires at least one signature, all valid and trusted."
+                } else {
+                    "Inspect every signed PDF revision offline, checking integrity independently of signer trust."
+                };
+                return Tool::new(c.get_name(), format!("{action}\nGive signed_version (1-based) and output together to save an intact revision to a new PDF. Extraction does not imply trust."), input, true, false);
+            }
             let meta = crate::meta::meta(c.get_name());
             let about = c.get_about().map(|s| s.to_string()).unwrap_or_default();
             let outputs = meta.map(|m| m.outputs.iter().map(|o| crate::meta::schema_id(o)).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -158,6 +194,18 @@ fn tool_list() -> Vec<Tool> {
         .collect();
     tools.extend(crate::cmd::scan::mcp_tools());
     tools.extend(pdf::tools(Kind::File));
+    if let Some(signing) = signing {
+        tools.push(Tool::new("certs", "List the public certificate configured for this server.", json!({"type": "object", "properties": {}, "additionalProperties": false}), false, false));
+        if signing.identity.is_some() {
+            tools.push(Tool::new(
+                "sign",
+                "Sign an unencrypted PDF offline with the server's one authorized certificate (PAdES B-B). Only at the person's request. Writes a new incremental copy. With neither field nor rect the signature is invisible.",
+                json!(schemars::schema_for!(SignCopy)),
+                true,
+                false,
+            ));
+        }
+    }
     tools
 }
 
@@ -165,8 +213,8 @@ fn tool_list() -> Vec<Tool> {
 /// own list names its commands' flags (`files`, export's `--images MODE`, export as Markdown or
 /// text only), and an agent called the export tool with those, then took Word and Excel for
 /// beyond it.
-fn tool_index() -> Value {
-    let tools: Vec<Value> = tool_list()
+fn tool_index(signing: Option<&Signing>) -> Value {
+    let tools: Vec<Value> = tool_list(signing)
         .into_iter()
         .map(|t| {
             let args: Map<String, Value> = t.input_schema["properties"].as_object().map(|p| p.iter().map(|(k, v)| (k.clone(), v.get("enum").cloned().unwrap_or_else(|| v["type"].clone()))).collect()).unwrap_or_default();
@@ -181,7 +229,10 @@ fn tool_index() -> Value {
 pub(crate) fn argv(name: &str, args: &serde_json::Map<String, Value>) -> Result<Vec<String>, String> {
     let mut root = Cli::command();
     root.build();
-    let cmd = root.find_subcommand(name).filter(|_| !SKIP.contains(&name)).ok_or_else(|| format!("no tool called `{name}`"))?;
+    let cmd = root.find_subcommand(name).filter(|c| !SKIP.contains(&c.get_name())).ok_or_else(|| format!("no tool called `{name}`"))?;
+    if matches!(cmd.get_name(), "signatures" | "verify") && args.keys().any(|k| !REVISION_ARGS.contains(&k.as_str())) {
+        return Err(format!("{name} takes only file, signed_version and output"));
+    }
     let known: Vec<String> = cmd.get_arguments().map(|a| mcp_id(a).to_string()).collect();
     for k in args.keys() {
         if !known.contains(k) {
@@ -242,12 +293,23 @@ fn error_result(f: Fail) -> Reply {
     Reply::text(f.json().to_string()).failed()
 }
 
-fn call(name: &str, args: &serde_json::Map<String, Value>) -> Reply {
+fn call(name: &str, args: &serde_json::Map<String, Value>, signing: Option<&Signing>) -> Reply {
     if let Some(r) = crate::cmd::scan::mcp_call(name, args) {
         return r;
     }
     if name == "commands" {
-        return Reply::json(tool_index());
+        return Reply::json(tool_index(signing));
+    }
+    if matches!(name, "certs" | "sign") {
+        return match signing {
+            Some(s) if name == "certs" && args.is_empty() => Reply::json(s.public.clone()).untrusted(),
+            Some(_) if name == "certs" => error_result(Fail::usage("certs takes no arguments")),
+            Some(Signing { identity: Some(id), .. }) => match sign_copy(args, id) {
+                Ok(report) => Reply::json(json!(report)).untrusted(),
+                Err(f) => error_result(f).untrusted(),
+            },
+            _ => error_result(Fail::usage(format!("no tool called `{name}`"))),
+        };
     }
     if pdf::TOOLS.contains(&name) {
         return match document_tool(name, args) {
@@ -275,6 +337,11 @@ fn call(name: &str, args: &serde_json::Map<String, Value>) -> Reply {
                 if lines.len() == 1
                     && let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(lines[0])
                 {
+                    // Status 1 is a completed check, but an unavailable requested copy is a
+                    // failed write. Keep the verification report in either case.
+                    if matches!(name, "verify" | "signatures") && args.contains_key("signed_version") && v.get("extracted").is_none() {
+                        r.error = true;
+                    }
                     r.structured = Some(v);
                 }
                 if !s.is_empty() {
@@ -289,6 +356,127 @@ fn call(name: &str, args: &serde_json::Map<String, Value>) -> Reply {
         r.content.push(json!({"type": "text", "text": err}));
     }
     r
+}
+
+/// Resolve the operator's choice once, before accepting calls. Listing alone retains no key;
+/// signing holds only the pinned identity, never the file name or the unlocking password.
+struct Signing {
+    public: Value,
+    identity: Option<Mutex<Identity>>,
+}
+
+impl Signing {
+    fn load(a: &McpArgs) -> Result<Option<Self>, Fail> {
+        if a.sign_pem.is_none() && a.sign_p12.is_none() {
+            return Ok(None);
+        }
+        let roots = a.roots.iter().map(|p| p.canonicalize().map_err(|e| Fail::usage(format!("signing root: {e}")))).collect::<Result<Vec<_>, _>>()?;
+        if roots.is_empty() || a.allow_any_path || roots.iter().any(|p| !p.is_dir()) {
+            return Err(Fail::usage("configure explicit --root directories for certificate tools"));
+        }
+        let private = |path: &Path| -> Result<PathBuf, Fail> {
+            let path = path.canonicalize().map_err(|e| Fail::usage(format!("signing configuration: {e}")))?;
+            if !path.is_file() || roots.iter().any(|root| path.starts_with(root)) {
+                return Err(Fail::usage("keep signing files outside all --root directories"));
+            }
+            Ok(path)
+        };
+        let source = match (&a.sign_pem, &a.sign_p12) {
+            (Some(p), None) => Source::Pem { certificates: private(p)?, key: a.sign_key.as_deref().map(private).transpose()? },
+            (None, Some(p)) => Source::Pkcs12(private(p)?),
+            _ => return Err(Fail::usage("choose one of --sign-pem and --sign-p12")),
+        };
+        let password = if let Some(path) = &a.sign_password_file {
+            private(Path::new(path))?;
+            Some(crate::secret::from_file(path)?)
+        } else {
+            None
+        };
+        let mut identities = source.identities(password.as_deref().map_or("", String::as_str)).map_err(|e| Fail::new("certificate", 2, e.to_string()))?;
+        if let Some(fingerprint) = &a.allow_signing {
+            identities.retain(|id| id.fingerprint.eq_ignore_ascii_case(fingerprint));
+        }
+        let [id]: [Identity; 1] = identities.try_into().map_err(|_| Fail::usage("configure exactly one signing identity; check the full SHA-256 fingerprint with certs list"))?;
+        let public = json!({"schema": schema("certificates"), "certificates": [{
+            "subject": id.subject, "issuer": id.issuer, "fingerprint": id.fingerprint, "expires": id.expires, "token": null
+        }]});
+        Ok(Some(Self { public, identity: a.allow_signing.as_ref().map(|_| Mutex::new(id)) }))
+    }
+}
+
+// Deliberately independent of the CLI's signing arguments. Adding a provider, key selector
+// or network option to the command must never grant a call that capability.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SignCopy {
+    file: String,
+    /// New PDF, never overwritten.
+    output: String,
+    /// Name of an empty signature field, instead of rect.
+    field: Option<String>,
+    /// New visible signature with signing details, [x0,y0,x1,y1] from the top left in points.
+    rect: Option<[f64; 4]>,
+    /// Page for rect, starting at 1.
+    page: Option<usize>,
+    /// Draw signing details in an existing field.
+    #[serde(default)]
+    show_details: bool,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    contact: String,
+}
+
+fn sign_copy(args: &Map<String, Value>, id: &Mutex<Identity>) -> Result<WriteReport, Fail> {
+    let a: SignCopy = serde_json::from_value(Value::Object(args.clone())).map_err(|e| Fail::usage(format!("sign: {e}")))?;
+    if a.output.is_empty() || a.output == "-" {
+        return Err(Fail::usage("give a new PDF file for output"));
+    }
+    crate::confine::write(&a.output)?;
+    let placement = match (a.field, a.rect) {
+        (Some(field), None) if a.page.is_none() => Placement::Field(field),
+        (None, Some(rect)) => Placement::New { page: a.page.unwrap_or(1).checked_sub(1).ok_or_else(|| Fail::usage("page numbers start at 1"))?, rect },
+        (None, None) if a.page.is_none() && !a.show_details => Placement::Invisible,
+        _ => return Err(Fail::usage("use field or rect, not both; page needs rect and show_details needs field or rect")),
+    };
+    let input = crate::input::Input::open(&a.file, None)?;
+    let doc = match crate::cmd::edit::open(&input, None) {
+        Ok(doc) if !doc.source(0).trailer.encrypted => doc,
+        Err(e) if e.code != "encrypted" => return Err(e),
+        _ => return Err(Fail::new("encrypted", 5, "signing requires an unencrypted PDF")),
+    };
+    let pages = doc.page_count();
+    let signatures = doc.signatures() + 1;
+    let identity = id.lock().map_err(|_| Fail::new("certificate", 2, "signing is unavailable"))?;
+    let options = Options {
+        identity: &identity,
+        pin: None,
+        timestamp: None,
+        long_term: None,
+        certify: None,
+        pkcs7: false,
+        placement,
+        appearance: None,
+        show_details: a.show_details || a.rect.is_some(),
+        reason: &a.reason,
+        location: &a.location,
+        contact: &a.contact,
+    };
+    let (field, bytes) = certificate::sign_copy(doc, Path::new(&a.output), options).map_err(Fail::from)?;
+    let mut report = WriteReport::new("sign", vec![a.file], false);
+    report.outputs.push(Written {
+        path: a.output,
+        bytes,
+        pages,
+        signatures: Some(signatures),
+        mode: Some("incremental".into()),
+        reason: Some("certificate signature".into()),
+        source_pages: None,
+    });
+    report.details = json!({"field": field, "fingerprint": identity.fingerprint, "profile": "PAdES-B-B"});
+    Ok(report)
 }
 
 /// A document tool on a file: the operations applied to it, then written to `output` (or the
@@ -400,6 +588,7 @@ impl pdf::Host for Files {
 struct Commands {
     /// No --root and not --allow-any-path: a client's roots replace the directory it runs in.
     take_client_roots: bool,
+    signing: Option<Signing>,
 }
 
 impl Backend for Commands {
@@ -412,7 +601,7 @@ impl Backend for Commands {
     }
 
     fn tools(&self) -> Vec<Tool> {
-        tool_list()
+        tool_list(self.signing.as_ref())
     }
 
     // Calls run on reader-mcp's workers, several at once. One that changes a file in place reads
@@ -423,10 +612,10 @@ impl Backend for Commands {
         static FILES: RwLock<()> = RwLock::new(());
         if c.arguments.get("in_place").and_then(Value::as_bool) == Some(true) {
             let _alone = FILES.write().unwrap_or_else(|e| e.into_inner());
-            call(&c.name, &c.arguments)
+            call(&c.name, &c.arguments, self.signing.as_ref())
         } else {
             let _shared = FILES.read().unwrap_or_else(|e| e.into_inner());
-            call(&c.name, &c.arguments)
+            call(&c.name, &c.arguments, self.signing.as_ref())
         }
     }
 
@@ -443,6 +632,10 @@ impl Backend for Commands {
     }
 
     fn roots(&self, uris: Vec<String>) {
+        // Explicit roots are part of the operator's signing grant for the whole session.
+        if !self.take_client_roots {
+            return;
+        }
         let roots: Vec<PathBuf> = uris.iter().filter_map(|u| crate::confine::file_uri(u)).collect();
         if !roots.is_empty() {
             crate::confine::set(Some(&roots));
@@ -454,6 +647,7 @@ pub fn run(a: &McpArgs, _g: &Global) -> Result<(), Fail> {
     crate::input::enable_cache();
     crate::secret::stdin_taken();
     // The server's own configuration, read before calls are confined to the roots.
+    let signing = Signing::load(a)?;
     if let Some(p) = &a.password_file {
         crate::secret::set_default(crate::secret::from_file(p)?);
     }
@@ -464,7 +658,7 @@ pub fn run(a: &McpArgs, _g: &Global) -> Result<(), Fail> {
         (false, true) => crate::confine::set(Some(&here)),
         (false, false) => crate::confine::set(Some(&a.roots)),
     }
-    let commands = Commands { take_client_roots: a.roots.is_empty() && !a.allow_any_path };
+    let commands = Commands { take_client_roots: a.roots.is_empty() && !a.allow_any_path, signing };
     // T11-001: enforce the shared 16 MiB result cap at the server boundary too. Argv commands are
     // capped during stdout capture, whereas document tools (pdf::TOOLS) return JSON Values directly
     // and would otherwise bypass MAX_RESULT.

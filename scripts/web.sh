@@ -139,6 +139,18 @@ if $opt; then
   fi
 fi
 cp "$web/plugins/"* "$out/plugins/"
+# Certificate parsing, authorization and signing must not block the page thread.
+# The worker and its module are included in the same offline precache as the UI.
+mkdir -p "$out/sign"
+"$cargo" build -p reader-sign-wasm --target wasm32-unknown-unknown --profile "$plugins_profile"
+bindgen=(--target web --out-dir "$out/sign" --out-name sign --no-typescript)
+$dev || $names || bindgen+=(--remove-name-section)
+wasm-bindgen "${bindgen[@]}" "$TARGET/wasm32-unknown-unknown/$plugins_dir/reader_sign_wasm.wasm"
+if $opt; then
+  "$wasm_opt" -Oz "${flags[@]}" ${keep[@]+"${keep[@]}"} "$out/sign/sign_bg.wasm" -o "$out/sign/sign_bg.wasm.opt"
+  mv "$out/sign/sign_bg.wasm.opt" "$out/sign/sign_bg.wasm"
+fi
+cp "$web/sign/worker.js" "$out/sign/"
 cp apps/desktop/assets/icon/favicon.svg "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" \
   "$icons/icon-192.png" "$icons/icon-512.png" "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
 cp "$web/boot.js" "$web/notice.js" "$web/pwa.js" "$web/drive.js" "$out/"

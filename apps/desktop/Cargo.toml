@@ -53,7 +53,7 @@ reader-ink = { path = "../../crates/ink" }
 reader-view-core = { path = "../../crates/view-core" }
 reader-core = { path = "../../crates/core", default-features = false, features = ["serde"] }
 # Editing (src/edit): operations, previews, saving.
-reader-ops = { path = "../../crates/ops", default-features = false }
+reader-ops = { path = "../../crates/ops", default-features = false, features = ["signing"] }
 # Document scripts (src/js.rs): the confined engine a scripted PDF's forms run on. A document
 # without scripts never starts it.
 reader-js = { path = "../../crates/js" }

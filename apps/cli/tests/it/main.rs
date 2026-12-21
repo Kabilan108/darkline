@@ -21,4 +21,5 @@ mod media;
 mod policy;
 mod scan;
 mod security;
+mod signatures;
 mod text_edit;

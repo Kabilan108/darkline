@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/view-core", "crates/mobile-view", "crates/rune-view", "crates/export", "crates/i18n", "crates/js", "crates/plugins", "crates/plugin-gpu", "crates/ink", "crates/ink-gpu", "crates/ink-webgl", "crates/plugins-wasm", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
+members = ["crates/core", "crates/view-core", "crates/mobile-view", "crates/rune-view", "crates/export", "crates/i18n", "crates/js", "crates/plugins", "crates/plugin-gpu", "crates/ink", "crates/ink-gpu", "crates/ink-webgl", "crates/plugins-wasm", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/sign", "crates/sign-wasm", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
 exclude = ["vendor", "tear"]
 
 [workspace.package]
@@ -136,6 +136,11 @@ hayro-jbig2 = { path = "vendor/hayro-jbig2" }
 # progressive image keeping only the coefficients drawn), so a JPEG past the decode limit is drawn
 # less sharp, not left out (24000 x 24000: 1.2 s at 455 MB).
 zune-jpeg = { path = "vendor/zune-jpeg" }
+# p12-keystore and pkcs12 (opening a signing identity's PKCS#12 file): the decrypted private key
+# and the password's UTF-16 form are wiped before their memory is freed, as reader-sign's own
+# copies are (a key and a password copy were left in three freed blocks).
+p12-keystore = { path = "vendor/p12-keystore" }
+pkcs12 = { path = "vendor/pkcs12" }
 # vello (only the optional reader-render-gpu): on Rune's GPU device so a page draws directly
 # into the window's frame. Work buffers sized per frame by the caller, with
 # the GPU's use read back (upstream sizes them once, by hand: a USGS map overflows and draws

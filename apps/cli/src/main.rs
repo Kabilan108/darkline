@@ -58,6 +58,10 @@ pub enum Command {
     Annotations(cmd::inspect::AnnotationsArgs),
     /// Form fields: name, type, value, options, flags, and where each widget sits (use `form` to add, fill, edit, delete or flatten).
     Forms(cmd::inspect::FormsArgs),
+    /// Verify each signed revision. Exit 1 for unsigned PDFs or any invalid, unsupported or untrusted signature.
+    Verify(cmd::signatures::SignaturesArgs),
+    /// Inspect signed revisions. Accepts unsigned PDFs and checks signer trust only when verification roots are supplied.
+    Signatures(cmd::signatures::SignaturesArgs),
     /// Author, fill, edit, delete and flatten form fields (use `forms` to inspect and list them).
     Form(cmd::form::FormArgs),
     /// The JavaScript a document carries, read statically: never run.
@@ -113,6 +117,10 @@ pub enum Command {
     Diff(cmd::diff::DiffArgs),
     /// Text diff of two PDFs, page by page.
     Textdiff(cmd::diff::TextdiffArgs),
+    /// List signing identities or create a local test certificate and private key.
+    Certs(cmd::sign::CertsArgs),
+    /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
+    Sign(cmd::sign::SignArgs),
     // Transform
     /// Split into several PDFs: every N pages, at given pages, or by ranges.
     Split(cmd::edit::SplitArgs),
@@ -215,6 +223,10 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Outline(a) => cmd::inspect::outline(a, g),
         Command::Links(a) => cmd::inspect::links(a, g),
         Command::Annotations(a) => cmd::inspect::annotations(a, g),
+        Command::Certs(a) => cmd::sign::certs(a, g),
+        Command::Sign(a) => cmd::sign::run(a, g),
+        Command::Verify(a) => cmd::signatures::run(a, g, true),
+        Command::Signatures(a) => cmd::signatures::run(a, g, false),
         Command::Forms(a) => cmd::inspect::forms(a, g),
         Command::Form(a) => cmd::form::form(a, g),
         Command::Scripts(a) => cmd::script::run(a, g),
@@ -305,6 +317,10 @@ pub fn run_captured(argv: &[String], defaults: &Global) -> (u8, out::Captured) {
                 reader_ops::set_default_threads(g.threads);
                 g.json |= defaults.json;
                 out::set_quiet(g.quiet);
+                // A captured job must never load native code or use a personal signing key.
+                if matches!(cli.command, Command::Sign(_) | Command::Certs(_)) {
+                    return Fail::usage("signing and certificate management require a direct invocation").report_code(true);
+                }
                 if matches!(cli.command, Command::Batch(_) | Command::Mcp(_)) {
                     return Fail::usage("batch and mcp can't run inside batch or mcp").report_code(true);
                 }

@@ -113,6 +113,18 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
     if path == "-" {
         return emit(bytes);
     }
+    write_atomic(path, bytes, reader_ops::pdf::durable::replace)
+}
+
+/// Publish alongside a report on stdout. Never replace an existing destination.
+pub fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
+    if path == "-" {
+        return Err(Fail::usage("choose a new output file, stdout carries the report"));
+    }
+    write_atomic(path, bytes, reader_ops::pdf::durable::publish_new)
+}
+
+fn write_atomic(path: &str, bytes: &[u8], publish: fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), Fail> {
     crate::confine::write(path)?;
     let target = PathBuf::from(path);
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
@@ -126,7 +138,7 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        reader_ops::pdf::durable::replace(&tmp, &target)
+        publish(&tmp, &target)
     })();
     if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);

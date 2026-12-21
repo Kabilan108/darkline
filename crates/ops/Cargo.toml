@@ -11,6 +11,7 @@ description = "PDF structure and editing: inspect fonts, images, annotations, fo
 doctest = false
 
 [features]
+signing = ["dep:reader-sign"]
 default = ["threads", "system-fonts", "svg"]
 # Saves, compression and inspection on all cores (reader-core's threads).
 threads = ["reader-core/threads", "dep:rayon"]
@@ -21,6 +22,7 @@ system-fonts = ["reader-core/system-fonts"]
 svg = ["dep:usvg"]
 
 [dependencies]
+reader-sign = { path = "../sign", features = ["timestamp"], optional = true }
 # The system's fonts: text the standard fonts can't set (edit/scripts.rs).
 reader-core = { path = "../core", default-features = false, features = ["store", "serde"] }
 # Inspection reads through the same lazy parser and interpreter as reader-core (versions match

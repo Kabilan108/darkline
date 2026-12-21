@@ -303,7 +303,7 @@ fn session(s: &mut App, i: usize) -> bool {
     let Some(ed) = tab.edit.editor.as_ref() else { return false };
     // The opening worker's fields don't come once an editor exists: read them from it.
     if fresh {
-        tab.edit.fields = reader_ops::edit::forms::fields(&ed.doc);
+        tab.edit.fields = crate::edit::forms::fields(&ed.doc);
     }
     match JsSession::new(&ed.doc) {
         Ok(js) => {

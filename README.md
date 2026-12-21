@@ -18,6 +18,8 @@ With [Nix](https://nixos.org) (flakes), `nix build` makes the app and the CLI, `
 ```sh
 target/release/reader-desktop file.pdf other.pdf   # the app; READER_GPU=0 draws with CPU tiles
 target/release/darkline info file.pdf --json      # the CLI; darkline --help lists every command
+target/release/darkline sign file.pdf --cert signer.p12 --password-stdin -o signed.pdf
+target/release/darkline verify signed.pdf --json  # checks signer trust against local system roots
 nix run . -- file.pdf                             # the app, built by Nix
 ```
 

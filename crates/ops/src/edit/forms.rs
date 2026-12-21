@@ -127,11 +127,26 @@ pub struct FieldChange {
     pub options: Option<Vec<(String, String)>>,
 }
 
+impl FieldChange {
+    // A successful write_value checked the field kind. A formatted appearance can
+    // accompany that value; an appearance alone can redraw even a signature widget.
+    pub(crate) fn is_fill(&self) -> bool {
+        matches!(self, Self {
+            field: _, value: Some(_), formatted: _,
+            display: None, readonly: None, required: None,
+            text_color: None, fill_color: None, stroke_color: None, text_size: None,
+            caption: None, options: None,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Widget {
     pub annot: Ref,
     /// 0-based page, when the widget is on one.
     pub page: Option<usize>,
+    /// The page actually lists this widget in /Annots, rather than only a /P pointing to it.
+    pub in_annots: bool,
     /// Page space.
     pub rect: [f64; 4],
     /// The on-state this widget sets (check boxes, radio buttons).
@@ -139,6 +154,10 @@ pub struct Widget {
     /// Not editable: the field's `/Ff` bit 1, or the widget's own (a widget can be locked while the
     /// rest of its field isn't). Tab skips it, and the apps don't type in or toggle it.
     pub read_only: bool,
+    /// A visible target for a certificate signature, set by `certificate::fields_with_signatures`.
+    pub signable: bool,
+    /// A visible signature whose details can be inspected, even on a locked form.
+    pub signed: bool,
     /// `/F`: the annotation flags.
     pub annot_flags: u32,
     /// `/AS`: the appearance state this widget shows.
@@ -197,6 +216,14 @@ pub struct FormField {
     /// `/AA`, inherited: its triggers and action chains.
     pub actions: Vec<(String, ActionChain)>,
     pub widgets: Vec<Widget>,
+}
+
+impl FormField {
+    /// Pointer and keyboard input use the same set of widgets. A signature starts a
+    /// signing operation, so it must never become writable by a regular form fill.
+    pub fn accepts_input(&self, widget: &Widget) -> bool {
+        widget.is_visible() && (widget.signed || (!self.read_only && !widget.read_only && (self.kind.is_fillable() || widget.signable)))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -390,7 +417,8 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
         .into_iter()
         .filter_map(|w| {
             let wd = d.get_dict(w)?;
-            let page = pages.annot.get(&w).copied().or_else(|| wd.get(b"P").and_then(|p| p.as_ref()).and_then(|p| pages.page.get(&p).copied()));
+            let listed = pages.annot.get(&w).copied();
+            let page = listed.or_else(|| wd.get(b"P").and_then(|p| p.as_ref()).and_then(|p| pages.page.get(&p).copied()));
             let user = rect_of(d, wd.get(b"Rect")?)?;
             let rect = match page.and_then(|p| d.page(p).ok()) {
                 Some(pr) => super::annots::page_rect(&PageGeom::of(d, pr), user),
@@ -412,9 +440,12 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
             Some(Widget {
                 annot: w,
                 page,
+                in_annots: listed.is_some() && wd.name(b"Subtype") == Some(b"Widget"),
                 rect,
                 on,
                 read_only,
+                signable: false,
+                signed: false,
                 annot_flags,
                 state,
                 background: mk.get(b"BG").and_then(|o| color_arr(d, o)),
@@ -457,17 +488,14 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
 }
 
 /// The order Tab goes through the fields' widgets: page by page, each page's annotation order
-/// (radio groups once, at their first visible button). Read-only fields, read-only widgets and
-/// buttons are skipped, and so are fields whose widgets are hidden or not shown, so a script that
+/// (radio groups once, at their first visible button). Read-only fields and widgets are skipped
+/// except for signature details. Buttons and hidden fields are skipped too, so a script that
 /// hides a field takes it out of the keyboard's way.
 pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (fi, f) in fields.iter().enumerate() {
-        if f.read_only || !f.kind.is_fillable() {
-            continue;
-        }
         for (wi, w) in f.widgets.iter().enumerate() {
-            if w.read_only || !w.is_visible() {
+            if !f.accepts_input(w) {
                 continue;
             }
             if f.kind == Kind::Radio && order.iter().any(|o| o.2 == fi) {
@@ -1154,13 +1182,33 @@ pub fn certification(d: &EditDoc) -> Option<u8> {
         .get(b"TransformParams")
         .map(|t| d.resolve(t))
         .and_then(|t| t.as_dict().cloned())?;
-    let p = params
-        .get(b"P")
-        .map(|p| d.resolve(p))
-        .and_then(|p| p.as_f64())
-        .filter(|p| p.is_finite())
-        .unwrap_or(2.0);
+    // /P defaults to 2 only when it is absent. A present value outside 1..=3 (4, a string) is
+    // the verifier's "unknown": it grants nothing, rather than the default or the clamped 3.
+    let p = match params.get(b"P").map(|p| d.resolve(p)) {
+        None | Some(Obj::Null) => 2.0,
+        Some(p) => p.as_f64().filter(|p| p.is_finite() && *p < 4.0).unwrap_or(1.0),
+    };
     Some(p.clamp(1.0, 3.0) as u8)
+}
+
+// A fill can change a field another signature locks, and a script can calculate
+// fields other than the one being filled. Only rely on the certification level
+// alone when there are no additional restrictions (a signature field's /Lock or
+// another transform such as /FieldMDP).
+pub(crate) fn only_doc_mdp(d: &EditDoc) -> bool {
+    let Some(Obj::Dict(perms)) = d.catalog().and_then(|c| d.dget(&c, b"Perms")) else { return false };
+    let Some(Obj::Dict(cert)) = d.dget(&perms, b"DocMDP") else { return false };
+    let Some(Obj::Array(refs)) = d.dget(&cert, b"Reference") else { return false };
+    if refs.len() != 1 {
+        return false;
+    }
+    for f in fields(d).iter().filter(|f| f.kind == Kind::Signature) {
+        let Some(Obj::Dict(value)) = inherited(d, f.field, b"V") else { continue };
+        if inherited(d, f.field, b"Lock").is_some() || (value.has(b"Reference") && value != cert) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether `sig` looks like a real signature: a `/ByteRange` of four non-negative integers whose
@@ -1218,7 +1266,7 @@ pub fn set(d: &mut EditDoc, values: &[(Ref, Value)]) -> Result<()> {
     }
     if let Some(p) = cat.get(b"Perms").cloned() {
         let mut perms = d.resolve(&p).as_dict().cloned().unwrap_or_default();
-        let had = perms.remove(b"UR3").is_some() | perms.remove(b"UR").is_some();
+        let had = strip_usage_rights(&mut perms);
         match (had, perms.0.is_empty(), p) {
             (false, _, _) => {}
             (true, true, _) => {
@@ -1232,6 +1280,10 @@ pub fn set(d: &mut EditDoc, values: &[(Ref, Value)]) -> Result<()> {
         d.set(cat_ref, Obj::Dict(cat));
     }
     Ok(())
+}
+
+pub(crate) fn strip_usage_rights(perms: &mut Dict) -> bool {
+    perms.remove(b"UR3").is_some() | perms.remove(b"UR").is_some()
 }
 
 /// Whether a field above `r` carries `key`: then a cleared value must be written empty here,

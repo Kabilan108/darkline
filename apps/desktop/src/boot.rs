@@ -268,10 +268,10 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         let _ = tx.send(Opened::Outline { tab: id, rows });
         wake();
         let t0 = Instant::now();
-        // Reading the fields opens the file a second time for editing (its cross-reference
-        // table and page tree), which a long document without a form shouldn't pay for.
+        // A certification can live only in the catalog. Avoid opening an editor
+        // for documents without form fields and verify signatures only on request.
         let (fields, scripts, signed) = if doc.info().has_form {
-            crate::edit::forms::load(&path)
+            crate::edit::forms::load(&doc, &path)
         } else {
             (Vec::new(), false, reader_ops::edit::EditDoc::has_doc_mdp(&doc))
         };
@@ -279,7 +279,7 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
             if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
                 eprintln!("trace: form: {} fields read in {:.1} ms", fields.len(), t0.elapsed().as_secs_f32() * 1000.0);
             }
-            let _ = tx.send(Opened::Form { tab: id, fields, scripts, signed });
+            let _ = tx.send(Opened::Form { tab: id, source: doc.id(), fields, scripts, signed });
             wake();
         }
     }

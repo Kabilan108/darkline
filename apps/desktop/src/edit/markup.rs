@@ -241,7 +241,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
 /// Whether a press on the pages goes to a tool (armed, or a signature or stamp waiting to be
 /// placed) rather than to links and form fields.
 pub fn busy(s: &App) -> bool {
-    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || s.edit.sg.placing.is_some() || super::stamping::placing(s)
+    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::sign::placing(s) || super::stamping::placing(s)
 }
 
 // ---- Acting ----
@@ -1506,7 +1506,7 @@ pub fn pressed(s: &App, id: &str) -> bool {
         "draw" => t.draws(),
         "redact" => t == Tool::Redact,
         "edit-text" => t == Tool::Text,
-        "sign" => s.edit.sg.placing.is_some(),
+        "sign" => super::sign::placing(s),
         _ => false,
     }
 }

@@ -39,7 +39,7 @@ pub struct Source {
     /// The password it was opened with: what reads it again (the inspector a redaction asks for
     /// image pixels) and what keeps a save encrypted ([`super::crypt::kept`]) need it.
     pub(crate) password: Option<String>,
-    pub(crate) pages: Vec<Ref>,
+    pages: OnceLock<Vec<Ref>>,
     root: Ref,
     /// Pages as a viewer shows them (`engine_pages`).
     view_pages: usize,
@@ -53,13 +53,25 @@ pub struct Source {
 
 impl Source {
     pub fn open(bytes: Arc<Bytes>, password: Option<&str>, index: u16) -> Result<Source> {
+        Self::open_inner(bytes, password, index, true)
+    }
+
+    // The current signature lives in the field tree. Resolving hundreds of
+    // page dictionaries first can page in a whole mapped file. Only a revision
+    // comparison needs that index; the normal editing path still checks it up front.
+    #[cfg(feature = "signing")]
+    pub(crate) fn for_verification(bytes: Arc<Bytes>, password: Option<&str>) -> Result<Source> {
+        Self::open_inner(bytes, password, 0, false)
+    }
+
+    fn open_inner(bytes: Arc<Bytes>, password: Option<&str>, index: u16, check_pages: bool) -> Result<Source> {
         let data: PdfData = bytes.clone().into();
         let pdf = Pdf::new_with_password(data, password.unwrap_or("")).map_err(|e| match e {
             LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Error::new(ErrorKind::Encrypted, "the document is password-protected"),
             LoadPdfError::Decryption(e) => Error::new(ErrorKind::Encrypted, format!("cannot decrypt the document: {e:?}")),
             LoadPdfError::Invalid => bad_pdf("not a PDF the engine can read"),
         })?;
-        Self::read(Arc::new(pdf), bytes, password, index)
+        Self::read(Arc::new(pdf), bytes, password, index, check_pages)
     }
 
     /// The file reader-core has open (`reader_core::Document::engine_file`): its bytes, and what
@@ -67,25 +79,27 @@ impl Source {
     /// a 756- to 1,310-page file, up to 1.75 s cold). `password` is the one it was opened with.
     pub fn from_engine(pdf: Arc<Pdf>, password: Option<&str>, index: u16) -> Result<Source> {
         let bytes = Arc::new(Bytes::Shared(pdf.data().clone()));
-        Self::read(pdf, bytes, password, index)
+        Self::read(pdf, bytes, password, index, true)
     }
 
-    fn read(pdf: Arc<Pdf>, bytes: Arc<Bytes>, password: Option<&str>, index: u16) -> Result<Source> {
+    fn read(pdf: Arc<Pdf>, bytes: Arc<Bytes>, password: Option<&str>, index: u16, check_pages: bool) -> Result<Source> {
         // The pages as a viewer shows them (as reader-core counts: the lazy lookup, its last page
         // read so a tree whose counts lie is found out), before the walk below, which reads a page
         // listed twice once.
         let all = pdf.pages();
         let _ = all.get(0);
-        let _ = all.get(all.len().saturating_sub(1));
-        let view_pages = all.len();
-        let pages: Vec<Ref> = pdf.pages().iter().filter_map(|p| p.raw().obj_id()).map(|id| Ref { src: index, num: id.obj_number, gn: id.gen_number as u16 }).collect();
-        if pages.is_empty() {
-            return Err(bad_pdf("the document has no pages the engine can read"));
+        if check_pages {
+            let _ = all.get(all.len().saturating_sub(1));
         }
+        let view_pages = all.len();
+        let pages = OnceLock::new();
         let rid = pdf.xref().root_id();
         let root = Ref { src: index, num: rid.obj_number, gn: rid.gen_number as u16 };
         let password = password.filter(|p| !p.is_empty()).map(str::to_owned);
         let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages, max_obj: OnceLock::new(), annot_pages: OnceLock::new() };
+        if (check_pages && s.page_refs().is_empty()) || view_pages == 0 {
+            return Err(bad_pdf("the document has no pages the engine can read"));
+        }
         s.trailer = s.read_trailer();
         Ok(s)
     }
@@ -98,7 +112,13 @@ impl Source {
     pub fn check(bytes: Arc<Bytes>, password: Option<&str>, pages: Option<usize>) -> std::result::Result<u64, String> {
         let data: PdfData = bytes.clone().into();
         let pdf = Pdf::new_with_password(data, password.unwrap_or("")).map_err(|e| format!("doesn't read back ({e:?})"))?;
-        let b = bytes.as_ref().as_ref();
+        Self::check_parsed(&pdf, pages)
+    }
+
+    /// Signing already opens the output to verify its CMS. Check the same
+    /// parsed file rather than reading and opening the saved revision twice.
+    pub(crate) fn check_parsed(pdf: &Pdf, pages: Option<usize>) -> std::result::Result<u64, String> {
+        let b = pdf.data().as_ref();
         let decode = |n: u32, g: u16| pdf.xref().get::<Stream<'_>>(Self::oid(n, g)).and_then(|s| s.decoded().ok().map(|d| d.into_owned()));
         if !b.trim_ascii_end().ends_with(b"%%EOF") {
             return Err("doesn't end with %%EOF".into());
@@ -233,7 +253,10 @@ impl Source {
     }
 
     pub fn page_refs(&self) -> &[Ref] {
-        &self.pages
+        self.pages.get_or_init(|| {
+            self.pdf.pages().iter().filter_map(|p| p.raw().obj_id())
+                .map(|id| Ref { src: self.index, num: id.obj_number, gn: id.gen_number as u16 }).collect()
+        })
     }
 
     /// Map of indirect annotation references to their owning page in this unmodified source.
@@ -241,7 +264,7 @@ impl Source {
         self.annot_pages
             .get_or_init(|| {
                 let mut map = HashMap::new();
-                for (i, &p) in self.pages.iter().enumerate() {
+                for (i, &p) in self.page_refs().iter().enumerate() {
                     if i % 128 == 127 {
                         self.release_all();
                     }

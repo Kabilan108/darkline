@@ -66,10 +66,18 @@ impl<W: Write> PdfWriter<W> {
             self.deferred.push((num, body));
             return Ok(());
         }
+        self.plain_object(num, gn, &body).map(|_| ())
+    }
+
+    /// The body's exact offset lets a signature reserve its byte ranges without searching
+    /// the PDF for a marker that could also occur in a stream or an earlier signature.
+    pub(crate) fn plain_object(&mut self, num: u32, gn: u16, body: &[u8]) -> io::Result<u64> {
         self.entries.push((num, Entry::Offset(self.pos, gn)));
         self.put(format!("{num} {gn} obj\n").as_bytes())?;
-        self.put(&body)?;
-        self.put(b"\nendobj\n")
+        let start = self.pos;
+        self.put(body)?;
+        self.put(b"\nendobj\n")?;
+        Ok(start)
     }
 
     /// A stream object: its dictionary (with /Length set) and data.

@@ -17,7 +17,7 @@ doctest = false
 ws = ["dep:base64"]
 # The document tools (pages, annotations, forms, content, redact, document) on reader-ops'
 # EditDoc, for the CLI's files and the app's open documents.
-pdf = ["dep:reader-core", "dep:reader-ops", "dep:reader-export", "dep:reader-js", "dep:zeroize"]
+pdf = ["dep:reader-core", "dep:reader-ops", "reader-ops/signing", "dep:reader-export", "dep:reader-js", "dep:zeroize"]
 
 [dependencies]
 serde_json = "1"

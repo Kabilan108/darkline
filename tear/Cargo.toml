@@ -36,6 +36,7 @@ reader-ops = { debug = "line-tables-only" }
 reader-render-3d = { debug = "line-tables-only" }
 reader-rune-view = { debug = "line-tables-only" }
 reader-scan = { debug = "line-tables-only" }
+reader-sign = { debug = "line-tables-only" }
 reader-view-core = { debug = "line-tables-only" }
 
 [dependencies]
@@ -57,7 +58,7 @@ reader-js = { path = "../crates/js" }
 # The confined plugin engine and transport the plugins suite drives directly.
 reader-plugins = { path = "../crates/plugins", features = ["engine"] }
 reader-mcp = { path = "../crates/mcp" }
-reader-ops = { path = "../crates/ops" }
+reader-ops = { path = "../crates/ops", features = ["signing"] }
 reader-export = { path = "../crates/export", features = ["images"] }
 reader-scan = { path = "../crates/scan" }
 # The fake eSCL scanner's pages (crates/scan/dev/escl_fake.rs).
@@ -88,3 +89,5 @@ hayro-cmap = { path = "../vendor/hayro-cmap" }
 hayro-jpeg2000 = { path = "../vendor/hayro-jpeg2000" }
 hayro-jbig2 = { path = "../vendor/hayro-jbig2" }
 zune-jpeg = { path = "../vendor/zune-jpeg" }
+p12-keystore = { path = "../vendor/p12-keystore" }
+pkcs12 = { path = "../vendor/pkcs12" }

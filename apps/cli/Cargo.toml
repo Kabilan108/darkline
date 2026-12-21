@@ -18,7 +18,7 @@ clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 png = "0.18"
-reader-ops = { path = "../../crates/ops" }
+reader-ops = { path = "../../crates/ops", features = ["signing"] }
 # Form scripts, headless: the CLI never carries the engine elsewhere (info and inspect stay static).
 reader-js = { path = "../../crates/js" }
 # Passwords wiped from memory when dropped, and only their hash in the open-file cache's key (input.rs).

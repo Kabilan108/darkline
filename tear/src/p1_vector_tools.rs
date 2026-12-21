@@ -963,7 +963,7 @@ fn settle_ui(rt: &mut UiRt) {
 fn wait_for_key(rt: &mut UiRt, key: &str, millis: u64) -> Result<(), String> {
     let start = std::time::Instant::now();
     loop {
-        let _ = reader_desktop::edit::poll(&mut rt.state);
+        let _ = reader_desktop::edit::poll(&mut rt.state, &mut Tx::default());
         rt.invalidate();
         rt.frame(FRAME);
         if has_key(rt, key) {

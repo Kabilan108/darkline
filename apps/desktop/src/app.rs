@@ -149,7 +149,7 @@ pub enum Opened {
     /// Every page's size, for a document opened with provisional ones.
     Sizes { tab: u64, sizes: Vec<reader_core::Size> },
     /// The document's form fields, and whether it has scripts (its form's, pages' or catalog's).
-    Form { tab: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool, signed: bool },
+    Form { tab: u64, source: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool, signed: bool },
 }
 
 pub struct App {
@@ -291,6 +291,7 @@ pub struct App {
     #[cfg(feature = "fs")]
     pub offers: crate::offers::Offers,
     pub about: crate::about::About,
+    pub(crate) signatures: Box<crate::signatures::Viewer>,
     pub whats_new: crate::releases::WhatsNew,
     /// The updater's toast and Restart to update (src/updater).
     pub updates: crate::updater::view::Updates,
@@ -467,6 +468,7 @@ pub fn init_with(headless: bool) -> App {
         #[cfg(feature = "fs")]
         default_app: Default::default(),
         about: Default::default(),
+        signatures: Default::default(),
         whats_new: Default::default(),
         #[cfg(feature = "scanner")]
         scan: Default::default(),
@@ -762,7 +764,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.relayout();
         changed = true;
     }
-    changed |= crate::edit::poll(s);
+    changed |= crate::edit::poll(s, tx);
+    changed |= crate::signatures::poll(s, tx);
     changed |= crate::export::poll(s);
     changed |= crate::image_export::poll(s);
     changed |= crate::snapshot::poll(s);
@@ -954,6 +957,16 @@ impl App {
         id
     }
 
+    #[cfg(feature = "fs")]
+    pub(crate) fn open_in_background(&mut self, path: PathBuf) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if !self.tabs.iter().any(|t| t.path == path) {
+            let id = self.add_tab(path.clone());
+            self.start_open(id, path);
+            self.mark_dirty();
+        }
+    }
+
     /// Open a file in a new tab (or switch to it if it is open).
     pub fn open_path(&mut self, path: PathBuf) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -1030,12 +1043,14 @@ impl App {
                 tiles::sync(self);
                 return;
             }
-            Opened::Form { tab, fields, scripts, signed } => {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+            Opened::Form { tab, source, fields, scripts, signed } => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab)
+                    && t.edit.editor.as_ref().map(|ed| ed.base.id()).or_else(|| t.doc.as_ref().map(|d| d.id())) == Some(source)
+                {
                     if scripts {
                         crate::js::found(t);
                     }
-                    if t.edit.editor.is_none() {
+                    if t.edit.editor.as_ref().is_none_or(|ed| ed.doc.revision() == 0) {
                         t.edit.fields = fields;
                         t.edit.signed = signed;
                     }

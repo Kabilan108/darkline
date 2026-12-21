@@ -2655,6 +2655,8 @@ impl Test for SplitClip {
     }
 }
 
+mod signatures;
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip)]
+    vec![Box::new(DesktopUi), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip)]
 }

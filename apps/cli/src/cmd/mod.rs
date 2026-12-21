@@ -23,6 +23,8 @@ pub mod render;
 pub mod scan;
 pub mod script;
 pub mod search;
+pub mod sign;
+pub mod signatures;
 pub mod stamp;
 pub mod standards;
 pub mod text;

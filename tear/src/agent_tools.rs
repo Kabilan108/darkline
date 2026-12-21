@@ -118,6 +118,10 @@ pub enum Action {
     ListAnnots,
     ListForms,
     Info,
+    Certs { configured: bool },
+    Sign { authorized: bool, select_key: bool },
+    Verify,
+    SignedVersion { file: String },
     Export { format: String, clash: bool },
     DeleteAll,
     BadPage,
@@ -200,10 +204,22 @@ fn cli_binary() -> Result<PathBuf, Failure> {
 }
 
 impl Server {
-    fn start(dir: &Path) -> Result<Server, Failure> {
+    fn start(dir: &Path, seed: u64) -> Result<Server, Failure> {
+        let mut command = Command::new(cli_binary()?);
+        command.arg("mcp").arg("--root").arg(dir);
+        // Exercise a normal server, a listing-only identity and an explicitly authorized signer.
+        if !seed.is_multiple_of(3) {
+            let certificates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/cli/tests/fixtures/signing/test.pem");
+            command.arg("--sign-pem").arg(&certificates);
+            if seed % 3 == 2 {
+                let source = edit::certificate::Source::Pem { certificates, key: None };
+                let ids = common::ok("fixture-certificate", source.identities(""))?;
+                command.arg("--allow-signing").arg(&ids[0].fingerprint);
+            }
+        }
         let mut child = common::ok(
             "server-starts",
-            Command::new(cli_binary()?).arg("mcp").arg("--root").arg(dir).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn(),
+            command.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn(),
         )?;
         let stdin = child.stdin.take().ok_or_else(|| Failure::assert("server-starts", "no stdin"))?;
         let out = BufReader::new(child.stdout.take().ok_or_else(|| Failure::assert("server-starts", "no stdout"))?);
@@ -519,7 +535,7 @@ impl Host for ServerHost {
         let dir = common::ok("trial-dir", dir.canonicalize())?;
         common::ok("fixture", std::fs::write(dir.join(FILE), fixture()))?;
         common::ok("fixture", std::fs::write(dir.join(EXTRA), common::pages_by_width(&[EXTRA_W])))?;
-        let server = Server::start(&dir)?;
+        let server = Server::start(&dir, ctx.seed)?;
         Ok(Session { server, dir, bug: ctx.bug.as_deref() == Some(BUG), read: Mutex::new(HashMap::new()) })
     }
 
@@ -926,6 +942,32 @@ fn apply(f: &mut Files, p: &Pending, folder: &BTreeMap<String, FileSnap>, change
             expect_eq!("info-pages", v["pages"], json!(n));
             expect_eq!("info-sizes", v["page_sizes"], json!(m.pages.iter().map(size).collect::<Vec<_>>()));
         }
+        Action::Certs { configured: false } => refused("no-default-certificate", a)?,
+        Action::Certs { configured: true } => {
+            let v = ok_answer("certs", a)?;
+            expect_eq!("one-certificate", v["certificates"].as_array().map(Vec::len), Some(1));
+            expect_eq!("public-fingerprint", v["certificates"][0]["fingerprint"].as_str().map(str::len), Some(64));
+        }
+        Action::Sign { authorized: false, .. } | Action::Sign { select_key: true, .. } => refused("no-implicit-authority", a)?,
+        Action::Sign { .. } => {
+            let v = ok_answer("sign", a)?;
+            let signed = folder.get(&p.target).ok_or_else(|| Failure::assert("signed-copy", &p.target))?;
+            expect_eq!("signed-bytes", v["outputs"][0]["bytes"], json!(signed.len));
+            expect_eq!("signed-offline", v["details"]["profile"], json!("PAdES-B-B"));
+            f.files.insert(p.target.clone(), signed.hash);
+        }
+        Action::Verify => {
+            let v = ok_answer("verify", a)?;
+            expect_eq!("unsigned-not-verified", v["verified"], json!(false));
+            expect_eq!("unsigned-no-signatures", v["signatures"], json!([]));
+        }
+        Action::SignedVersion { file } => {
+            let v = ok_answer("signatures", a)?;
+            expect_eq!("signed-integrity", v["signatures"][0]["integrity"], json!("valid"));
+            let copy = folder.get(&p.target).ok_or_else(|| Failure::assert("revision", &p.target))?;
+            expect_eq!("exact-signed-revision", Some(&copy.hash), f.files.get(file));
+            f.files.insert(p.target.clone(), copy.hash);
+        }
         Action::Export { clash: true, .. } => refused("export-over-existing-refused", a)?,
         Action::Export { .. } => {
             let v = ok_answer("export-convert", a)?;
@@ -1219,6 +1261,14 @@ impl Test for AgentToolsTest {
         c.push(Choice::exact(Action::ListAnnots).weight(3));
         c.push(Choice::exact(Action::ListForms).weight(2));
         c.push(Choice::exact(Action::Info).weight(3));
+        c.push(Choice::exact(Action::Certs { configured: !w.seed.is_multiple_of(3) }).weight(2));
+        c.push(Choice::exact(Action::Verify).weight(2));
+        for select_key in [false, true] {
+            c.push(Choice::exact(Action::Sign { authorized: w.seed % 3 == 2, select_key }).weight(if select_key { 2 } else { 6 }));
+        }
+        if let Some(file) = s.files.keys().find(|name| name.starts_with("signed-")) {
+            c.push(Choice::exact(Action::SignedVersion { file: file.clone() }).weight(12));
+        }
         for f in ["markdown", "text", "json"] {
             c.push(Choice::exact(Action::Export { format: f.into(), clash: false }).weight(2));
         }
@@ -1307,6 +1357,20 @@ impl Test for AgentToolsTest {
             Action::ListAnnots => ("annotations", json!({"op": "list", "file": FILE}), None),
             Action::ListForms => ("forms", json!({"op": "list", "file": FILE}), None),
             Action::Info => ("document", json!({"op": "info", "file": FILE}), None),
+            Action::Certs { .. } => ("certs", json!({}), None),
+            Action::Verify => ("verify", json!({"file": EXTRA}), None),
+            Action::Sign { select_key, .. } => {
+                target = format!("signed-{k}.pdf");
+                let mut args = json!({"file": EXTRA, "output": target});
+                if *select_key {
+                    args["certificate"] = json!("another identity");
+                }
+                ("sign", args, None)
+            }
+            Action::SignedVersion { file } => {
+                target = format!("revision-{k}.pdf");
+                ("signatures", json!({"file": file, "signed_version": 1, "output": target}), None)
+            }
             Action::Export { format, clash } => {
                 let ext = match format.as_str() {
                     "markdown" => "md",

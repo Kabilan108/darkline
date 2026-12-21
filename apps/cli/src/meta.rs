@@ -31,6 +31,8 @@ pub const META: &[CmdMeta] = &[
     m("links", "inspect", false, false, &["links"]),
     m("annotations", "inspect", false, false, &["annotations"]),
     m("forms", "inspect", false, false, &["forms"]),
+    m("verify", "inspect", true, false, &["signatures"]),
+    m("signatures", "inspect", true, false, &["signatures"]),
     m("form", "transform", true, false, &["write"]),
     m("scripts", "inspect", false, false, &["scripts"]),
     m("script", "transform", true, false, &["write"]),
@@ -83,6 +85,8 @@ pub const META: &[CmdMeta] = &[
     m("stamp", "transform", true, false, &["write"]),
     m("number", "transform", true, false, &["write"]),
     m("link", "transform", true, false, &["write"]),
+    m("certs", "transform", true, false, &["certificates", "certificate"]),
+    m("sign", "transform", true, false, &["write", "certificates", "pkcs11-tokens"]),
     m("annotate", "transform", true, false, &["write"]),
     m("images-to-pdf", "transform", true, false, &["write"]),
     m("create", "transform", true, false, &["write"]),
@@ -135,6 +139,10 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "outline" => schema_for!(cmd::inspect::OutlineDoc),
         "links" => schema_for!(cmd::inspect::LinksDoc),
         "annotations" => schema_for!(cmd::inspect::AnnotationsDoc),
+        "certificate" => schema_for!(cmd::sign::Created),
+        "certificates" => schema_for!(cmd::sign::Certificates),
+        "pkcs11-tokens" => schema_for!(cmd::sign::Tokens),
+        "signatures" => schema_for!(cmd::signatures::SignaturesDoc),
         "forms" => schema_for!(cmd::inspect::FormsDoc),
         "scripts" => schema_for!(cmd::script::ScriptsDoc),
         "attachments" => schema_for!(cmd::inspect::AttachmentsDoc),
@@ -186,7 +194,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "standards", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "error",
+    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "error",
 ];
 
 /// `reader.error/1`, on stderr.
@@ -319,11 +327,11 @@ pub fn commands_doc() -> CommandsDoc {
         commands,
         exit_codes: vec![
             ExitDoc { exit: 0, codes: vec![], meaning: "success (also when stdout's reader goes away, as with | head)" },
-            ExitDoc { exit: 1, codes: vec!["no_match", "different", "validation_failed"], meaning: "grep found nothing; diff and textdiff found differences; a form's validation rejected a value" },
-            ExitDoc { exit: 2, codes: vec!["invalid_argument", "page_out_of_range", "would_overwrite_input", "outside_root"], meaning: "bad arguments" },
+            ExitDoc { exit: 1, codes: vec!["no_match", "different", "validation_failed", "verification_failed"], meaning: "no grep match, differences found, a form value rejected, or signature verification failed or unsupported" },
+            ExitDoc { exit: 2, codes: vec!["invalid_argument", "page_out_of_range", "would_overwrite_input", "outside_root", "certificate"], meaning: "bad arguments or signing identity" },
             ExitDoc { exit: 3, codes: vec!["io"], meaning: "reading or writing a file failed" },
             ExitDoc { exit: 4, codes: vec!["invalid_pdf", "truncated"], meaning: "not a PDF the engine can read, or one cut short before any of its pages" },
-            ExitDoc { exit: 5, codes: vec!["encrypted"], meaning: "password missing or wrong" },
+            ExitDoc { exit: 5, codes: vec!["encrypted"], meaning: "PDF password missing or wrong, or signing an encrypted PDF" },
             ExitDoc { exit: 6, codes: vec!["render_failed", "unsupported", "cancelled", "write_failed", "output_too_large", "busy", "internal"], meaning: "the operation failed" },
             ExitDoc { exit: 7, codes: vec!["scanner_not_found", "scanner_busy", "scanner_offline", "no_paper", "paper_jam", "double_feed", "cover_open", "scanner_error", "no_pages"], meaning: "the scanner isn't there, is in use, or needs the person at it" },
         ],

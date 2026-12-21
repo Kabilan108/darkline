@@ -98,6 +98,8 @@ pub mod rest;
 pub mod scene3d;
 pub mod session;
 pub mod settings;
+#[cfg_attr(not(feature = "fs"), path = "web_sign.rs")]
+pub(crate) mod signatures;
 pub mod snapshot;
 // The agents' sounds (taking and giving back control).
 #[cfg(feature = "agents")]
@@ -246,6 +248,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::redact::dialog(s, k, &mut layer);
     edit::dialogs(s, k, &mut layer);
     groups::dialog(s, k, &mut layer);
+    signatures::dialog(s, k, &mut layer, cx.window_size(), insets, cx.is_reduced_motion());
     export::dialog(s, k, &mut layer);
     image_export::layers(s, k, &mut layer);
     edit::closing_dialog(s, k, &mut layer);
