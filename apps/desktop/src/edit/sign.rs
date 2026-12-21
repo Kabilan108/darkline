@@ -1194,6 +1194,16 @@ pub(super) fn dialog_open(s: &App) -> bool {
     s.edit.sg.create.is_some()
 }
 
+#[cfg(feature = "fs")]
+pub(crate) fn cert_busy(s: &App, tab_id: u64) -> bool {
+    s.edit.sg.cert.is_for(tab_id)
+}
+
+#[cfg(feature = "fs")]
+pub(super) fn clear_grab(s: &mut App) {
+    s.edit.sg.grab = None;
+}
+
 #[derive(PartialEq)]
 pub(super) enum Poll {
     Idle,

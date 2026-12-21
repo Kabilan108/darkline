@@ -144,10 +144,16 @@ impl Drop for Prefetch {
 
 /// What the open worker reports: the document as soon as it parses, its outline after.
 pub enum Opened {
-    Doc { tab: u64, result: Result<Document, String>, ms: f32 },
+    Doc {
+        tab: u64,
+        result: Result<Document, String>,
+        ms: f32,
+        #[cfg(feature = "fs")]
+        stamp: Option<crate::files::watch::Stamp>,
+    },
     Outline { tab: u64, rows: Vec<OutlineRow> },
     /// Every page's size, for a document opened with provisional ones.
-    Sizes { tab: u64, sizes: Vec<reader_core::Size> },
+    Sizes { tab: u64, doc: u64, sizes: Vec<reader_core::Size> },
     /// The document's form fields, and whether it has scripts (its form's, pages' or catalog's).
     Form { tab: u64, source: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool, signed: bool },
 }
@@ -168,6 +174,8 @@ pub struct App {
     pub viewport: [f32; 2],
     pub scale: f32,
     pub waker: Option<Waker>,
+    #[cfg(feature = "fs")]
+    pub(crate) watcher: crate::files::watch::Watcher,
     pub opened_tx: Sender<Opened>,
     pub opened_rx: Receiver<Opened>,
     pub prefetch: Prefetch,
@@ -427,6 +435,8 @@ pub fn init_with(headless: bool) -> App {
         viewport: [0.0, 0.0],
         scale: 2.0,
         waker: None,
+        #[cfg(feature = "fs")]
+        watcher: Default::default(),
         opened_tx,
         opened_rx,
         prefetch,
@@ -1004,6 +1014,10 @@ impl App {
         let (viewport, scale, renderer) = (self.guess_viewport(), self.scale, self.renderer.clone());
         let mut view = None;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            #[cfg(feature = "fs")]
+            {
+                t.inbox = None;
+            }
             t.opened_at = Instant::now();
             view = Some((t.view.fit, t.view.restore, t.view.page_theme));
         }
@@ -1036,9 +1050,9 @@ impl App {
                 }
                 return;
             }
-            Opened::Sizes { tab, sizes } => {
+            Opened::Sizes { tab, doc, sizes } => {
                 let (viewport, scale) = (crate::split::viewport_of(self, tab).unwrap_or(self.viewport), self.scale);
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.doc.as_ref().is_some_and(|d| d.id() == doc)) {
                     let sizes = Arc::new(sizes);
                     t.view.set_sizes(sizes.clone(), viewport, scale);
                     if let Some(v) = &mut t.second {
@@ -1063,8 +1077,16 @@ impl App {
                 }
                 return;
             }
-            Opened::Doc { tab, result, ms } => {
+            Opened::Doc {
+                tab, result, ms,
+                #[cfg(feature = "fs")]
+                stamp,
+            } => {
                 if result.is_ok() {
+                    #[cfg(feature = "fs")]
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                        self.watcher.follow(t, stamp);
+                    }
                     crate::default_app::opened(self);
                 }
                 (tab, result, ms)

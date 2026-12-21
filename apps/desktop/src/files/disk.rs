@@ -32,6 +32,21 @@ pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
     Document::open_with_password(path, password)
 }
 
+/// A tab must outlive an in-place rewrite. Mapping the file would let a truncation change the
+/// pages under the renderer or fault on a later read, even before the watcher hears about it.
+pub(crate) fn tab_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{ErrorKind, Read};
+    let file = reader_ops::pdf::durable::open_nofollow(path)?;
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(len).map_err(|_| ErrorKind::FileTooLarge)?).map_err(|_| ErrorKind::OutOfMemory)?;
+    file.take(len).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != len {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    Ok(bytes)
+}
+
 /// Quick inspection of `path`'s leading bytes to classify an open failure.
 pub fn probe(path: &Path) -> super::Probe {
     use std::io::{ErrorKind, Read};
@@ -239,11 +254,11 @@ pub fn drop_target(root: El) -> El {
     root
 }
 
-pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
     let any = !written.is_empty();
     for (result, on_done) in written {
         on_done(s, result);
     }
-    any
+    any | super::watch::poll(s, tx)
 }

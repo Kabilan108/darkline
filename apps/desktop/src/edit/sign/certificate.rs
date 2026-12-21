@@ -103,6 +103,10 @@ impl State {
         self.tab.is_some()
     }
 
+    pub(super) fn is_for(&self, tab: u64) -> bool {
+        self.tab == Some(tab)
+    }
+
     pub(super) fn visible(&self, s: &App) -> bool {
         !self.placing && s.tab().is_some_and(|t| self.tab == Some(t.id))
     }

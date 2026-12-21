@@ -1,6 +1,6 @@
 //! Where documents come from and go to.
 //!
-//! With the `fs` feature, files on disk by their paths, as ever: read (memory-mapped when big),
+//! With the `fs` feature, files on disk by their paths, as ever: read into snapshots for tabs,
 //! saved beside the target and renamed over it, chosen in the system's dialogs (`disk`). Without
 //! it (the browser), files arrive as handles from the browser's file picker or a drop and are held
 //! in memory under a name that stands in for their path; a save goes back through the browser's
@@ -8,6 +8,11 @@
 //! know which.
 
 use std::path::Path;
+
+pub(crate) fn open_tab(path: &Path, password: Option<&str>) -> reader_core::Result<reader_core::Document> {
+    let bytes = tab_bytes(path).map_err(|e| reader_core::Error::new(reader_core::ErrorKind::Io, format!("{}: {e}", path.display())))?;
+    reader_core::Document::from_bytes(bytes, password)
+}
 
 /// Number of leading bytes inspected for the `%PDF-` header (per ISO 32000-1, the header may
 /// appear anywhere within the first 1024 bytes of a PDF file).
@@ -120,6 +125,8 @@ pub fn filter_pdf_intake(files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)
     if !accepted.is_empty() { accepted } else { first_rejected.into_iter().collect() }
 }
 
+#[cfg(feature = "fs")]
+pub mod watch;
 #[cfg(feature = "fs")]
 mod disk;
 #[cfg(feature = "fs")]

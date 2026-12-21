@@ -140,7 +140,7 @@ pub fn publish_new(tmp: &Path, dest: &Path) -> io::Result<()> {
 }
 
 /// Open `path` to read, refusing a symlink (and, on Unix, not waiting on a FIFO).
-fn open_nofollow(path: &Path) -> io::Result<File> {
+pub fn open_nofollow(path: &Path) -> io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]

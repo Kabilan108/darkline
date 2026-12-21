@@ -36,7 +36,7 @@ pub struct State {
     /// The focused combo or list box shows its options.
     pub choosing: bool,
     /// The tab whose certification was read, and its level (`forms::certification`).
-    certified: Option<(u64, Option<u8>)>,
+    pub(super) certified: Option<(u64, Option<u8>)>,
     /// The widget the pointer is over (tab id, field, widget), for its `/AA /E` and `/AA /X`.
     pub hover: Option<(u64, usize, usize)>,
 }
@@ -612,7 +612,16 @@ fn keystroke(s: &mut App) {
 /// Whether a focused text form field has typed text that differs from its committed value.
 #[cfg(any(test, feature = "updates"))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
-    let Some((tab_id, fi, _)) = s.edit.fm.focus else { return false };
+    s.edit.fm.focus.is_some_and(|(tab_id, _, _)| has_uncommitted_in(s, tab_id))
+}
+
+/// Whether tab `tab_id` has a focused text form field with uncommitted typed text.
+#[cfg(any(test, feature = "fs"))]
+pub(super) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
+    let Some((fid, fi, _)) = s.edit.fm.focus else { return false };
+    if fid != tab_id {
+        return false;
+    }
     let Some(tab) = s.tabs.iter().find(|t| t.id == tab_id) else { return false };
     let Some(f) = tab.edit.fields.get(fi) else { return false };
     if !matches!(f.kind, Kind::Text { .. }) {

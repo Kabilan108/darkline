@@ -93,6 +93,8 @@ pub fn bytes(path: &Path) -> Result<Bytes> {
     Ok(Bytes::Owned(get(path)?.as_ref().clone()))
 }
 
+pub(crate) use read as tab_bytes;
+
 pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
     Document::from_bytes(get(path)?.as_ref().clone(), password)
 }

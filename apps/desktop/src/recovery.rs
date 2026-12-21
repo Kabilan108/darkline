@@ -651,15 +651,23 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
         }
         Answer::Over => {
             if !crate::edit::save_over(s, i) {
-                // Why, under the question (edit.error), which stays.
+                // Why, under the question (edit.error), which stays; if save_over instead opened
+                // the signed-copy prompt or an inline commit error (no edit.error), dismiss this
+                // modal so that prompt is visible.
                 s.recovery.failed = None;
+                if s.edit.error.is_none() {
+                    changed_cancel(s);
+                }
                 return;
             }
         }
         Answer::Discard => {
-            discard(s, i);
             let path = s.tabs[i].path.clone();
-            crate::edit::reload(s, i, path);
+            if !crate::edit::reload::from_disk(s, i, path) {
+                s.edit.error = Some(t::open_unreadable().into());
+                return;
+            }
+            s.edit.error = None;
         }
     }
     changed_settled(s, tx);

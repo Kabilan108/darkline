@@ -20,6 +20,7 @@ pub mod pages;
 pub mod pdfa;
 pub mod picture;
 pub mod redact;
+pub(crate) mod reload;
 pub mod replace;
 pub mod sign;
 pub mod split_merge;
@@ -98,6 +99,12 @@ pub struct TabEdit {
 }
 
 impl TabEdit {
+    /// Whether a failed certificate-signing dialog is waiting for this tab to return.
+    #[cfg(feature = "fs")]
+    pub(crate) fn has_signing_retry(&self) -> bool {
+        self.signing_retry.is_some()
+    }
+
     /// The document's revision, as agents read it: every change, undo and save moves it on.
     pub fn rev(&self) -> u64 {
         self.revs + self.editor.as_ref().map_or(0, |e| e.doc.revision())
@@ -1168,6 +1175,15 @@ pub(crate) fn has_uncommitted(s: &App) -> bool {
     sign::dialog_open(s) || forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
 }
 
+/// Whether tab `tab_id` holds uncommitted inline typing (form field, text edit, text box, or note).
+#[cfg(any(test, feature = "fs"))]
+pub(crate) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
+    forms::has_uncommitted_in(s, tab_id)
+        || text_edit::has_uncommitted_in(s, tab_id)
+        || text_box::has_uncommitted_in(s, tab_id)
+        || markup::has_uncommitted_in(s, tab_id)
+}
+
 /// What's being typed into a form field, a text edit, a text box or a note, taken into the
 /// document before a save or close. Returns false if any active editor refused to commit (e.g. an
 /// overflowing paragraph, a form script refusal, or unrepresentable text-box characters).
@@ -1287,7 +1303,7 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     }
     if s.tabs[i].edit.signed && mode == "rewrite" {
         // The copy has empty signature fields. Reload its widgets and appearances too.
-        reload(s, i, path);
+        reload::from_disk(s, i, path);
         return true;
     }
     if redacted {
@@ -1308,8 +1324,8 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         ed.mark_saved(mode == "rewrite", file_stamp(&path));
         #[cfg(feature = "fs")]
         {
-            // Capture it now, never by re-reading a potentially replaced path at signing time.
-            ed.saved_pdf = Some(crate::files::open_document(&path, document::password(&path).as_deref()));
+            // Capture it as an owned snapshot now, never by mapping or re-reading a potentially replaced path.
+            ed.saved_pdf = Some(crate::files::open_tab(&path, document::password(&path).as_deref()));
             forms::refresh_targets(ed, &path, &mut tab.edit.fields);
         }
     }
@@ -1317,6 +1333,8 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         tab.path = path;
     }
+    #[cfg(feature = "fs")]
+    s.watcher.follow(tab, crate::files::watch::Stamp::read(&tab.path));
     // After the clean point: what the Did Save scripts change is an edit after the save.
     crate::js::did_save(s, i);
     s.mark_dirty();
@@ -1358,7 +1376,9 @@ pub(crate) fn not_saved(s: &mut App, path: &Path) {
 /// edits' history no longer describes): same pages, so everything rendered stays; the history
 /// starts again. A save keeps the editor instead (`save`).
 pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
-    let Ok(doc) = crate::files::open_document(&path, document::password(&path).as_deref()) else { return };
+    #[cfg(feature = "fs")]
+    let stamp = crate::files::watch::Stamp::read(&path);
+    let Ok(doc) = crate::files::open_tab(&path, document::password(&path).as_deref()) else { return };
     s.edit.mk.picked = None;
     let tab = &mut s.tabs[i];
     tab.edit.revs = tab.edit.rev() + 1;
@@ -1369,6 +1389,8 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         tab.path = path;
     }
+    #[cfg(feature = "fs")]
+    s.watcher.follow(tab, stamp);
     let n = doc.page_count();
     tab.edit.signed = EditDoc::has_doc_mdp(&doc) || (doc.info().has_form && forms::load(&doc, &tab.path).2);
     tab.edit.signed_dismissed = false;
@@ -1403,82 +1425,6 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
     crate::tiles::sync(s);
 }
 
-/// Reload tab `i` from disk after discarding local edits against an externally modified file.
-/// Unlike `reopen`, pages may have been added, removed, resized or rewritten by another app, so
-/// all derived state (CPU/GPU tiles, thumbnails, OCR, layout, outline, form fields, search) is
-/// discarded and rebuilt from the fresh document.
-pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
-    let Ok(doc) = crate::files::open_document(&path, document::password(&path).as_deref()) else { return };
-    let (viewport, scale) = (s.viewport, s.scale);
-    let Some(tab_id) = s.tabs.get(i).map(|t| t.id) else { return };
-    markup::discard_note(s);
-    if s.edit.fm.focus.is_some_and(|f| f.0 == tab_id) {
-        s.edit.fm.focus = None;
-    }
-    text_edit::discard_tab(s, tab_id);
-    text_box::discard_tab(s, tab_id);
-    bookmarks::clear_selection(s);
-    s.edit.ol.renaming = None;
-    s.edit.ol.applied = None;
-    let (fields, scripts, signed) = forms::load(&doc, &path);
-    let rows = crate::app::outline_rows(&doc.outline());
-    let sizes = Arc::new(doc.page_sizes());
-    let tab = &mut s.tabs[i];
-    tab.edit.revs = tab.edit.rev() + 1;
-    tab.edit.editor = None;
-    tab.edit.selected.clear();
-    tab.edit.anchor = None;
-    tab.edit.fields = fields;
-    tab.edit.signed = signed;
-    tab.edit.signed_dismissed = false;
-    s.agents.steps.remove(&tab.id);
-    if tab.path != path {
-        tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-        tab.path = path;
-    }
-    tab.damaged = None;
-    tab.outline = rows;
-    tab.outline_loaded = true;
-    tab.ov.rebuild(&tab.outline, false);
-    let query = tab.search.query.clone();
-    tab.search.stop();
-    tab.search = crate::tab::Search::default();
-    let old = tab.doc.replace(doc.clone());
-    tab.scene3d.on_doc_change();
-    tab.js = Default::default();
-    if scripts {
-        crate::js::found(tab);
-    }
-    crate::js::opened(tab);
-    crate::repair::check(tab);
-    crate::media::replaced(&mut s.media, old.as_ref(), &doc);
-    let last = sizes.len().saturating_sub(1);
-    tab.view.selection = None;
-    tab.view.relay(sizes.clone(), |p| p.min(last), viewport, scale);
-    if let Some(v) = &mut tab.second {
-        let vp = if v.viewport[0] > 0.0 { v.viewport } else { viewport };
-        v.selection = None;
-        v.relay(sizes, |p| p.min(last), vp, scale);
-    }
-    if let Some(old) = old {
-        let o = old.id();
-        s.staged.retain(|k, _| k.doc != o);
-        s.renderer.forget(o);
-        if let Some(g) = &s.gpu {
-            g.forget(o);
-        }
-        s.tiles.retain(|k, _| k.doc != o);
-        s.edit.thumbs.retain(|k, _| k.doc != o);
-        s.ocr.forget(o);
-        s.prefetch.forget(o);
-        s.prefetched.retain(|(d, _)| *d != o);
-    }
-    if !query.trim().is_empty() {
-        s.start_search_in(i, query);
-    }
-    s.mark_dirty();
-    crate::tiles::sync(s);
-}
 
 pub fn save_as_dialog(s: &mut App, tx: &mut Tx) {
     if s.tab().is_some_and(|t| t.edit.signed) && !commit_typing(s) {
@@ -2053,8 +1999,7 @@ mod tests {
         let mut s = crate::app::init_headless();
         s.tabs.clear();
         s.open_path(path.clone());
-        let fields = forms::load(s.tabs[0].doc.as_ref().unwrap(), &path).0;
-        s.tabs[0].edit.fields = fields;
+
         let id = s.tabs[0].id;
         assert!(!s.tabs[0].edit.dirty());
 
@@ -2107,7 +2052,7 @@ mod tests {
 
         // Another app overwrites the file with a 2-page PDF.
         std::fs::write(&path, two_page_pdf()).unwrap();
-        reload(&mut s, 0, path.clone());
+        assert!(reload::from_disk(&mut s, 0, path.clone()));
 
         assert_eq!(s.tabs[0].doc.as_ref().unwrap().page_count(), 2);
         assert_eq!(s.tabs[0].view.layout.len(), 2, "layout must reflect reloaded page count");

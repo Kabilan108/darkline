@@ -332,6 +332,11 @@ pub fn delete(s: &mut App) -> bool {
 }
 
 /// Esc: nothing picked.
+#[cfg(feature = "fs")]
+pub(crate) fn grabbing(s: &App) -> bool {
+    s.edit.pi.grab.is_some()
+}
+
 pub fn reset(s: &mut App) -> bool {
     s.edit.pi.grab = None;
     s.edit.pi.picked.take().is_some()

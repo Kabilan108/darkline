@@ -27,6 +27,12 @@ pub struct State {
     keep_hidden: bool,
 }
 
+impl State {
+    pub(crate) fn marked(&self, tab: u64) -> bool {
+        self.tab == tab && !self.marks.is_empty()
+    }
+}
+
 fn tab_id(s: &App) -> u64 {
     s.tab().map_or(0, |t| t.id)
 }

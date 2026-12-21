@@ -498,6 +498,18 @@ pub fn placing(s: &App) -> bool {
     s.edit.sp.placing.is_some()
 }
 
+/// A stamp's rotation handle is being dragged.
+#[cfg(feature = "fs")]
+pub(crate) fn turning(s: &App) -> bool {
+    s.edit.sp.turn.is_some()
+}
+
+/// Drop any active stamp-rotation drag on reload.
+#[cfg(feature = "fs")]
+pub(super) fn clear_turn(s: &mut App) {
+    s.edit.sp.turn = None;
+}
+
 /// Another tool armed: nothing waits to be placed.
 pub fn reset(s: &mut App) {
     let sp = &mut s.edit.sp;

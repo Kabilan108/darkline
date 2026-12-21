@@ -38,6 +38,8 @@ pub struct Tab {
     pub group: Option<u64>,
     pub title: String,
     pub doc: Option<Document>,
+    #[cfg(feature = "fs")]
+    pub(crate) inbox: Option<std::sync::Arc<crate::files::watch::Inbox>>,
     pub error: Option<String>,
     /// `error` in words (`chrome::Failure`), and whether its Details are open.
     pub failure: Option<crate::chrome::Failure>,
@@ -89,6 +91,8 @@ impl Tab {
             group: None,
             title,
             doc: None,
+            #[cfg(feature = "fs")]
+            inbox: None,
             error: None,
             failure: None,
             details: false,

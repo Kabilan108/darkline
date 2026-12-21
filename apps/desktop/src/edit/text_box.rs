@@ -278,14 +278,23 @@ pub(super) fn discard_tab(s: &mut App, tab_id: u64) {
     }
 }
 
-/// Whether an open text box has typed text that has not yet been committed.
+/// Whether the text or appearance of the open box has changed since it was opened.
 #[cfg(any(test, feature = "updates"))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
+    s.edit.tb.open.as_ref().is_some_and(|o| has_uncommitted_in(s, o.tab))
+}
+
+/// Whether tab `tab_id` has an open text box with uncommitted changes.
+#[cfg(any(test, feature = "fs"))]
+pub(super) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
     let Some(o) = &s.edit.tb.open else { return false };
+    if o.tab != tab_id {
+        return false;
+    }
     let text = s.edit.tb.text.text.trim_end();
     match &o.was {
         None => !text.trim().is_empty(),
-        Some((was, ..)) => was != text,
+        Some((was, rect, size, color)) => was != text || *rect != o.rect || *size != o.size || *color != o.color,
     }
 }
 

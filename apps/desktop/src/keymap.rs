@@ -265,6 +265,7 @@ impl Layer {
             Dialog => {
                 s.edit.closing.is_some()
                     || s.recovery.offer
+                    || s.recovery.changed.is_some()
                     || s.recovery.failed.is_some()
                     || s.recovery.result.is_some()
                     || s.about.open
@@ -409,6 +410,11 @@ impl Layer {
 /// What's open now, top first.
 pub fn stack(s: &App, tx: &Tx) -> Vec<Layer> {
     ORDER.into_iter().filter(|l| l.open(s, tx)).collect()
+}
+
+#[cfg(feature = "fs")]
+pub(crate) fn document_blocked(s: &App, tx: &Tx) -> bool {
+    ORDER.into_iter().any(|layer| layer.blocks() && layer.open(s, tx))
 }
 
 // ---- Dispatch ----

@@ -621,6 +621,12 @@ pub(super) fn has_uncommitted(s: &App) -> bool {
     s.edit.te.open.as_ref().is_some_and(|o| s.edit.te.text.text != o.from)
 }
 
+/// Whether tab `tab_id` has an open text edit with uncommitted changes.
+#[cfg(any(test, feature = "fs"))]
+pub(super) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
+    s.edit.te.open.as_ref().is_some_and(|o| o.tab == tab_id && s.edit.te.text.text != o.from)
+}
+
 /// Change what's open to what was typed, if it differs: true, unless something's left to answer
 /// (a paragraph that doesn't fit below it asks what to do, and stays open). A line that can't be
 /// set stays open, saying why.

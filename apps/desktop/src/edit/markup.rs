@@ -442,14 +442,26 @@ pub(super) fn discard_note(s: &mut App) {
     s.edit.mk.picked = None;
 }
 
+#[cfg(feature = "fs")]
+pub(crate) fn dragging(s: &App) -> bool {
+    let mk = &s.edit.mk;
+    mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.boxing.is_some()
+}
+
 /// Whether an open note bubble has typed text that differs from its saved contents.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, feature = "fs"))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     if !s.edit.mk.note_open {
         return false;
     }
     let text = s.edit.mk.note.text.trim();
     picked_annot(s).and_then(|(_, a)| a.markup).is_some_and(|m| m.contents.as_deref().unwrap_or("") != text)
+}
+
+/// Whether tab `tab_id` has an open note bubble with uncommitted changes.
+#[cfg(any(test, feature = "fs"))]
+pub(super) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
+    s.tab().is_some_and(|t| t.id == tab_id) && has_uncommitted(s)
 }
 
 /// Close the note editor, keeping its text if it changed.
