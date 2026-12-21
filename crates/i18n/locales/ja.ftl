@@ -25,6 +25,7 @@ tabs = タブ
 main-menu = メインメニュー
 close-other-tabs = ほかのタブを閉じる
 close-tabs-right = 右側のタブを閉じる
+duplicate-tab = タブを複製
 mute-tab = タブをミュート
 unmute-tab = タブのミュートを解除
 sidebar = サイドバー

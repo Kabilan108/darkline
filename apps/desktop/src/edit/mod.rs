@@ -1221,11 +1221,14 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     // One file, one tab: Save As over a file another tab shows closes that tab once it's written
     // (its document is the file replaced); one with unsaved changes isn't saved over, which would
     // leave its changes on a file that's gone (the tablet tabs' rename keeps the same rule).
-    let other = to.as_ref().and_then(|p| {
-        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-        s.tabs.iter().enumerate().find(|&(j, t)| j != i && t.path == p).map(|(_, t)| (t.id, t.edit.dirty()))
-    });
-    if let Some((_, true)) = other {
+    let others: Vec<(u64, bool)> = to
+        .as_ref()
+        .map(|p| {
+            let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            s.tabs.iter().enumerate().filter(|&(j, t)| j != i && t.path == p).map(|(_, t)| (t.id, t.edit.dirty())).collect()
+        })
+        .unwrap_or_default();
+    if others.iter().any(|&(_, dirty)| dirty) {
         let why = t::cant_save(to.as_deref().unwrap_or(Path::new("")).display(), t::save_as_open_elsewhere());
         crate::recovery::save_failed(s, i, &why);
         s.edit.error = Some(why);
@@ -1291,7 +1294,7 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         }
     };
     s.edit.error = None;
-    if let Some((other, _)) = other {
+    for (other, _) in others {
         s.close_tab_id(other);
     }
     let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return true };

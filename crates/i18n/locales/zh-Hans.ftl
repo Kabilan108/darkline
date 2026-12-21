@@ -25,6 +25,7 @@ tabs = 标签页
 main-menu = 主菜单
 close-other-tabs = 关闭其他标签页
 close-tabs-right = 关闭右侧标签页
+duplicate-tab = 复制标签页
 mute-tab = 静音标签页
 unmute-tab = 取消静音标签页
 sidebar = 边栏

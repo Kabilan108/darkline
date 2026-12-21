@@ -25,6 +25,7 @@ tabs = علامات التبويب
 main-menu = القائمة الرئيسية
 close-other-tabs = إغلاق علامات التبويب الأخرى
 close-tabs-right = إغلاق علامات التبويب التالية
+duplicate-tab = تكرار علامة التبويب
 mute-tab = كتم صوت التبويب
 unmute-tab = إلغاء كتم التبويب
 sidebar = الشريط الجانبي

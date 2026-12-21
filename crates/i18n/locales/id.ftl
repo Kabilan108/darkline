@@ -25,6 +25,7 @@ tabs = Tab
 main-menu = Menu utama
 close-other-tabs = Tutup tab lainnya
 close-tabs-right = Tutup tab di kanan
+duplicate-tab = Duplikat tab
 mute-tab = Bisukan tab
 unmute-tab = Bunyikan tab
 sidebar = Bilah samping

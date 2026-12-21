@@ -1009,6 +1009,44 @@ impl App {
         self.mark_dirty();
     }
 
+    /// Tab `id`'s file in another tab, at the end, where the first is (page, zoom, fit and
+    /// layout): its own document read from disk, so the two are read and edited apart.
+    pub fn duplicate_tab(&mut self, id: u64) {
+        let Some(t) = self.tabs.iter().find(|t| t.id == id) else { return };
+        let mut saved = self.camera(&t.view, &t.path);
+        if let Some((page, offset)) = crate::reading::kept_place(t) {
+            (saved.page, saved.page_offset) = (page, offset);
+        }
+        let (orig_path, title, reading_on, theme) = (t.path.clone(), t.title.clone(), t.reading.on, (t.page_theme_override, t.view.page_theme));
+        #[cfg(feature = "fs")]
+        let path = {
+            let _ = (title, reading_on);
+            orig_path
+        };
+        #[cfg(not(feature = "fs"))]
+        let path = {
+            // In the browser, give the duplicate its own virtual path in memory so Drive places
+            // and FileHandle writes/retries never alias across tabs.
+            let Ok(bytes) = crate::files::bytes(&orig_path) else { return };
+            let name = orig_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(title);
+            let copy = crate::files::hold(&name, bytes.as_ref().to_vec());
+            if let Some(pw) = crate::edit::document::password(&orig_path) {
+                crate::edit::document::remember_password(&copy, pw);
+            }
+            if reading_on && !self.reading_docs.contains(&copy) {
+                self.reading_docs.insert(0, copy.clone());
+            }
+            copy
+        };
+        let new = self.add_tab(path.clone());
+        let tab = self.tabs.last_mut().unwrap();
+        (tab.view.fit, tab.view.restore) = (Fit::parse(&saved.fit), Some(saved.restore()));
+        (tab.page_theme_override, tab.view.page_theme) = theme;
+        self.activate(self.tabs.len() - 1);
+        self.start_open(new, path);
+        self.mark_dirty();
+    }
+
     pub(crate) fn start_open(&mut self, id: u64, path: PathBuf) {
         let active = self.tabs.get(self.active).is_some_and(|t| t.id == id);
         let (viewport, scale, renderer) = (self.guess_viewport(), self.scale, self.renderer.clone());
@@ -1431,33 +1469,34 @@ impl App {
         }
     }
 
-    pub fn session(&self) -> Session {
-        // A view's camera: where it is, its zoom, fit and layout.
-        let camera = |v: &crate::tab::View, path: &std::path::Path| {
-            let viewport = if v.viewport[0] > 0.0 { v.viewport } else { self.viewport };
-            let (page, page_offset) = if v.layout.arrange.grid() {
-                (v.current_page(viewport), 0.0)
-            } else if !v.layout.is_empty() {
-                let p = v.layout.page_at(v.scroll[1] + GAP);
-                let h = v.layout.sizes[p].h * v.layout.zoom + GAP;
-                (p, ((v.scroll[1] - (v.layout.tops[p] - GAP)) / h).clamp(0.0, 1.0))
-            } else if let Some(r) = v.restore {
-                (r.page, r.page_offset)
-            } else {
-                (0, 0.0)
-            };
-            // The grid keeps the zoom and fit it goes back to.
-            let (zoom, fit) = v.back.filter(|_| v.layout.arrange.grid()).map_or((v.layout.zoom, v.fit), |b| (b.1, b.2));
-            let (per_row, cover, r2l) = match (v.layout.len(), v.restore) {
-                (0, Some(r)) => (r.per_row, r.cover, r.r2l),
-                _ => (v.layout.arrange.per_row, v.cover, v.r2l),
-            };
-            let per_row_locked = match (v.layout.len(), v.restore) {
-                (0, Some(r)) => r.per_row_locked,
-                _ => v.per_row_locked,
-            };
-            SavedTab { path: path.to_path_buf(), page, page_offset, zoom: if zoom > 0.0 { zoom } else { 1.0 }, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
+    /// A view's camera: where it is, its zoom, fit and layout.
+    fn camera(&self, v: &crate::tab::View, path: &std::path::Path) -> SavedTab {
+        let viewport = if v.viewport[0] > 0.0 { v.viewport } else { self.viewport };
+        let (page, page_offset) = if v.layout.arrange.grid() {
+            (v.current_page(viewport), 0.0)
+        } else if !v.layout.is_empty() {
+            let p = v.layout.page_at(v.scroll[1] + GAP);
+            let h = v.layout.sizes[p].h * v.layout.zoom + GAP;
+            (p, ((v.scroll[1] - (v.layout.tops[p] - GAP)) / h).clamp(0.0, 1.0))
+        } else if let Some(r) = v.restore {
+            (r.page, r.page_offset)
+        } else {
+            (0, 0.0)
         };
+        // The grid keeps the zoom and fit it goes back to.
+        let (zoom, fit) = v.back.filter(|_| v.layout.arrange.grid()).map_or((v.layout.zoom, v.fit), |b| (b.1, b.2));
+        let (per_row, cover, r2l) = match (v.layout.len(), v.restore) {
+            (0, Some(r)) => (r.per_row, r.cover, r.r2l),
+            _ => (v.layout.arrange.per_row, v.cover, v.r2l),
+        };
+        let per_row_locked = match (v.layout.len(), v.restore) {
+            (0, Some(r)) => r.per_row_locked,
+            _ => v.per_row_locked,
+        };
+        SavedTab { path: path.to_path_buf(), page, page_offset, zoom: if zoom > 0.0 { zoom } else { 1.0 }, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
+    }
+
+    pub fn session(&self) -> Session {
         // Untitled documents live in the cache until saved: not brought back.
         let kept = || self.tabs.iter().filter(|t| !t.edit.untitled);
         let active = self.tabs.iter().take(self.active).filter(|t| !t.edit.untitled).count();
@@ -1474,7 +1513,7 @@ impl App {
             reading: self.reading_docs.clone(),
             tabs: kept()
                 .map(|t| {
-                    let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(camera(v, &t.path))), ..camera(&t.view, &t.path) };
+                    let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(self.camera(v, &t.path))), ..self.camera(&t.view, &t.path) };
                     if let Some((page, offset)) = crate::reading::kept_place(t) {
                         (saved.page, saved.page_offset) = (page, offset);
                     }

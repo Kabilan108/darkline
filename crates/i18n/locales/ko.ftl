@@ -25,6 +25,7 @@ tabs = 탭
 main-menu = 주 메뉴
 close-other-tabs = 다른 탭 닫기
 close-tabs-right = 오른쪽 탭 닫기
+duplicate-tab = 탭 복제
 mute-tab = 탭 음소거
 unmute-tab = 탭 음소거 해제
 sidebar = 사이드바

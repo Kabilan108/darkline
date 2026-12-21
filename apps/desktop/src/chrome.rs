@@ -467,11 +467,14 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some());
     let can_mute = tab_can_mute(s, id);
     let muted = crate::media::tab_muted(s, id);
+    // An untitled document lives only in the cache: nothing on disk to open again.
+    let can_duplicate = s.tabs[i].doc.is_some() && !s.tabs[i].edit.untitled;
     let rows = Rows::new()
         .item(Item::new("close", t::close_tab()).icon(&ic::CLOSE).shortcut_of("close-tab"))
         .item_if(n > 1, Item::new("others", t::close_other_tabs()))
         .item_if(i + 1 < n, Item::new("right", t::close_tabs_right()))
         .group()
+        .item_if(can_duplicate, Item::new("duplicate", t::duplicate_tab()))
         .item_if(
             can_mute,
             Item::new("mute-tab", if muted { t::unmute_tab() } else { t::mute_tab() })
@@ -495,6 +498,11 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
             ("close", Some(_)) => vec![id],
             ("others", Some(_)) => s.tabs.iter().map(|t| t.id).filter(|t| *t != id).collect(),
             ("right", Some(i)) => s.tabs[i + 1..].iter().map(|t| t.id).collect(),
+            ("duplicate", Some(_)) => {
+                crate::settings::close(s);
+                s.duplicate_tab(id);
+                Vec::new()
+            }
             ("mute-tab", Some(_)) => {
                 crate::media::toggle_tab_mute(s, id);
                 Vec::new()

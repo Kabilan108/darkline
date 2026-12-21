@@ -25,6 +25,7 @@ tabs = Sekmeler
 main-menu = Ana menü
 close-other-tabs = Diğer Sekmeleri Kapat
 close-tabs-right = Sağdaki Sekmeleri Kapat
+duplicate-tab = Sekmeyi Çoğalt
 mute-tab = Sekmenin sesini kapat
 unmute-tab = Sekmenin sesini aç
 sidebar = Kenar Çubuğu

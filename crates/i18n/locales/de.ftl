@@ -25,6 +25,7 @@ tabs = Tabs
 main-menu = Hauptmenü
 close-other-tabs = Andere Tabs schließen
 close-tabs-right = Tabs rechts schließen
+duplicate-tab = Tab duplizieren
 mute-tab = Tab stummschalten
 unmute-tab = Tab-Stummschaltung aufheben
 sidebar = Seitenleiste

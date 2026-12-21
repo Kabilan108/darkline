@@ -25,6 +25,7 @@ tabs = Pestañas
 main-menu = Menú principal
 close-other-tabs = Cerrar otras pestañas
 close-tabs-right = Cerrar pestañas a la derecha
+duplicate-tab = Duplicar pestaña
 mute-tab = Silenciar pestaña
 unmute-tab = Activar sonido de pestaña
 sidebar = Barra lateral

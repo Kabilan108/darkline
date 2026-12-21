@@ -117,6 +117,7 @@ fn send(s: &mut App, job: Job) {
 
 struct OpenLog {
     log: journal::Log,
+    tab: Option<u64>,
     base_hash: String,
     base_len: usize,
     appended: bool,
@@ -140,9 +141,12 @@ fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
                 let base_data = doc.source(0).data();
                 let base_len = base_data.len();
                 let base_hash = journal::Identity::from_bytes(&path, base_data, 0).hash;
+                let tab = watch.map(|(id, _)| id);
                 let mut synced = false;
                 if replace.is_none()
+                    && tab.is_some()
                     && let Some(open) = logs.get_mut(&path)
+                    && open.tab == tab
                     && open.appended == appended
                     && open.base_len == base_len
                     && open.base_hash == base_hash
@@ -163,7 +167,7 @@ fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
                     Journal::of_saved(&doc, &path, appended, &dir).map_err(|e| e.to_string()).and_then(|j| {
                         let file = dir.join(journal::file_name(j.document_path()));
                         let log = journal::Log::create(&file, &j, doc.marks(), None).map_err(|e| reader_log::chain(&e))?;
-                        logs.insert(path.clone(), OpenLog { log, base_hash, base_len, appended, file: file.clone() });
+                        logs.insert(path.clone(), OpenLog { log, tab, base_hash, base_len, appended, file: file.clone() });
                         Ok(file)
                     })
                 };
@@ -328,6 +332,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let now = Instant::now();
     let mut jobs = Vec::new();
+    let mut requeue = Vec::new();
     let r = &mut s.recovery;
     if let Some(rx) = &r.write_rx {
         while let Ok((id, rev, ok)) = rx.try_recv() {
@@ -378,12 +383,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 });
                 (w.in_flight, w.since, w.first) = (Some(rev), None, None);
             } else {
-                jobs.push(Job::Remove { dir: dir.clone(), path: tab.path.clone() });
+                if let Some(other_id) = s.tabs.iter().find(|t| t.id != tab.id && t.path == tab.path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id) {
+                    requeue.push(other_id);
+                } else {
+                    jobs.push(Job::Remove { dir: dir.clone(), path: tab.path.clone() });
+                }
                 (w.written, w.in_flight, w.since, w.first) = (rev, None, None, None);
             }
         } else {
             tx.wake_after(at - now);
         }
+    }
+    for other_id in requeue {
+        s.recovery.tabs.remove(&other_id);
     }
     for j in jobs {
         send(s, j);
@@ -553,15 +565,23 @@ pub fn result_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
 }
 
 /// Tab `i` was saved to its file: its journal goes and the toolbar says when.
+/// Remove the journal for `path` unless another open tab for the same file still has dirty
+/// journaled edits, in which case clear its watch entry so it re-writes the journal cleanly.
+fn remove_or_requeue(s: &mut App, id: u64, path: PathBuf) {
+    if let Some(other_id) = s.tabs.iter().find(|t| t.id != id && t.path == path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id) {
+        s.recovery.tabs.remove(&other_id);
+    } else if let Some(dir) = dir(s) {
+        send(s, Job::Remove { dir, path });
+    }
+}
+
 pub fn saved(s: &mut App, i: usize) {
     let Some(tab) = s.tabs.get(i) else { return };
     let (id, path) = (tab.id, tab.path.clone());
     s.recovery.saved.insert(id, now());
     s.recovery.failed = None;
     s.recovery.tabs.remove(&id);
-    if let Some(dir) = dir(s) {
-        send(s, Job::Remove { dir, path });
-    }
+    remove_or_requeue(s, id, path);
 }
 
 /// Saving tab `i` failed: the file is as it was and the edits stay (journaled); the dialog says
@@ -727,9 +747,7 @@ pub fn discard(s: &mut App, i: usize) {
     let Some(tab) = s.tabs.get(i) else { return };
     let (id, path) = (tab.id, tab.path.clone());
     s.recovery.tabs.remove(&id);
-    if let Some(dir) = dir(s) {
-        send(s, Job::Remove { dir, path });
-    }
+    remove_or_requeue(s, id, path);
 }
 
 /// Journal tab `i`'s edits now rather than after a quiet second, and say when it's on disk: a

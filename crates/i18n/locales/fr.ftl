@@ -25,6 +25,7 @@ tabs = Onglets
 main-menu = Menu principal
 close-other-tabs = Fermer les autres onglets
 close-tabs-right = Fermer les onglets à droite
+duplicate-tab = Dupliquer l’onglet
 mute-tab = Couper le son de l'onglet
 unmute-tab = Réactiver le son de l'onglet
 sidebar = Barre latérale

@@ -25,6 +25,7 @@ tabs = Schede
 main-menu = Menu principale
 close-other-tabs = Chiudi altre schede
 close-tabs-right = Chiudi schede a destra
+duplicate-tab = Duplica scheda
 mute-tab = Disattiva audio scheda
 unmute-tab = Riattiva audio scheda
 sidebar = Barra laterale

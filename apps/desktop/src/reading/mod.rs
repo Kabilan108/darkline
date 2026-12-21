@@ -374,8 +374,9 @@ pub fn to_page(s: &mut App) {
 /// do: they reopen in it.
 fn remember(s: &mut App, on: bool) {
     let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let keep = on || s.tabs.iter().any(|t| t.path == path && t.reading.on);
     s.reading_docs.retain(|p| *p != path);
-    if on {
+    if keep {
         s.reading_docs.insert(0, path);
         s.reading_docs.truncate(256);
     }

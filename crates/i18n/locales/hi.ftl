@@ -25,6 +25,7 @@ tabs = टैब
 main-menu = मुख्य मेन्यू
 close-other-tabs = अन्य टैब बंद करें
 close-tabs-right = दाईं ओर के टैब बंद करें
+duplicate-tab = टैब डुप्लिकेट करें
 mute-tab = टैब म्यूट करें
 unmute-tab = टैब अनम्यूट करें
 sidebar = साइडबार

@@ -25,6 +25,7 @@ tabs = Abas
 main-menu = Menu principal
 close-other-tabs = Fechar outras abas
 close-tabs-right = Fechar abas à direita
+duplicate-tab = Duplicar aba
 mute-tab = Silenciar aba
 unmute-tab = Reativar som da aba
 sidebar = Barra lateral

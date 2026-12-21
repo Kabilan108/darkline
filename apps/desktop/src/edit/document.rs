@@ -203,8 +203,8 @@ pub fn password(path: &Path) -> Option<String> {
     PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(path).map(|p| p.to_string()))
 }
 
-/// A password the person gave an agent's request for `path`: remembered as if typed to open it.
-#[cfg(feature = "agents")]
+/// A password the person gave an agent's request or a duplicated memory tab: remembered as if typed to open it.
+#[cfg(any(feature = "agents", not(feature = "fs")))]
 pub(crate) fn remember_password(path: &Path, pw: String) {
     set_password(path, Some(pw));
 }

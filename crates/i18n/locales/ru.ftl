@@ -25,6 +25,7 @@ tabs = Вкладки
 main-menu = Главное меню
 close-other-tabs = Закрыть остальные вкладки
 close-tabs-right = Закрыть вкладки справа
+duplicate-tab = Дублировать вкладку
 mute-tab = Отключить звук вкладки
 unmute-tab = Включить звук вкладки
 sidebar = Боковая панель

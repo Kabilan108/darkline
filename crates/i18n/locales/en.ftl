@@ -55,6 +55,8 @@ main-menu = Main menu
 close-other-tabs = Close other tabs
 # Tab context menu: closes the tabs after this one (to its right in left-to-right languages).
 close-tabs-right = Close tabs to the right
+# Tab context menu: opens the tab's file again in a new tab, read and edited apart from the first.
+duplicate-tab = Duplicate tab
 mute-tab = Mute tab
 unmute-tab = Unmute tab
 # Tooltip of the toolbar button that shows or hides the sidebar.

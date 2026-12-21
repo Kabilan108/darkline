@@ -25,6 +25,7 @@ tabs = 標籤頁
 main-menu = 主選單
 close-other-tabs = 關閉其他標籤頁
 close-tabs-right = 關閉右側標籤頁
+duplicate-tab = 複製標籤頁
 mute-tab = 靜音分頁
 unmute-tab = 取消靜音分頁
 sidebar = 側邊欄
