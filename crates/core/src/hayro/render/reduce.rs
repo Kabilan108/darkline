@@ -1,0 +1,166 @@
+//! Opaque axis-aligned images whose sample grid doesn't line up with the page.
+//! Resizing to an integer size and then transforming that bitmap either filters
+//! twice (interpolated) or skips a row/column (nearest). Instead centre each
+//! Hermite kernel on the device pixel that will actually display its result.
+
+use fearless_simd::Level;
+use hayro_interpret::ImageData;
+use kurbo::{Affine, Rect};
+use vello_cpu::{PixelMetadata, Pixmap};
+
+// Keep the transform in f64 through the multiplication: 1600 * 0.3f32
+// is just over 480. Allow for roundoff in the division by the source size.
+pub(super) fn extent(pixels: u32, scale: f64) -> f64 {
+    let size = f64::from(pixels) * scale;
+    let nearest = size.round();
+    if (size - nearest).abs() <= size * f64::EPSILON {
+        nearest
+    } else {
+        size
+    }
+}
+
+pub(super) fn on_grid(image: &ImageData, transform: Affine, night: bool, level: Level) -> Option<(Pixmap, Affine, Rect)> {
+    let [a, b, c, d, x, y] = transform.as_coeffs();
+    // One unit of a fixed-point weight is 1/256. Leave reductions finer
+    // than that, enlargements, flips and rotations to the general scaler.
+    let reduction = 1.0 / 256.0..1.0;
+    if b != 0.0 || c != 0.0 || !reduction.contains(&a) || !reduction.contains(&d) {
+        return None;
+    }
+    let (w, h, pixels) = match image {
+        ImageData::Rgb(i) => (i.width, i.height, i.data.len() / 3),
+        ImageData::Luma(i) => (i.width, i.height, i.data.len()),
+    };
+    if u64::from(w) * u64::from(h) != pixels as u64 {
+        return None;
+    }
+    let (width, height) = (extent(w, a), extent(h, d));
+    let fits = 1.0..=f64::from(u16::MAX / 2);
+    if !fits.contains(&width) || !fits.contains(&height)
+        || width >= f64::from(w) || height >= f64::from(h)
+        || (x == x.round() && y == y.round() && width == width.round() && height == height.round())
+    {
+        return None;
+    }
+
+    // Round both edges the same way, also for tiles with a negative origin.
+    // Only the texels snap: the original rectangle still determines coverage.
+    let snap = |v: f64| (v + 0.5).floor();
+    let (left, top) = (snap(x), snap(y));
+    let cols = (snap(x + width) - left) as u16;
+    let rows = (snap(y + height) - top) as u16;
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    let bounds = Rect::from_origin_size((x - left, y - top), (width, height));
+    let horizontal = Axis::new(w, cols, a, left - x);
+    let vertical = Axis::new(h, rows, d, top - y);
+    let pixels = fearless_simd::dispatch!(level, _simd => match image {
+        ImageData::Rgb(i) => reduce::<3>(&i.data, w as usize, &horizontal, &vertical, false),
+        ImageData::Luma(i) => reduce::<1>(&i.data, w as usize, &horizontal, &vertical, night),
+    });
+    let metadata = PixelMetadata { may_have_transparency: false, ..Default::default() };
+    Some((Pixmap::from_parts(pixels, cols, rows, metadata), Affine::translate((left, top)), bounds))
+}
+
+struct Axis {
+    starts: Vec<usize>,
+    weights: Vec<u16>,
+    taps: usize,
+}
+
+impl Axis {
+    fn new(src: u32, dst: u16, scale: f64, offset: f64) -> Self {
+        // Radius one in device space. Pad the kernels with zeros to a
+        // common even stride to unroll the inner loop once per scanline.
+        let taps = ((2.0 / scale).ceil() as usize).next_multiple_of(2);
+        let mut starts = Vec::with_capacity(dst as usize);
+        let mut weights = vec![0; taps * dst as usize];
+        let mut cumulative = vec![0.0; taps];
+        for (i, kernel) in weights.chunks_exact_mut(taps).enumerate() {
+            let centre = i as f64 + 0.5 + offset;
+            let start = ((centre - 1.0) / scale + 0.5).floor() as usize;
+            starts.push(start);
+            let count = taps.min(src as usize - start);
+            let mut sum = 0.0;
+            for (j, v) in cumulative[..count].iter_mut().enumerate() {
+                let t = (((start + j) as f64 + 0.5) * scale - centre).abs().min(1.0);
+                sum += (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t);
+                *v = sum;
+            }
+            // Round cumulative coverage, not individual taps. Weights sum
+            // to 256 even at clipped edges: white stays white and u16 suffices.
+            let mut prev = 0;
+            for (weight, v) in kernel.iter_mut().zip(&cumulative[..count]) {
+                let next = (v * 256.0 / sum).round() as u16;
+                *weight = next - prev;
+                prev = next;
+            }
+        }
+        Self { starts, weights, taps }
+    }
+}
+
+// Inline into the SIMD dispatch so the contiguous row sums vectorise at the
+// machine's native width. Only a single filtered scanline lives at a time.
+#[inline(always)]
+fn reduce<const N: usize>(src: &[u8], width: usize, x: &Axis, y: &Axis, night: bool) -> Vec<u8> {
+    let stride = width * N;
+    let mut row = vec![0u16; stride + x.taps * N + 1];
+    let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
+    for ((&start, weights), dst) in y.starts.iter().zip(y.weights.chunks_exact(y.taps)).zip(out.chunks_exact_mut(x.starts.len() * 4)) {
+        let mut lines = src[start * stride..].chunks_exact(stride);
+        let (groups, tail) = weights[..weights.len().min(lines.len())].as_chunks::<4>();
+        row.fill(128);
+        // Accumulate four source rows together to avoid reloading the sums per tap.
+        for &[w0, w1, w2, w3] in groups {
+            let a = lines.next().unwrap();
+            let b = lines.next().unwrap();
+            let c = lines.next().unwrap();
+            let d = lines.next().unwrap();
+            for (i, sum) in row[..stride].iter_mut().enumerate() {
+                *sum += a[i] as u16 * w0 + b[i] as u16 * w1 + c[i] as u16 * w2 + d[i] as u16 * w3;
+            }
+        }
+        for (line, &weight) in lines.zip(tail) {
+            for (sum, &v) in row.iter_mut().zip(line) {
+                *sum += u16::from(v) * weight;
+            }
+        }
+        // Specialise the common widths; wider kernels use the same loop.
+        match x.taps {
+            4 => horizontal::<N>(&row, x, 4, night, dst),
+            6 => horizontal::<N>(&row, x, 6, night, dst),
+            8 => horizontal::<N>(&row, x, 8, night, dst),
+            10 => horizontal::<N>(&row, x, 10, night, dst),
+            taps => horizontal::<N>(&row, x, taps, night, dst),
+        }
+    }
+    out
+}
+
+#[inline(always)]
+fn horizontal<const N: usize>(row: &[u16], x: &Axis, taps: usize, night: bool, dst: &mut [u8]) {
+    for ((&first, weights), p) in x.starts.iter().zip(x.weights.chunks_exact(taps)).zip(dst.as_chunks_mut::<4>().0) {
+        let pixels = &row[first * N..][..taps * N + 1];
+        *p = if N == 3 {
+            // One multiply for three 16-bit lanes. The row has one extra
+            // element so the last overlapping four-lane load is in bounds.
+            let mut rgb = 0x0080_0080_0080u64;
+            for (i, &weight) in weights.iter().enumerate() {
+                let lanes: [u16; 4] = pixels[3 * i..3 * i + 4].try_into().unwrap();
+                let packed = bytemuck::cast::<_, u64>(lanes.map(u16::to_le)).to_le();
+                rgb += ((packed >> 8) & 0x00ff_00ff_00ff) * u64::from(weight);
+            }
+            [(rgb >> 8) as u8, (rgb >> 24) as u8, (rgb >> 40) as u8, 255]
+        } else {
+            let mut sum = 128u16;
+            for (&value, &weight) in pixels.iter().zip(weights) {
+                sum += (value >> 8) * weight;
+            }
+            let g = (sum >> 8) as u8;
+            [g, g, g.saturating_add(if night { 2 } else { 0 }), 255]
+        };
+    }
+}

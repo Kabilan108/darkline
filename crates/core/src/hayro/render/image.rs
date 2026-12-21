@@ -1,4 +1,4 @@
-use super::Renderer;
+use super::{Renderer, reduce};
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
 use hayro_interpret::{CacheKey, FillRule, ImageData, ImageDrawProps, LumaData, Paint, RgbData};
@@ -145,10 +145,7 @@ impl Renderer<'_> {
         let cur_transform = *self.ctx.transform();
         let mut additional_transform = Affine::IDENTITY;
 
-        let (x_scale, y_scale) = {
-            let (x, y) = x_y_advances(&cur_transform);
-            (x.length() as f32, y.length() as f32)
-        };
+        let (x, y) = x_y_advances(&cur_transform);
         let mut img_width = image_data.width();
         let mut img_height = image_data.height();
         let interpolate = image_data.interpolate() || self.global.force_image_interpolation;
@@ -169,16 +166,12 @@ impl Renderer<'_> {
 
         let has_alpha = alpha_data.is_some();
         let mut may_have_transparency = has_alpha;
-        let needs_resize = x_scale < 1.0 || y_scale < 1.0;
+        let width = reduce::extent(img_width, x.length());
+        let height = reduce::extent(img_height, y.length());
+        let needs_resize = width < f64::from(img_width) || height < f64::from(img_height);
         let (new_width, new_height) = if needs_resize {
-            let w = (img_width as f32 * x_scale)
-                .ceil()
-                .max(1.0)
-                .min((u16::MAX / 2) as f32) as u32;
-            let h = (img_height as f32 * y_scale)
-                .ceil()
-                .max(1.0)
-                .min((u16::MAX / 2) as f32) as u32;
+            let w = (width.ceil() as u32).clamp(1, u32::from(u16::MAX / 2));
+            let h = (height.ceil() as u32).clamp(1, u32::from(u16::MAX / 2));
             if self.in_type3_glyph {
                 quality = ImageQuality::High;
             }
@@ -433,11 +426,11 @@ impl Renderer<'_> {
             Arc::new(pixmap),
             quality,
             cur_transform * additional_transform,
+            Rect::new(0.0, 0.0, img_width as f64, img_height as f64),
         );
     }
 
-    fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine) {
-        let (width, height) = (pixmap.width(), pixmap.height());
+    fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine, bounds: Rect) {
         let image = Image {
             image: ImageSource::Pixmap(pixmap),
             sampler: ImageSampler {
@@ -450,8 +443,7 @@ impl Renderer<'_> {
 
         self.ctx.set_transform(transform);
         self.ctx.set_paint(image);
-        self.ctx
-            .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
+        self.ctx.fill_rect(&bounds);
     }
 
     /// The part of an image (`local`, in its pixels) that `transform` puts on the target, two
@@ -475,8 +467,8 @@ impl Renderer<'_> {
 
         let mut transform = props.transform;
         let (x, y) = x_y_advances(&transform);
-        let target_width = (x.length() * image.width() as f64).ceil() as u32;
-        let target_height = (y.length() * image.height() as f64).ceil() as u32;
+        let target_width = reduce::extent(image.width(), x.length()).ceil() as u32;
+        let target_height = reduce::extent(image.height(), y.length()).ceil() as u32;
         // A recording that can't keep the decoded image gives up before decoding it (a map's
         // 24765x29060 stencil is 720 MB, more than a list is kept to).
         let channels = if matches!(image, hayro_interpret::Image::Stencil(_)) { 1 } else { 4 };
@@ -656,6 +648,13 @@ impl Renderer<'_> {
                         };
                         let (sx, sy) = image.scale_factors();
                         transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
+                        if alpha.is_none() && !self.in_type3_glyph
+                            && let Some((pixmap, at, bounds)) = reduce::on_grid(&image, transform, night, self.global.level)
+                        {
+                            self.ctx.scale_bound();
+                            self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
+                            return;
+                        }
                         self.ctx.set_transform(transform);
                         let source = match image {
                             ImageData::Luma(gray) => RenderImageData::Luma(gray, night),

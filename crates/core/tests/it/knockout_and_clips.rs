@@ -263,3 +263,70 @@ fn an_image_drawn_again_keeps_its_soft_mask_at_each_size() {
         assert!(near(px(&b, x, y), [0; 3]), "outside the mask at ({x}, {y}): {:?}", px(&b, x, y));
     }
 }
+
+// A one-source-pixel diagram rule. At 300 dpi these placements cover exactly 480
+// columns / 792 rows. An extra resampled column or row splits the rule at the centre.
+#[test]
+fn image_reduction_at_fractional_display_scales_keeps_the_middle_rule() {
+    for (scale, w, h, matrix, line) in [
+        (1.25, 1600, 40, "384 0 0 8 -112 76", 801),
+        (1.5, 40, 2200, "8 0 0 528 76 -184", 1101),
+    ] {
+        let mut data = vec![255; w * h];
+        for i in 0..w.min(h) {
+            data[if w > h { i * w + line } else { line * w + i }] = 0;
+        }
+        let image = stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate true"), &data);
+        let doc = Document::from_bytes(page("/XObject << /Im 5 0 R >>", &format!("{matrix} cm /Im Do"), vec![image]), None).unwrap();
+        let b = doc.render(&RenderRequest::page(0, scale), &CancelToken::new()).unwrap();
+        let mid = (80.0 * scale) as usize;
+        let ink = 255 - b.data[4 * (mid * b.width as usize + mid)];
+        assert!(ink >= 70, "middle rule at {scale}x: {ink}");
+    }
+}
+
+#[test]
+fn image_reduction_preserves_fine_rules_at_fractional_origins_and_extents() {
+    for (width, x, line, interpolate, column) in [(32.0, 0.5, 63, true, 16), (31.22, 0.0, 82, false, 20)] {
+        let mut data = vec![255; 128 * 32 * 3];
+        for row in data.as_chunks_mut::<{ 128 * 3 }>().0 {
+            row[line * 3..line * 3 + 3].fill(0);
+        }
+        let image = stream(&format!("/Type /XObject /Subtype /Image /Width 128 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate {interpolate}"), &data);
+        let b = render(page("/XObject << /Im 5 0 R >>", &format!("{width} 0 0 8 {x} 40 cm /Im Do"), vec![image]));
+        // At the half-pixel origin the ink should be concentrated in one
+        // column. At the fractional width the rule straddles two columns.
+        let ink = u16::from(255 - px(&b, column, 44)[0]);
+        let ink = if interpolate { ink } else { ink + u16::from(255 - px(&b, column - 1, 44)[0]) };
+        assert!(ink >= 50, "rule in a {width}-pixel image: {ink}");
+    }
+}
+
+#[test]
+fn image_reduction_handles_bilevel_cmyk_and_masked_edges() {
+    let image = |dict: &str, data: &[u8]| stream(&format!("/Type /XObject /Subtype /Image /Width 32 /Height 32 {dict}"), data);
+    let gray = image("/ColorSpace /DeviceGray /BitsPerComponent 1", &[0, 0, 255, 255].repeat(32));
+    let cmyk = image("/ColorSpace /DeviceCMYK /BitsPerComponent 8", &[255, 0, 0, 0].repeat(1024));
+    // The transparent blue half must not leak into the half-opaque red.
+    let colors = [[255, 0, 0].repeat(16), [0, 0, 255].repeat(16)].concat().repeat(32);
+    let red = image("/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 8 0 R", &colors);
+    let mask = image("/ColorSpace /DeviceGray /BitsPerComponent 8", &[[128; 16], [0; 16]].concat().repeat(32));
+    let b = render(page(
+        "/XObject << /G 5 0 R /C 6 0 R /R 7 0 R >>",
+        "q 8 0 0 8 10.25 40 cm /G Do Q q 8 0 0 8 20.25 40 cm /C Do Q q 8 0 0 8 30.25 40 cm /R Do Q q 0 64 -64 0 140 40 cm /G Do Q",
+        vec![gray, cmyk, red, mask],
+    ));
+    assert_eq!(px(&b, 11, 44), [0; 3]);
+    assert_eq!(px(&b, 16, 44), [255; 3]);
+    let cyan = px(&b, 24, 44);
+    assert!(cyan[2] > cyan[0] && cyan[1] > cyan[0]);
+    assert!(near(px(&b, 32, 44), [255, 127, 127]));
+    assert_eq!(px(&b, 36, 44), [255; 3]);
+    for x in 30..38 {
+        let [r, g, b] = px(&b, x, 44);
+        assert_eq!(r, 255);
+        assert_eq!(g, b);
+    }
+    assert_eq!(px(&b, 100, 50), [0; 3]);
+    assert_eq!(px(&b, 100, 90), [255; 3]);
+}

@@ -48,6 +48,7 @@ mod mask;
 mod night;
 mod paint;
 mod path;
+mod reduce;
 mod tiling;
 
 type OutlineCache = FxHashMap<(u128, u32), Option<std::sync::Arc<BezPath>>>;
