@@ -32,6 +32,8 @@ assert!(matches!(iter.next(), Some(TypedInstruction::FillPathNonZero(_))));
 
 #[allow(missing_docs)]
 pub mod ops;
+#[cfg(feature = "unsafe")]
+pub mod stream;
 
 use crate::content::ops::TypedInstruction;
 use crate::object;
@@ -394,6 +396,55 @@ impl BinaryTracker {
     }
 }
 
+// A numeric path instruction need not pass through a stack of general
+// objects. Speculate on a copy: unusual numbers, comments, escaped names
+// and recovery from malformed operand counts all use the original parser.
+fn numeric<'a, 'b>(reader: &mut Reader<'a>) -> Option<TypedInstruction<'b, 'a>> {
+    let mut r = reader.clone();
+    r.skip_white_spaces();
+    let mut args = [Number::ZERO; 6];
+    let mut n = 0;
+    while matches!(r.peek_byte()?, b'0'..=b'9' | b'.' | b'-' | b'+') {
+        *args.get_mut(n)? = Number::read_simple(&mut r)?;
+        n += 1;
+        r.skip_white_spaces();
+    }
+    let op = r.read_byte()?;
+    let [x, y, a, b, c, d] = args;
+    if r.peek_byte().is_some_and(is_regular_character) {
+        let instruction = match (n, op, r.read_byte()?) {
+            (4, b'r', b'e') => ops::RectPath(x, y, a, b).into(),
+            (2, b'T', b'd') => ops::NextLine(x, y).into(),
+            (6, b'T', b'm') => ops::SetTextMatrix(x, y, a, b, c, d).into(),
+            (0, b'B', b'T') => ops::BeginText.into(),
+            (0, b'E', b'T') => ops::EndText.into(),
+            (3, b'r', b'g') => ops::NonStrokeColorDeviceRgb(x, y, a).into(),
+            _ => return None,
+        };
+        if is_regular_character(r.peek_byte()?) {
+            return None;
+        }
+        reader.jump(r.offset());
+        return Some(instruction);
+    }
+    if !is_white_space_character(r.peek_byte()?) {
+        return None;
+    }
+    let instruction = match (n, op) {
+        (2, b'm') => ops::MoveTo(x, y).into(),
+        (2, b'l') => ops::LineTo(x, y).into(),
+        (4, b'v') => ops::CubicStartTo(x, y, a, b).into(),
+        (4, b'y') => ops::CubicEndTo(x, y, a, b).into(),
+        (6, b'c') => ops::CubicTo(x, y, a, b, c, d).into(),
+        (0, b'h') => ops::ClosePath.into(),
+        (0, b'f') => ops::FillPathNonZero.into(),
+        (0, b'S') => ops::StrokePath.into(),
+        _ => return None,
+    };
+    reader.jump(r.offset());
+    Some(instruction)
+}
+
 /// An iterator over PDF content streams that provide access to the instructions
 /// in a typed fashion.
 #[derive(Clone)]
@@ -416,7 +467,148 @@ impl<'a> TypedIter<'a> {
     /// Return the next typed instruction.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
-        let op = self.untyped.next()?;
+        self.next_complete(true)
+    }
+
+    /// Position of the next instruction, including its leading whitespace.
+    #[inline]
+    pub fn offset(&self) -> usize {
+        self.untyped.reader.offset()
+    }
+
+    /// A positioned text object reusing the selected simple font. Fuse the
+    /// common sequence into a single read, leaving split instructions,
+    /// adjustments, multiple strings and font changes for normal dispatch.
+    pub fn positioned_text(&mut self, font: &[u8]) -> Option<(f32, [f64; 6], object::String<'a>)> {
+        fn token(r: &mut Reader<'_>, op: &[u8]) -> Option<()> {
+            r.skip_white_spaces();
+            r.forward_tag(op)?;
+            (!is_regular_character(r.peek_byte()?)).then_some(())
+        }
+        fn number(r: &mut Reader<'_>) -> Option<Number> {
+            r.skip_white_spaces();
+            Number::read_simple(r)
+        }
+
+        let mut r = self.untyped.reader.clone();
+        token(&mut r, b"BT")?;
+        r.skip_white_spaces();
+        if r.read_without_context::<Name<'_>>()?.as_ref() != font {
+            return None;
+        }
+        let size = number(&mut r)?.as_f32();
+        token(&mut r, b"Tf")?;
+        let a = number(&mut r)?.as_f64();
+        let b = number(&mut r)?.as_f64();
+        r.skip_white_spaces();
+        let matrix = if r.peek_byte() == Some(b'T') {
+            token(&mut r, b"Td")?;
+            [1., 0., 0., 1., a, b]
+        } else {
+            let mut m = [a, b, 0., 0., 0., 0.];
+            for v in &mut m[2..] {
+                *v = number(&mut r)?.as_f64();
+            }
+            token(&mut r, b"Tm")?;
+            m
+        };
+        r.skip_white_spaces();
+        let array = r.forward_tag(b"[").is_some();
+        r.skip_white_spaces();
+        let text = r.read_without_context::<object::String<'_>>()?;
+        if array {
+            r.skip_white_spaces();
+            r.forward_tag(b"]")?;
+            token(&mut r, b"TJ")?;
+        } else {
+            token(&mut r, b"Tj")?;
+        }
+        token(&mut r, b"ET")?;
+        self.untyped.reader.jump(r.offset());
+        Some((size, matrix, text))
+    }
+
+    /// Split a possible run at tentative stroke boundaries. These are
+    /// speculative: an S might be inside a string or a different operator.
+    /// Only a contiguous prefix accepted by `points` can be committed.
+    pub fn point_parts(&self, workers: usize) -> Vec<&'a [u8]> {
+        let r = &self.untyped.reader;
+        let mut rest = &r.data[r.offset..];
+        let mut parts = Vec::new();
+        let stride = rest.len().div_ceil(workers.max(1));
+        while rest.len() > stride {
+            let Some(pos) = rest[stride..].iter().position(|&b| b == b'S') else {
+                break;
+            };
+            let end = stride + pos + 1;
+            if end >= rest.len() {
+                break;
+            }
+            parts.push(&rest[..=end]);
+            rest = &rest[end..];
+        }
+        parts.push(rest);
+        parts
+    }
+
+    /// Advance past a prefix validated by a parallel reader.
+    pub fn advance(&mut self, bytes: usize) {
+        let r = &mut self.untyped.reader;
+        r.jump(r.offset().saturating_add(bytes).min(r.len()));
+    }
+
+    /// Read a run of independently stroked coincident line segments. Leave
+    /// the first different or incomplete instruction for normal dispatch.
+    #[inline]
+    pub fn points(&mut self, mut emit: impl FnMut(f64, f64)) -> usize {
+        fn pair(r: &mut Reader<'_>, op: u8) -> Option<(f64, f64)> {
+            r.skip_white_spaces();
+            let x = Number::read_simple(r)?.as_f64();
+            r.skip_white_spaces();
+            let y = Number::read_simple(r)?.as_f64();
+            r.skip_white_spaces();
+            (r.read_byte()? == op && is_white_space_character(r.peek_byte()?)).then_some((x, y))
+        }
+        let mut count = 0;
+        let mut r = self.untyped.reader.clone();
+        while let Some(p) = pair(&mut r, b'm') {
+            if pair(&mut r, b'l') != Some(p) {
+                break;
+            }
+            r.skip_white_spaces();
+            if r.read_byte() != Some(b'S') || !r.peek_byte().is_some_and(is_white_space_character) {
+                break;
+            }
+            self.untyped.reader.jump(r.offset());
+            count += 1;
+            emit(p.0, p.1);
+        }
+        count
+    }
+
+    /// A block boundary may bisect any operand, escape or operator. Commit
+    /// only instructions whose operator has a following delimiter.
+    pub fn next_complete(&mut self, last: bool) -> Option<TypedInstruction<'_, 'a>> {
+        let start = self.offset();
+        if !last && let Some(op) = numeric(&mut self.untyped.reader) {
+            return Some(op);
+        }
+        let u = &mut self.untyped;
+        u.stack.clear();
+        let op = read_instruction(&mut u.reader, &mut u.stack);
+        // BI without its terminating EI may leave the reader at ID, in
+        // the payload rather than at EOF. Never dispatch those bytes as
+        // content. The full decoder handles inline images and recovery.
+        if !last && (op.is_none() || u.reader.at_end() || op.as_deref() == Some(&b"BI"[..])) {
+            u.reader.jump(start);
+            return None;
+        }
+        u.operator = op;
+        let op = Instruction {
+            operands: &u.stack,
+            operator: u.operator.as_ref()?,
+        };
+
         // TODO: Explore whether dispatching can be made more efficient.
         match TypedInstruction::dispatch(&op) {
             Some(op) => Some(op),

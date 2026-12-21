@@ -29,6 +29,8 @@ pub(crate) mod path;
 pub(crate) mod stack;
 pub(crate) mod state;
 pub(crate) mod text;
+mod stream;
+pub use stream::{ContentStream, StreamDevice};
 
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
@@ -406,11 +408,34 @@ pub fn interpret<'a>(
 ) {
     let num_states = context.num_states();
     let ocg_scope = context.ocg_state.push_scope();
-    let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
+    let mut font_dict_cache = FxHashMap::default();
 
     context.save_state();
 
     while let Some(op) = ops.next() {
+        dispatch(op, resources, context, device, &mut font_dict_cache);
+    }
+
+    // A path object, including a pending `W` or `W*`, can't continue beyond the content
+    // stream it starts in.
+    context.path_mut().truncate(0);
+    *(context.clip_mut()) = None;
+
+    while context.num_states() > num_states {
+        context.restore_state(device);
+    }
+
+    // Whatever this stream left open, including an unclosed `BDC`, ends here.
+    context.ocg_state.pop_scope(ocg_scope);
+}
+
+fn dispatch<'a, 'b>(
+    op: TypedInstruction<'_, 'b>,
+    resources: &Resources<'a>,
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+    font_dict_cache: &mut FxHashMap<Name<'b>, Dict<'a>>,
+) {
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
             TypedInstruction::StrokeColorDeviceRgb(s) => {
@@ -863,7 +888,7 @@ pub fn interpret<'a>(
             }
             TypedInstruction::Shading(s) => {
                 if !context.ocg_state.is_visible() {
-                    continue;
+                    return;
                 }
 
                 let transfer_function = context.compositing().transfer_function.clone();
@@ -913,17 +938,4 @@ pub fn interpret<'a>(
             }
             _ => {}
         }
-    }
-
-    // A path object, including a pending `W` or `W*`, can't continue beyond the content
-    // stream it starts in.
-    context.path_mut().truncate(0);
-    *(context.clip_mut()) = None;
-
-    while context.num_states() > num_states {
-        context.restore_state(device);
-    }
-
-    // Whatever this stream left open, including an unclosed `BDC`, ends here.
-    context.ocg_state.pop_scope(ocg_scope);
 }

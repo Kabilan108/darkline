@@ -347,3 +347,118 @@ impl Renderer<'_> {
         }
     }
 }
+
+// Horizontal outline text repeats a small alphabet at one scale. Cache the
+// four possible bitmap phases next to the glyph, including a proven blank
+// result. A tiny outline can still cover a pixel: only skip it when the
+// actual glyph rasterizer produced zero alpha at the selected phase.
+pub(super) struct Stamp {
+    id: u128,
+    linear: [f64; 4],
+    bounds: Rect,
+    path: Arc<BezPath>,
+    hinted: bool,
+    phases: [Option<Option<std::sync::Weak<super::glyph_cache::CachedGlyph>>>; 4],
+}
+
+impl Stamp {
+    pub(super) fn prepare(renderer: &Renderer<'_>, glyph: &OutlineGlyph, id: u128, transform: Affine, slot: &mut Option<Self>) {
+        let [a, b, c, d, ..] = transform.as_coeffs();
+        let linear = [a, b, c, d];
+        if slot.as_ref().is_some_and(|s| s.id == id && s.linear == linear) {
+            return;
+        }
+        let (path, _, hinted) = renderer.fill_outline(glyph, id, transform, true);
+        let bounds = Affine::new([a, b, c, d, 0., 0.])
+            .transform_rect_bbox(path.control_box())
+            .inflate(1., 1.);
+        *slot = Some(Self {
+            id,
+            linear,
+            bounds,
+            path,
+            hinted,
+            phases: Default::default(),
+        });
+    }
+
+    pub(super) fn paint(
+        &mut self,
+        renderer: &Renderer<'_>,
+        pixels: &mut vello_cpu::Pixmap,
+        transform: Affine,
+        color: [u8; 4],
+    ) -> Option<()> {
+        let [a, b, c, d, e, f] = transform.as_coeffs();
+        let (w, h) = (usize::from(pixels.width()), usize::from(pixels.height()));
+        if self.bounds.x1 + e <= 0. || self.bounds.y1 + f <= 0. || self.bounds.x0 + e >= w as f64 || self.bounds.y0 + f >= h as f64
+        {
+            return Some(());
+        }
+        let steps = (e * 4.).round() as i64;
+        let phase = steps.rem_euclid(4) as usize;
+        // Leave ownership with the budgeted cache. A changing font or
+        // transform must not keep evicted bitmap data alive.
+        let cached = match &self.phases[phase] {
+            Some(Some(g)) => g.upgrade(),
+            Some(None) => return Some(()),
+            None => None,
+        };
+        let g = if let Some(g) = cached {
+            g
+        } else {
+            let limit = super::glyph_cache::glyph_budget().min(super::glyph_cache::REPLAYED_BYTES);
+            let placed = super::glyph_cache::place(
+                &mut renderer.global.glyph_cache.borrow_mut(),
+                self.id,
+                self.hinted,
+                &self.path,
+                Affine::new([a, b, c, d, phase as f64 / 4., 0.]),
+                limit,
+            )?;
+            let g = placed
+                .map(|p| p.0)
+                .filter(|g| g.pixmap().data_as_u8_slice().as_chunks::<4>().0.iter().any(|p| p[3] != 0));
+            self.phases[phase] = Some(g.as_ref().map(Arc::downgrade));
+            let Some(g) = g else {
+                return Some(());
+            };
+            g
+        };
+        renderer.global.guard.stream(g.bytes() / 4);
+        let rect = g.rect(steps.div_euclid(4) as i32, f.round() as i32);
+        let image = g.pixmap();
+        let pixels = pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
+        for (row, line) in image
+            .data_as_u8_slice()
+            .chunks_exact(usize::from(image.width()) * 4)
+            .enumerate()
+        {
+            let y = (rect.y0 as i64 + row as i64) as usize;
+            if y >= h {
+                continue;
+            }
+            for (col, src) in line.as_chunks::<4>().0.iter().enumerate() {
+                let x = (rect.x0 as i64 + col as i64) as usize;
+                if x < w && src[3] != 0 {
+                    super::sequential::over(&mut pixels[y * w + x], color, src[3]);
+                }
+            }
+        }
+        Some(())
+    }
+
+    // Uncached, horizontally stretched glyphs still use the same snapped
+    // baseline as the bitmap and the ordinary hinted-outline path.
+    pub(super) fn outline_transform(&self, transform: Affine) -> Affine {
+        let mut coeffs = transform.as_coeffs();
+        if self.hinted {
+            coeffs[5] = coeffs[5].round();
+        }
+        Affine::new(coeffs)
+    }
+
+    pub(super) fn outline(&self) -> &BezPath {
+        &self.path
+    }
+}
