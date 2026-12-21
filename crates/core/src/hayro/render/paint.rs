@@ -26,36 +26,46 @@ impl Renderer<'_> {
         AlphaColor::from_rgba8(r, g, b, a)
     }
 
+    fn shading_workers(&self) -> usize {
+        #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+        {
+            let workers = usize::from(self.ctx.render_settings().num_threads.max(1));
+            if workers > 1 { workers.min(std::thread::available_parallelism().map_or(1, usize::from)) } else { 1 }
+        }
+        #[cfg(not(all(feature = "threads", not(target_arch = "wasm32"))))]
+        { 1 }
+    }
+
     fn sampled_texture(&self, encoded: &EncodedShadingPattern, bbox: Rect) -> (Pixmap, Affine) {
         let (width, height) = texture_dimensions(bbox, 1.0);
         let len = width as usize * height as usize;
-        let workers = usize::from(self.ctx.render_settings().num_threads);
+        let workers = self.shading_workers();
         let theme = self.theme;
         let cancel = self.global.guard.cancel.as_ref();
         let (image, transform) = if matches!(encoded.shading_type, EncodedShadingType::FunctionBased(_)) {
             let (rows, dx, transform) = encoded.texture_rows(bbox, 1.0);
-            let rows: Vec<_> = rows.collect();
             let mut image = vec![AlphaColor::<Srgb>::TRANSPARENT.premultiply().to_rgba8(); len];
-            let band = rows.len().div_ceil(workers.max(1));
-            crate::par::scope(|scope| {
-                let mut bands = rows.chunks(band).zip(image.chunks_mut(band * width as usize));
-                let draw = |(rows, pixels): (&[Point], &mut [vello_cpu::color::PremulRgba8])| {
+            // Guarded calculators can take very different paths in adjacent
+            // bands. Assign rows as workers finish; row starts still advance
+            // in their original order and every worker owns disjoint pixels.
+            let queue = std::sync::Mutex::new(rows.zip(image.chunks_exact_mut(width as usize)));
+            use hayro_interpret::encode::ModularSpan;
+            let draw = || ModularSpan::with_kernel(
+                |span| fearless_simd::dispatch!(fearless_simd::Level::new(), _simd => span.eval()),
+                || {
                     let mut shade = theme.texture_mapper();
-                    for (&start, row) in rows.iter().zip(pixels.chunks_exact_mut(width as usize)) {
-                        if cancel.is_some_and(crate::CancelToken::is_cancelled) {
-                            break;
-                        }
+                    while !cancel.is_some_and(crate::CancelToken::is_cancelled) {
+                        let Some((start, row)) = queue.lock().unwrap().next() else { break };
                         let mut dst = row.iter_mut();
                         encoded.sample_row(start, dx, width as usize, |sample| {
                             *dst.next().unwrap() = shade(sample).premultiply().to_rgba8();
                         });
                     }
-                };
-                let first = bands.next().unwrap();
-                for part in bands {
-                    scope.spawn(move || draw(part));
-                }
-                draw(first);
+                },
+            );
+            crate::par::scope(|scope| {
+                for _ in 1..workers.min(height as usize) { scope.spawn(draw); }
+                draw();
             });
             (image, transform)
         } else {
@@ -116,7 +126,7 @@ impl Renderer<'_> {
                         const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
 
                         clip_path = s.shading.clip_path.clone();
-                        if let Some((pixmap, transform)) = mesh_texture(&s, bbox, self.theme) {
+                        if let Some((pixmap, transform)) = mesh_texture(&s, bbox, self.theme, self.shading_workers(), self.global.guard.cancel.as_ref()) {
                             paint_transform = path_transform.inverse() * transform;
                             PaintType::Image(Image {
                                 image: ImageSource::Pixmap(Arc::new(pixmap)),
@@ -228,25 +238,98 @@ const PATCH_STEP_PX: f64 = 3.0;
 /// screen needs, and pixels are written as triangles are rasterised. hayro's `encode` keeps every
 /// triangle of the mesh and a hash-map entry per device pixel it covers, whatever is drawn: a
 /// transit map's mesh took 1.1 GB at a quarter scale. `None` for other shadings.
-fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Option<(Pixmap, Affine)> {
+fn mesh_texture(
+    s: &ShadingPattern,
+    bbox: Rect,
+    theme: crate::PageTheme,
+    workers: usize,
+    cancel: Option<&crate::CancelToken>,
+) -> Option<(Pixmap, Affine)> {
     let function = match s.shading.shading_type.as_ref() {
-        ShadingType::TriangleMesh { function, .. } | ShadingType::LatticeMesh { function, .. } | ShadingType::CoonsPatchMesh { function, .. } | ShadingType::TensorProductPatchMesh { function, .. } => function,
+        ShadingType::TriangleMesh { function, .. }
+        | ShadingType::LatticeMesh { function, .. }
+        | ShadingType::CoonsPatchMesh { function, .. }
+        | ShadingType::TensorProductPatchMesh { function, .. } => function,
         _ => return None,
     };
     let (w, h) = texture_dimensions(bbox, 1.0);
     let space = &s.shading.color_space;
     // As hayro's `EncodedShadingPattern::sample`: opacity, then the transfer function.
-    let mut shade_pixel = theme.texture_mapper();
-    let mut finish = |c: HayroColor| {
-        let mut k = c.components();
-        k[3] *= s.opacity;
-        if let Some(tf) = &s.transfer_function {
-            k = tf.apply(&HayroColor::new(k)).components();
+    let mapper = || {
+        let mut shade_pixel = theme.texture_mapper();
+        move |c: HayroColor| {
+            let mut k = c.components();
+            k[3] *= s.opacity;
+            if let Some(tf) = &s.transfer_function {
+                k = tf.apply(&HayroColor::new(k)).components();
+            }
+            shade_pixel(k).premultiply().to_rgba8()
         }
-        shade_pixel(k).premultiply().to_rgba8()
     };
+    let mut finish = mapper();
     let background = finish(s.shading.background.as_ref().map_or(HayroColor::TRANSPARENT, |b| space.to_rgba(b, 1.0)));
     let mut px = vec![background; w as usize * h as usize];
+    let visible = |r: Rect| r.x1 >= bbox.x0 && r.x0 <= bbox.x1 && r.y1 >= bbox.y0 && r.y0 <= bbox.y1;
+    let m = s.matrix;
+    #[cfg(not(all(feature = "threads", target_has_atomic = "64", not(target_arch = "wasm32"))))]
+    let _ = workers;
+    #[cfg(all(feature = "threads", target_has_atomic = "64", not(target_arch = "wasm32")))]
+    if workers > 1
+        && let ShadingType::LatticeMesh { lattice, function: None } = s.shading.shading_type.as_ref()
+    {
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicU64, Ordering},
+            mpsc::sync_channel,
+        };
+        let budget = hayro_interpret::hayro_syntax::max_decoded_len().saturating_sub((w as usize * h as usize).saturating_mul(8));
+        let workers = workers.min(lattice.worker_bytes().map_or(0, |bytes| budget / bytes));
+        if workers > 1 {
+            // Source rows can fold back over each other. The greatest
+            // triangle ordinal wins even when workers finish out of
+            // order; use one extra word per texel, no per-worker images.
+            let packed: Vec<_> = (0..w as usize * h as usize).map(|_| AtomicU64::new(0)).collect();
+            let (send, recv) = sync_channel::<(u32, Arc<[u8]>, Arc<[u8]>)>(0);
+            let recv = Arc::new(Mutex::new(recv));
+            crate::par::scope(|scope| {
+                for _ in 1..workers {
+                    let recv = Arc::clone(&recv);
+                    let packed = &packed;
+                    scope.spawn(move || {
+                        let mut rows = Default::default();
+                        let mut finish = mapper();
+                        loop {
+                            let pair = recv.lock().unwrap().recv();
+                            let Ok((mut id, a, b)) = pair else { break };
+                            if cancel.is_some_and(crate::CancelToken::is_cancelled) {
+                                continue;
+                            }
+                            lattice.pair_triangles(m, [&a, &b], &mut rows, |a, b, c| {
+                                if visible(Rect::from_points(a.point, b.point).union_pt(c.point)) {
+                                    raster_triangle(bbox, w, h, (a.point, &a.colors), (b.point, &b.colors), (c.point, &c.colors), |index, comps| {
+                                        let rgba = finish(space.to_rgba(comps, 1.0));
+                                        let word = (u64::from(id) << 32) | u64::from(bytemuck::cast::<_, u32>(rgba));
+                                        packed[index].fetch_max(word, Ordering::Relaxed);
+                                    });
+                                }
+                                id += 1;
+                            });
+                        }
+                    });
+                }
+                drop(recv);
+                lattice.row_pairs(|first, a, b| !cancel.is_some_and(crate::CancelToken::is_cancelled) && send.send((first, a, b)).is_ok());
+                drop(send);
+            });
+            for (dst, src) in px.iter_mut().zip(packed) {
+                let word = src.into_inner();
+                if word != 0 {
+                    *dst = bytemuck::cast(word as u32);
+                }
+            }
+            return Some(mesh_pixmap(px, w, h, bbox));
+        }
+    }
     let mut out = [0.0f32; 16];
     let mut shade = |comps: &[f32]| match function {
         Some(f) => {
@@ -255,37 +338,13 @@ fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Opti
         }
         None => Some(finish(space.to_rgba(comps, 1.0))),
     };
-    let m = s.matrix;
-    let mut comps: ColorComponents = Default::default();
-    // One triangle, device points with their color components: pixels whose centres it covers.
     let mut fill = |a: (Point, &[f32]), b: (Point, &[f32]), c: (Point, &[f32])| {
-        let area = (b.0.x - a.0.x) * (c.0.y - a.0.y) - (b.0.y - a.0.y) * (c.0.x - a.0.x);
-        if area.abs() < 1e-9 {
-            return;
-        }
-        let x0 = (a.0.x.min(b.0.x).min(c.0.x) - bbox.x0).floor().max(0.0) as i64;
-        let x1 = ((a.0.x.max(b.0.x).max(c.0.x) - bbox.x0).ceil() as i64).min(w as i64);
-        let y0 = (a.0.y.min(b.0.y).min(c.0.y) - bbox.y0).floor().max(0.0) as i64;
-        let y1 = ((a.0.y.max(b.0.y).max(c.0.y) - bbox.y0).ceil() as i64).min(h as i64);
-        for y in y0..y1 {
-            let py = bbox.y0 + y as f64 + 0.5;
-            for x in x0..x1 {
-                let px_ = bbox.x0 + x as f64 + 0.5;
-                let wa = ((b.0.x - px_) * (c.0.y - py) - (b.0.y - py) * (c.0.x - px_)) / area;
-                let wb = ((c.0.x - px_) * (a.0.y - py) - (c.0.y - py) * (a.0.x - px_)) / area;
-                let wc = 1.0 - wa - wb;
-                if wa < 0.0 || wb < 0.0 || wc < 0.0 {
-                    continue;
-                }
-                comps.clear();
-                comps.extend(a.1.iter().zip(b.1).zip(c.1).map(|((&ca, &cb), &cc)| (wa * ca as f64 + wb * cb as f64 + wc * cc as f64) as f32));
-                if let Some(p) = shade(&comps) {
-                    px[y as usize * w as usize + x as usize] = p;
-                }
+        raster_triangle(bbox, w, h, a, b, c, |index, components| {
+            if let Some(p) = shade(components) {
+                px[index] = p;
             }
-        }
+        });
     };
-    let visible = |r: Rect| r.x1 >= bbox.x0 && r.x0 <= bbox.x1 && r.y1 >= bbox.y0 && r.y0 <= bbox.y1;
     // A patch (its unit square mapped to pattern space, and its colors at a unit point): cut
     // into a grid fine enough for its size on screen, then two triangles per cell.
     let mut patch = |control: &[Point], map: &dyn Fn(Point) -> Point, colors: &dyn Fn(Point) -> ColorComponents| {
@@ -320,7 +379,7 @@ fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Opti
         }
         ShadingType::LatticeMesh { lattice, .. } => {
             lattice.for_each_triangle(m, |a, b, c| {
-                if visible(Rect::from_points(a.point, b.point).union_pt(c.point)) {
+                if !cancel.is_some_and(crate::CancelToken::is_cancelled) && visible(Rect::from_points(a.point, b.point).union_pt(c.point)) {
                     fill((a.point, &a.colors), (b.point, &b.colors), (c.point, &c.colors));
                 }
             });
@@ -337,7 +396,44 @@ fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Opti
         }
         _ => return None,
     }
+    Some(mesh_pixmap(px, w, h, bbox))
+}
+
+fn mesh_pixmap(px: Vec<vello_cpu::color::PremulRgba8>, w: u32, h: u32, bbox: Rect) -> (Pixmap, Affine) {
     let transparent = px.iter().any(|p| p.a != 255);
-    let pixmap = Pixmap::from_parts(bytemuck::cast_vec(px), w as u16, h as u16, PixelMetadata { may_have_transparency: transparent, ..Default::default() });
-    Some((pixmap, Affine::translate((bbox.x0, bbox.y0))))
+    let pixmap =
+        Pixmap::from_parts(bytemuck::cast_vec(px), w as u16, h as u16, PixelMetadata { may_have_transparency: transparent, ..Default::default() });
+    (pixmap, Affine::translate((bbox.x0, bbox.y0)))
+}
+
+#[inline]
+fn raster_triangle(bbox: Rect, w: u32, h: u32, a: (Point, &[f32]), b: (Point, &[f32]), c: (Point, &[f32]), mut put: impl FnMut(usize, &[f32])) {
+    let area = (b.0.x - a.0.x) * (c.0.y - a.0.y) - (b.0.y - a.0.y) * (c.0.x - a.0.x);
+    if area.abs() < 1e-9 {
+        return;
+    }
+    let x0 = (a.0.x.min(b.0.x).min(c.0.x) - bbox.x0).floor().max(0.0) as i64;
+    let x1 = ((a.0.x.max(b.0.x).max(c.0.x) - bbox.x0).ceil() as i64).min(w as i64);
+    let y0 = (a.0.y.min(b.0.y).min(c.0.y) - bbox.y0).floor().max(0.0) as i64;
+    let y1 = ((a.0.y.max(b.0.y).max(c.0.y) - bbox.y0).ceil() as i64).min(h as i64);
+    for y in y0..y1 {
+        let py = bbox.y0 + y as f64 + 0.5;
+        for x in x0..x1 {
+            let px_ = bbox.x0 + x as f64 + 0.5;
+            let wa = ((b.0.x - px_) * (c.0.y - py) - (b.0.y - py) * (c.0.x - px_)) / area;
+            let wb = ((c.0.x - px_) * (a.0.y - py) - (c.0.y - py) * (a.0.x - px_)) / area;
+            let wc = 1.0 - wa - wb;
+            if wa < 0.0 || wb < 0.0 || wc < 0.0 {
+                continue;
+            }
+            let index = y as usize * w as usize + x as usize;
+            let mix = |ca: f32, cb: f32, cc: f32| (wa * ca as f64 + wb * cb as f64 + wc * cc as f64) as f32;
+            if let ([ar, ag, ab], [br, bg, bb], [cr, cg, cb]) = (a.1, b.1, c.1) {
+                put(index, &[mix(*ar, *br, *cr), mix(*ag, *bg, *cg), mix(*ab, *bb, *cb)]);
+            } else {
+                let comps: ColorComponents = a.1.iter().zip(b.1).zip(c.1).map(|((&ca, &cb), &cc)| mix(ca, cb, cc)).collect();
+                put(index, &comps);
+            }
+        }
+    }
 }

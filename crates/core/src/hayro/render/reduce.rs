@@ -96,16 +96,27 @@ pub(super) fn streamed(
                 ImageData::Rgb(i) => (&i.data, 3),
                 ImageData::Luma(i) => (&i.data, 1),
             };
+            // A radius-one kernel normally contributes to two scanlines.
+            // Widen the source once for both, keeping padded or clipped taps
+            // on the same path as a single nonzero kernel.
+            let mut pending: Option<(usize, u16)> = None;
             for i in first..y.starts.len() {
                 let Some(tap) = line.checked_sub(y.starts[i]) else { break };
-                if i - first == sums.len() {
+                let j = i - first;
+                if j == sums.len() {
                     sums.push(vec![128; src.len() + x.taps * channels + 1]);
                 }
                 let weight = y.weights[i * y.taps + tap];
-                if weight != 0 {
-                    let sum = &mut sums[i - first];
-                    fearless_simd::dispatch!(level, _simd => accumulate(sum, src, weight));
+                if weight == 0 { continue; }
+                if let Some((prev, w0)) = pending.take() {
+                    let (left, right) = sums.split_at_mut(j);
+                    fearless_simd::dispatch!(level, _simd => accumulate_pair(&mut left[prev], &mut right[0], src, w0, weight));
+                } else {
+                    pending = Some((j, weight));
                 }
+            }
+            if let Some((j, weight)) = pending {
+                fearless_simd::dispatch!(level, _simd => accumulate(&mut sums[j], src, weight));
             }
             line += 1;
             while first < y.starts.len() && (line == h as usize || line == y.starts[first] + y.taps) {
@@ -128,6 +139,14 @@ pub(super) fn streamed(
 fn accumulate(row: &mut [u16], src: &[u8], weight: u16) {
     for (sum, &v) in row.iter_mut().zip(src) {
         *sum += u16::from(v) * weight;
+    }
+}
+
+#[inline(always)]
+fn accumulate_pair(a: &mut [u16], b: &mut [u16], src: &[u8], w0: u16, w1: u16) {
+    for ((a, b), &v) in a.iter_mut().zip(b).zip(src) {
+        *a += u16::from(v) * w0;
+        *b += u16::from(v) * w1;
     }
 }
 

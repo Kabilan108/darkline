@@ -634,3 +634,73 @@ fn radial_pos(
         (None, None) => None,
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct Product {
+    pub(crate) a: u16,
+    pub(crate) b: u16,
+    pub(crate) add: u16,
+    pub(crate) dest: u16,
+    pub(crate) bias: f32,
+    pub(crate) divisor: f32,
+    pub(crate) reciprocal: f32,
+}
+
+impl Product {
+    #[inline(always)]
+    fn run(&self, regs: &mut [[f32; 128]]) {
+        let a = &regs[self.a as usize];
+        let b = &regs[self.b as usize];
+        let c = &regs[self.add as usize];
+        // n/d < 2^22: rounding the reciprocal and multiply introduces
+        // < 1/2 unit of absolute error. Rounding to nearest with the
+        // binary32 unit-spacing binade therefore gives floor or ceil.
+        // A single masked correction restores the nonnegative remainder.
+        regs[self.dest as usize] = std::array::from_fn(|i| {
+            let n = a[i] * b[i] + self.bias + c[i];
+            let q = (n * self.reciprocal + 8388608.0) - 8388608.0;
+            let r = n - q * self.divisor;
+            if r < 0.0 { r + self.divisor } else { r }
+        });
+    }
+}
+
+/// A packet of independently evaluated, range-checked integer expressions.
+/// Render backends can inline the entire packet into their native SIMD
+/// dispatch without requiring a target-specific build of the interpreter.
+pub struct ModularSpan<'a> {
+    pub(crate) terms: &'a [Product],
+    pub(crate) regs: &'a mut [[f32; 128]],
+}
+
+type Kernel = fn(ModularSpan<'_>);
+thread_local! {
+    static KERNEL: std::cell::Cell<Kernel> = const {std::cell::Cell::new(|span| span.eval())};
+}
+
+impl ModularSpan<'_> {
+    /// Install a vectorized evaluator for this worker only, restoring the
+    /// previous one on return or unwind.
+    pub fn with_kernel(kernel: Kernel, draw: impl FnOnce()) {
+        struct Restore(Kernel);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                KERNEL.set(self.0);
+            }
+        }
+        let _restore = Restore(KERNEL.replace(kernel));
+        draw();
+    }
+
+    pub(crate) fn dispatch(self) {
+        KERNEL.get()(self);
+    }
+
+    /// Evaluate using the CPU features enabled at the call site.
+    #[inline(always)]
+    pub fn eval(self) {
+        for term in self.terms {
+            term.run(self.regs);
+        }
+    }
+}
