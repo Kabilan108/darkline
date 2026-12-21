@@ -332,7 +332,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         // Option (Alt) held moves one pane of a synced split alone; a tap of Alt alone opens the
         // ≡ menu off macOS.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            let tapped = keymap::alt_tap(s, m, tx);
+            let tapped = keymap::alt_tap(s, m);
             if !split::alt(s, m.alt) && !tapped {
                 tx.live_only();
             }
@@ -351,7 +351,8 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             reader_log::flush();
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
-        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
+        .on_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            keymap::alt_focus(s, focused, tx);
             if focused {
                 app::reload_config(s);
                 default_app::focused(s);
@@ -463,7 +464,7 @@ pub fn run() {
         // ⌥ (Alt) held moves one pane of a synced split alone; a tap of Alt alone opens the ≡
         // menu off macOS.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            let tapped = keymap::alt_tap(s, m, tx);
+            let tapped = keymap::alt_tap(s, m);
             if !split::alt(s, m.alt) && !tapped {
                 tx.live_only();
             }
@@ -508,7 +509,8 @@ pub fn run() {
             reader_log::flush();
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
-        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
+        .on_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            keymap::alt_focus(s, focused, tx);
             if focused {
                 // The settings file again, if it was edited while the window was away.
                 app::reload_config(s);

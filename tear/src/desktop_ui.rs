@@ -262,6 +262,9 @@ pub struct Snap {
     pub popup: bool,
     pub ui: Option<Ui>,
     pub burger_menu: Option<BurgerMenuSnap>,
+    /// Alt+Tab and a tap of Alt (`Action::AltTab`): a menu was open before it, the ≡ menu after
+    /// Alt+Tab away, after coming back with Alt down, and after a tap of Alt alone.
+    pub alt_tab: Option<[bool; 4]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -429,6 +432,7 @@ fn snap(rt: &Runtime<App>) -> Snap {
         popup: s.popup.is_some() || s.own_menu.is_some() || s.custom.menu.is_some() || s.layout_open,
         ui: None,
         burger_menu: None,
+        alt_tab: None,
     }
 }
 
@@ -612,6 +616,8 @@ pub enum Action {
     ScriptCancel,
     Ui,
     BurgerMenu,
+    /// Alt+Tab away and back the way Windows reports it, then a tap of Alt alone (#561).
+    AltTab,
     Escape,
 }
 
@@ -959,6 +965,67 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
                 save_as_clickable,
                 edit_error: rt.state.edit.error.clone(),
             });
+            return Ok(out);
+        }
+        Action::AltTab => {
+            use reader_desktop::rune::{PhysicalInput, PhysicalKeyCode};
+            let (alt, none) = (Mods { alt: true, ..Mods::default() }, Mods::default());
+            let alt_key = |pressed: bool| PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: if pressed { alt } else { none }, pressed, repeat: false, text: None, consumed_mods: Default::default() };
+            let before = snap(rt).popup;
+            let focus = rt.core().focused_key().map(|k| k.to_string());
+            rt.window_focus(true);
+            rt.frame(FRAME);
+            // Away: Alt down, the switcher takes the Tab, Windows clears the modifiers, then the
+            // window hears it lost focus.
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.physical_with_fallback(alt_key(true), None);
+            rt.frame(FRAME);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.window_focus(false);
+            settle(rt);
+            let mut away = rt.state.own_menu.is_some();
+            // The same within one frame, the view waiting to be built: Rune queues the modifiers
+            // for the frame, after the window heard it lost focus.
+            rt.window_focus(true);
+            settle(rt);
+            rt.invalidate();
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.physical_with_fallback(alt_key(true), None);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.window_focus(false);
+            settle(rt);
+            away |= rt.state.own_menu.is_some();
+            // Back with Alt still down from the switcher, then its release.
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.window_focus(true);
+            rt.frame(FRAME);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.physical_with_fallback(alt_key(false), None);
+            settle(rt);
+            let back = rt.state.own_menu.is_some();
+            // A tap of Alt alone, in Windows' order: the ≡ menu, which Escape closes.
+            let mut tap = false;
+            if !before && !away && !back {
+                for pressed in [true, false] {
+                    rt.physical_with_fallback(PhysicalInput::Modifiers(if pressed { alt } else { none }), None);
+                    rt.physical_with_fallback(alt_key(pressed), None);
+                    rt.frame(FRAME);
+                }
+                settle(rt);
+                tap = rt.state.own_menu.is_some();
+                if tap {
+                    rt.key(KeyEvent { key: Key::Escape, mods: none });
+                    settle(rt);
+                }
+            }
+            // The keys back where they were, as the menu's button took them.
+            rt.update(|_, tx| match focus {
+                Some(k) => tx.focus(k, false),
+                None => tx.blur(),
+            });
+            settle(rt);
+            let mut out = snap(rt);
+            out.alt_tab = Some([before, away, back, tap]);
             return Ok(out);
         }
         Action::Escape => {
@@ -1414,7 +1481,7 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             None => m.lock_expect = Some(false),
         },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
-        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu => {}
+        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu | Action::AltTab => {}
     }
     resolve_panel(m);
     Ok(())
@@ -1634,6 +1701,18 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
             return Err(fail("ui/layers", format!("the first layer row is missing: find [{}]", unfold(&ui.find))));
         }
     }
+    // Alt+Tab away or back never opens the ≡ menu; a tap of Alt alone does, off macOS (#561).
+    if let (Action::AltTab, Some([false, away, back, tap])) = (a, s.alt_tab) {
+        if away || back {
+            return Err(fail("alt-tab/menu", format!("the ≡ menu opened on Alt+Tab (away {away}, back {back})")));
+        }
+        if tap == cfg!(target_os = "macos") {
+            return Err(fail("alt-tap/menu", format!("a tap of Alt alone: menu {tap}")));
+        }
+        if s.popup {
+            return Err(fail("alt-tap/close", "Escape left the ≡ menu open"));
+        }
+    }
     if let (Action::BurgerMenu, Some(bm)) = (a, &s.burger_menu) {
         let cmd_key = |id: &str| {
             reader_desktop::commands::all()
@@ -1795,6 +1874,7 @@ impl Test for DesktopUi {
         c.push(Choice::exact(Notes).weight(3));
         c.push(Choice::exact(Ui).weight(5));
         c.push(Choice::exact(BurgerMenu).weight(4));
+        c.push(Choice::exact(AltTab).weight(3));
         if active == Some(LAYERS) {
             c.push(Choice::exact(Panel { panel: 2 }).weight(5));
             if m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 1) {

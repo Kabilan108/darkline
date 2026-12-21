@@ -466,9 +466,11 @@ fn unband(b: f32, size: f32) -> f32 {
     b.signum() * (s * size / ((size - s) * 0.55) + SLACK)
 }
 
-/// Overlay scroll bar geometry constants.
+/// Overlay scroll bar geometry constants. Hovered or held, the thumb grows a third and takes
+/// `scrollbar_hot`: at 10 it read as a heavy capsule beside the slim resting one (#570). The
+/// pointer finds it by `BAR_STRIP`, not by its width.
 pub const BAR_W: f32 = 6.0;
-pub const BAR_W_HOT: f32 = 10.0;
+pub const BAR_W_HOT: f32 = 8.0;
 const BAR_INSET: f32 = 2.0;
 pub const BAR_STRIP: f32 = 14.0;
 pub const BAR_REVEAL: f32 = 20.0;
