@@ -25,8 +25,11 @@ fn certificate_inputs_reject_special_files() {
         let path = fifo.clone();
         let bytes = fs::read(&pem).unwrap();
         let writer = std::thread::spawn(move || {
-            let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
-            file.write_all(&bytes).unwrap();
+            // The writer only lets an open of the FIFO return; a reader that rejects the file and
+            // closes it early (broken pipe) is what the test wants, not a failure.
+            if let Ok(mut file) = fs::OpenOptions::new().write(true).open(path) {
+                let _ = file.write_all(&bytes);
+            }
         });
         let output = run(&args);
         // The rejecting implementation never opens the FIFO. Give the writer
@@ -51,8 +54,11 @@ fn certificate_inputs_reject_special_files() {
     let path = fifo.clone();
     let bytes = fs::read(&pem).unwrap();
     let writer = std::thread::spawn(move || {
-        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.write_all(&bytes).unwrap();
+        // The writer only lets an open of the FIFO return; a reader that rejects the file and
+        // closes it early (broken pipe) is what the test wants, not a failure.
+        if let Ok(mut file) = fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.write_all(&bytes);
+        }
     });
     // Construction reads the local root but never sends a timestamp request.
     let result = reader_ops::edit::certificate::TimestampServer::new(
