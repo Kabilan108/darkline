@@ -18,7 +18,8 @@ use reader_ops::inspect::{
 };
 use rune::time::Instant;
 use rune::{
-    Align, Color, El, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text,
+    Align, Color, El, Icon, IntersectionSpec, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col,
+    el, icon, row, text,
 };
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, SegmentedControl, TextInput,
@@ -44,8 +45,15 @@ const FIGURE_TILE: f32 = 72.0;
 const INSTANCE_PREVIEW: usize = 5;
 /// Rendered crop long side in pixels (2× the 72 pt tile, for sharp displays).
 const CROP_PX: f32 = 144.0;
-/// A cap on figure crops rendered in one check.
-const MAX_CROPS: usize = 64;
+/// How far beyond the Repair pane's scroll view, above and below, a figure's crop is rendered
+/// ahead: one dialog body (at most 440 pt, about four rows), so scrolling a screenful lands on
+/// finished previews.
+const CROP_LOOKAHEAD: f32 = 440.0;
+/// Bytes of crops kept for figures that have left the view, so scrolling back shows them at
+/// once; the one that left longest ago goes first. Crops near the view are kept whatever this
+/// says, so every figure shows its preview however long the list. A crop is at most 144×144 RGBA
+/// (81 KiB): 4 MiB keeps about fifty.
+const CROP_KEEP_BYTES: usize = 4 << 20;
 
 /// A warning triangle with an exclamation mark; not in the theme's icon set at 16 pt.
 pub static TRIANGLE_EXCLAMATION: Icon = Icon {
@@ -67,9 +75,162 @@ struct CropData {
     rgba: Vec<u8>,
 }
 
+/// Where a figure's preview comes from: its place in the report, its 0-based page and its box in
+/// displayed page space (none: the whole page).
+#[derive(Clone)]
+struct CropPlan {
+    order: usize,
+    page: usize,
+    rect: Option<[f32; 4]>,
+}
+
 struct Checked {
     report: StandardsReport,
-    crops: HashMap<String, CropData>,
+    plans: HashMap<String, CropPlan>,
+}
+
+struct CropMsg {
+    seq: u64,
+    key: String,
+    crop: Option<CropData>,
+}
+
+struct Held {
+    px: Pixels,
+    w: f32,
+    h: f32,
+    bytes: usize,
+    /// When the figure was last near the view (or rendered).
+    used: u64,
+}
+
+/// Figure previews, rendered one at a time as their tiles near the Repair pane's view (those on
+/// screen first) and dropped, the one that left the view longest ago first, once those away from
+/// it pass `CROP_KEEP_BYTES`.
+#[derive(Default)]
+struct Crops {
+    held: HashMap<String, Held>,
+    /// Figures whose tile is on screen.
+    shown: HashSet<String>,
+    /// Figures whose tile is within `CROP_LOOKAHEAD` of the view.
+    near: HashSet<String>,
+    /// Figures whose crop couldn't be rendered, not tried again for this report.
+    failed: HashSet<String>,
+    tick: u64,
+}
+
+impl Crops {
+    fn get(&self, key: &str) -> Option<(&Pixels, f32, f32)> {
+        self.held.get(key).map(|h| (&h.px, h.w, h.h))
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.tick += 1;
+        if let Some(h) = self.held.get_mut(key) {
+            h.used = self.tick;
+        }
+    }
+
+    fn set_shown(&mut self, key: &str, on: bool) {
+        if on {
+            self.shown.insert(key.to_string());
+        } else {
+            self.shown.remove(key);
+            if !self.in_view(key) {
+                self.touch(key);
+                self.evict();
+            }
+        }
+    }
+
+    fn set_near(&mut self, key: &str, on: bool) {
+        if on {
+            self.near.insert(key.to_string());
+        } else {
+            self.near.remove(key);
+            self.shown.remove(key);
+        }
+        self.touch(key);
+        if !on {
+            self.evict();
+        }
+    }
+
+    /// Every tile left the view (the pane or the dialog closed).
+    fn leave_all(&mut self) {
+        let left: Vec<String> = self.near.drain().chain(self.shown.drain()).collect();
+        for key in left {
+            self.touch(&key);
+        }
+        self.evict();
+    }
+
+    /// The figure to render next: one on screen, else one near it, earliest in the report.
+    fn next(&self, plans: &HashMap<String, CropPlan>) -> Option<String> {
+        let wanted = |set: &HashSet<String>| {
+            set.iter()
+                .filter(|k| !self.held.contains_key(*k) && !self.failed.contains(*k))
+                .filter_map(|k| plans.get(k).map(|p| (p.order, k)))
+                .min()
+                .map(|(_, k)| k.clone())
+        };
+        wanted(&self.shown).or_else(|| wanted(&self.near))
+    }
+
+    fn insert(&mut self, key: String, c: CropData) {
+        self.tick += 1;
+        let bytes = c.rgba.len();
+        let (w, h) = (c.width as f32, c.height as f32);
+        let px = Pixels::from_rgba(c.width, c.height, c.rgba);
+        let used = self.tick;
+        self.held.insert(key, Held { px, w, h, bytes, used });
+        self.evict();
+    }
+
+    /// Whether figure `key`'s tile is on screen or near it.
+    fn in_view(&self, key: &str) -> bool {
+        self.near.contains(key) || self.shown.contains(key)
+    }
+
+    /// Bytes held for figures away from the view.
+    fn away_bytes(&self) -> usize {
+        self.held
+            .iter()
+            .filter(|(k, _)| !self.in_view(k))
+            .map(|(_, h)| h.bytes)
+            .sum()
+    }
+
+    fn evict(&mut self) {
+        let mut away = self.away_bytes();
+        while away > CROP_KEEP_BYTES {
+            let Some(oldest) = self
+                .held
+                .iter()
+                .filter(|(k, _)| !self.in_view(k))
+                .min_by_key(|(_, h)| h.used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(h) = self.held.remove(&oldest) {
+                away -= h.bytes;
+            }
+        }
+    }
+
+    fn retain(&mut self, keys: &HashSet<String>) {
+        self.held.retain(|k, _| keys.contains(k));
+        self.failed.retain(|k| keys.contains(k));
+        // A figure that left the report took its tile with it.
+        self.shown.retain(|k| keys.contains(k));
+        self.near.retain(|k| keys.contains(k));
+    }
+
+    fn clear(&mut self) {
+        self.held.clear();
+        self.failed.clear();
+    }
 }
 
 struct CheckMsg {
@@ -111,8 +272,14 @@ pub struct State {
     pub lang: TextEdit,
     pub figure_alts: HashMap<String, TextEdit>,
     pub figure_decorative: HashSet<String>,
-    /// 72×72 white-paper crops by figure key: pixels and their natural pixel size.
-    pub figure_crops: HashMap<String, (Pixels, f32, f32)>,
+    /// White-paper previews by figure key, and where each comes from for the report `plans_key`.
+    crops: Crops,
+    plans: HashMap<String, CropPlan>,
+    plans_key: Option<(u64, u64)>,
+    /// The crop being rendered: its sequence number, figure key and cancel token.
+    crop_job: Option<(u64, String, CancelToken)>,
+    crop_rx: Option<Receiver<CropMsg>>,
+    crop_seq: u64,
     pub error: Option<String>,
     pub done_pill: Option<(String, Instant)>,
     pub jump_pill: Option<(String, Instant)>,
@@ -144,7 +311,12 @@ impl Default for State {
             lang: TextEdit::default(),
             figure_alts: HashMap::new(),
             figure_decorative: HashSet::new(),
-            figure_crops: HashMap::new(),
+            crops: Crops::default(),
+            plans: HashMap::new(),
+            plans_key: None,
+            crop_job: None,
+            crop_rx: None,
+            crop_seq: 0,
             error: None,
             done_pill: None,
             jump_pill: None,
@@ -192,6 +364,8 @@ pub fn open(s: &mut App, pane: Pane, tx: &mut Tx) {
 pub fn close(s: &mut App) {
     let st = &mut s.edit.a11y;
     st.open = false;
+    st.crops.leave_all();
+    cancel_crop(st);
 }
 
 /// Start a background check when no report is cached for the active tab's current state.
@@ -258,17 +432,21 @@ fn run_check(
     if cancel.is_cancelled() {
         return Err("cancelled".to_string());
     }
-    let crops = render_crops(doc, &insp, &report.figures_missing_alt, cancel);
-    Ok(Checked { report, crops })
+    let plans = report
+        .figures_missing_alt
+        .iter()
+        .enumerate()
+        .map(|(order, f)| {
+            let page = f.page.saturating_sub(1);
+            let rect = f.bbox.and_then(|b| bbox_to_page(&insp, page, b));
+            (figure_key(f), CropPlan { order, page, rect })
+        })
+        .collect();
+    Ok(Checked { report, plans })
 }
 
 fn figure_key(f: &FigureMissingAlt) -> String {
     format!("{}:{}", f.page, f.index)
-}
-
-fn crop_pixels(c: CropData) -> (Pixels, f32, f32) {
-    let (w, h) = (c.width as f32, c.height as f32);
-    (Pixels::from_rgba(c.width, c.height, c.rgba), w, h)
 }
 
 /// Transform a PDF user-space BBox into displayed page space via `PageGeom::to_page`,
@@ -308,66 +486,140 @@ fn bbox_to_page(insp: &Inspector, page: usize, bbox: [f32; 4]) -> Option<[f32; 4
     Some([x0 as f32, y0 as f32, x1 as f32, y1 as f32])
 }
 
-/// Render each missing figure's page crop (or its whole page without a usable box) on white
-/// paper, long side at most 144 px.
-fn render_crops(
-    doc: &Document,
-    insp: &Inspector,
-    figures: &[FigureMissingAlt],
-    cancel: &CancelToken,
-) -> HashMap<String, CropData> {
-    let mut out = HashMap::new();
-    for f in figures.iter().take(MAX_CROPS) {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let page = f.page.saturating_sub(1);
-        if page >= doc.page_count() {
-            continue;
-        }
-        let size = doc
-            .page_size(page)
-            .ok()
-            .filter(|sz| sz.w.is_finite() && sz.h.is_finite() && sz.w >= 2.0 && sz.h >= 2.0);
-        let mut rendered = None;
-        if let (Some(bbox), Some(sz)) = (f.bbox, size)
-            && let Some([mut x0, mut y0, mut x1, mut y1]) = bbox_to_page(insp, page, bbox)
-        {
-            let max_x0 = (sz.w - 1.0).max(0.0);
-            let max_y0 = (sz.h - 1.0).max(0.0);
-            x0 = x0.clamp(0.0, max_x0);
-            x1 = x1.clamp((x0 + 1.0).min(sz.w), sz.w);
-            y0 = y0.clamp(0.0, max_y0);
-            y1 = y1.clamp((y0 + 1.0).min(sz.h), sz.h);
-            let (rw, rh) = ((x1 - x0).max(4.0), (y1 - y0).max(4.0));
-            let scale = (CROP_PX / rw.max(rh)).clamp(0.05, 8.0);
-            let px = |v: f32| (v * scale).round().max(0.0) as u32;
-            let mut req = RenderRequest::page(page, scale).region(PixelRect::new(
-                px(x0),
-                px(y0),
-                px(rw).max(1),
-                px(rh).max(1),
-            ));
-            req.background = [255, 255, 255, 255];
-            if let Ok(bmp) = doc.render(&req, cancel) {
-                rendered = Some(CropData { width: bmp.width, height: bmp.height, rgba: bmp.data });
-            }
-        }
-        if rendered.is_none()
-            && let Some(sz) = size
-        {
-            let scale = (CROP_PX / sz.w.max(sz.h).max(1.0)).clamp(0.02, 4.0);
-            let mut req = RenderRequest::page(page, scale);
-            req.background = [255, 255, 255, 255];
-            if let Ok(bmp) = doc.render(&req, cancel) {
-                rendered = Some(CropData { width: bmp.width, height: bmp.height, rgba: bmp.data });
-            }
-        }
-        if let Some(c) = rendered {
-            out.insert(figure_key(f), c);
+/// Render a missing figure's page crop (or its whole page without a usable box) on white paper,
+/// long side at most 144 px.
+fn render_crop(doc: &Document, plan: &CropPlan, cancel: &CancelToken) -> Option<CropData> {
+    let page = plan.page;
+    if page >= doc.page_count() || cancel.is_cancelled() {
+        return None;
+    }
+    let size = doc
+        .page_size(page)
+        .ok()
+        .filter(|sz| sz.w.is_finite() && sz.h.is_finite() && sz.w >= 2.0 && sz.h >= 2.0);
+    let mut rendered = None;
+    if let (Some([mut x0, mut y0, mut x1, mut y1]), Some(sz)) = (plan.rect, size) {
+        let max_x0 = (sz.w - 1.0).max(0.0);
+        let max_y0 = (sz.h - 1.0).max(0.0);
+        x0 = x0.clamp(0.0, max_x0);
+        x1 = x1.clamp((x0 + 1.0).min(sz.w), sz.w);
+        y0 = y0.clamp(0.0, max_y0);
+        y1 = y1.clamp((y0 + 1.0).min(sz.h), sz.h);
+        let (rw, rh) = ((x1 - x0).max(4.0), (y1 - y0).max(4.0));
+        let scale = (CROP_PX / rw.max(rh)).clamp(0.05, 8.0);
+        let px = |v: f32| (v * scale).round().max(0.0) as u32;
+        let mut req = RenderRequest::page(page, scale).region(PixelRect::new(
+            px(x0),
+            px(y0),
+            px(rw).max(1),
+            px(rh).max(1),
+        ));
+        req.background = [255, 255, 255, 255];
+        if let Ok(bmp) = doc.render(&req, cancel) {
+            rendered = Some(CropData { width: bmp.width, height: bmp.height, rgba: bmp.data });
         }
     }
-    out
+    if rendered.is_none()
+        && let Some(sz) = size
+    {
+        let scale = (CROP_PX / sz.w.max(sz.h).max(1.0)).clamp(0.02, 4.0);
+        let mut req = RenderRequest::page(page, scale);
+        req.background = [255, 255, 255, 255];
+        if let Ok(bmp) = doc.render(&req, cancel) {
+            rendered = Some(CropData { width: bmp.width, height: bmp.height, rgba: bmp.data });
+        }
+    }
+    rendered
+}
+
+fn cancel_crop(st: &mut State) {
+    if let Some((_, _, cancel)) = st.crop_job.take() {
+        cancel.cancel();
+    }
+    st.crop_rx = None;
+}
+
+/// A figure tile came on or left the screen (`shown`), or came within or left
+/// `CROP_LOOKAHEAD` of it (`near`): render what is now wanted, and stop a crop no longer near.
+fn figure_seen(s: &mut App, key: &str, shown: Option<bool>, near: Option<bool>) {
+    let st = &mut s.edit.a11y;
+    if let Some(on) = near {
+        st.crops.set_near(key, on);
+    }
+    if let Some(on) = shown {
+        st.crops.set_shown(key, on);
+    }
+    if st.crop_job.as_ref().is_some_and(|(_, k, _)| !st.crops.in_view(k)) {
+        cancel_crop(st);
+    }
+    pump_crops(s);
+}
+
+/// Start rendering the next wanted crop, one at a time, when none is running.
+fn pump_crops(s: &mut App) {
+    if s.edit.a11y.crop_job.is_some() {
+        return;
+    }
+    let Some(key) = current_key(s) else { return };
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return };
+    let st = &mut s.edit.a11y;
+    if !st.open || st.pane != Pane::Repair || st.plans_key != Some(key) {
+        return;
+    }
+    let Some(figure) = st.crops.next(&st.plans) else { return };
+    let Some(plan) = st.plans.get(&figure).cloned() else { return };
+    let cancel = CancelToken::new();
+    let (send, rx) = channel();
+    st.crop_seq = st.crop_seq.wrapping_add(1);
+    let seq = st.crop_seq;
+    let job_key = figure.clone();
+    let job_cancel = cancel.clone();
+    let spawned = crate::background::spawn("accessibility-crop", move || {
+        reader_core::memtag::set(reader_core::memtag::Tag::Render);
+        let crop = render_crop(&doc, &plan, &job_cancel);
+        let crop = if job_cancel.is_cancelled() { None } else { crop };
+        let _ = send.send(CropMsg { seq, key: job_key, crop });
+        crate::boot::wake();
+    });
+    match spawned {
+        Ok(()) => {
+            st.crop_job = Some((seq, figure, cancel));
+            st.crop_rx = Some(rx);
+        }
+        Err(e) => tracing::warn!("accessibility crop: {e}"),
+    }
+}
+
+/// Take a finished crop. True when one landed.
+fn poll_crops(s: &mut App) -> bool {
+    let Some(msg) = s.edit.a11y.crop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        return false;
+    };
+    let key = current_key(s);
+    let st = &mut s.edit.a11y;
+    if st.crop_job.as_ref().map(|(seq, _, _)| *seq) != Some(msg.seq) {
+        return false;
+    }
+    let Some((_, _, cancel)) = st.crop_job.take() else { return false };
+    st.crop_rx = None;
+    let landed = match msg.crop {
+        Some(c) if st.plans_key.is_some() && st.plans_key == key => {
+            st.crops.insert(msg.key, c);
+            true
+        }
+        None if !cancel.is_cancelled() => {
+            st.crops.failed.insert(msg.key);
+            false
+        }
+        _ => false,
+    };
+    pump_crops(s);
+    landed
+}
+
+/// Whether figure `key`'s preview is rendered and held.
+pub fn has_figure_preview(s: &App, key: &str) -> bool {
+    s.edit.a11y.crops.get(key).is_some()
 }
 
 /// Clear post-repair UI markers as soon as the active tab or its edit state mark moves away from
@@ -407,7 +659,9 @@ fn sync_draft(s: &mut App) {
         st.lang = TextEdit::new(valid_lang);
         st.figure_alts.clear();
         st.figure_decorative.clear();
-        st.figure_crops.clear();
+        st.crops.leave_all();
+        st.crops.clear();
+        cancel_crop(st);
         st.error = None;
         st.expanded.clear();
         st.show_all.clear();
@@ -437,7 +691,7 @@ fn sync_draft(s: &mut App) {
         st.figure_alts.entry(k.clone()).or_insert_with(|| TextEdit::new(""));
     }
     st.figure_decorative.retain(|k| keys.contains(k));
-    st.figure_crops.retain(|k, _| keys.contains(k));
+    st.crops.retain(&keys);
 }
 
 /// Poll the background check, its result and expiring hint pills. True when the view changed.
@@ -511,13 +765,20 @@ pub fn poll(s: &mut App) -> bool {
                         let st = &mut s.edit.a11y;
                         st.check_failed = false;
                         st.cached = Some((msg.key.0, msg.key.1, checked.report));
+                        // The edit behind a new report may have moved, turned or replaced what a
+                        // figure key shows (a page deleted before it), so its crops go with the
+                        // last report's plans, and any crop under way.
+                        if st.plans_key != Some(msg.key) {
+                            st.crops.clear();
+                        }
+                        st.plans = checked.plans;
+                        st.plans_key = Some(msg.key);
+                        cancel_crop(st);
                     }
                     sync_draft(s);
                     let st = &mut s.edit.a11y;
-                    st.figure_crops.retain(|k, _| keys.contains(k));
-                    for (k, c) in checked.crops {
-                        st.figure_crops.insert(k, crop_pixels(c));
-                    }
+                    st.crops.retain(&keys);
+                    pump_crops(s);
                 }
             }
             Err(e) => {
@@ -530,6 +791,17 @@ pub fn poll(s: &mut App) -> bool {
             }
         }
     }
+    if !(s.edit.a11y.open && s.edit.a11y.pane == Pane::Repair)
+        && (s.edit.a11y.crop_job.is_some()
+            || !s.edit.a11y.crops.near.is_empty()
+            || !s.edit.a11y.crops.shown.is_empty())
+    {
+        // The Repair pane's tiles are gone, so none is in view.
+        let st = &mut s.edit.a11y;
+        st.crops.leave_all();
+        cancel_crop(st);
+    }
+    changed |= poll_crops(s);
     let now = Instant::now();
     let st = &mut s.edit.a11y;
     if st.done_pill.as_ref().is_some_and(|(_, at)| now >= *at + PILL_LIFE) {
@@ -1505,15 +1777,34 @@ fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &Text
     let label = t::a11y_figure_label(f.page as u64, f.display_index.max(1) as u64);
     let decorative = st.figure_decorative.contains(key);
     let alt_text = alt_edit.text.trim().to_string();
+    // The tile asks for its crop as it nears the pane's view and lets it go as it leaves, so a
+    // list of any length renders only the previews around what's on screen.
+    let (shown_key, near_key) = (key.to_string(), key.to_string());
+    // Keyed by tab too: another tab's figure of the same key mounts a tile of its own, which
+    // reports where it is afresh.
+    let tab = st.draft_tab.unwrap_or_default();
     let mut tile = el()
-        .key(format!("a11y-tile-{key}"))
+        .key(format!("a11y-tile-{tab}-{key}"))
         .size(FIGURE_TILE, FIGURE_TILE)
         .radius(6.0)
         .fill(Color::WHITE)
         .border(1.0, c.border_base)
         .clip_soft(0.0)
-        .center();
-    if let Some((px, w, h)) = st.figure_crops.get(key) {
+        .center()
+        .on_visible(move |s: &mut App, on: bool, tx: &mut Tx| {
+            figure_seen(s, &shown_key, Some(on), None);
+            tx.live_only();
+        })
+        .on_intersection(
+            IntersectionSpec::new()
+                .root("a11y-repair-body")
+                .root_margin([CROP_LOOKAHEAD, 0.0, CROP_LOOKAHEAD, 0.0]),
+            move |s: &mut App, e, tx: &mut Tx| {
+                figure_seen(s, &near_key, None, Some(e.is_intersecting));
+                tx.live_only();
+            },
+        );
+    if let Some((px, w, h)) = st.crops.get(key) {
         let side = FIGURE_TILE;
         let scale = (side / w.max(1.0)).min(side / h.max(1.0));
         tile = tile.child(
@@ -2230,5 +2521,187 @@ mod tests {
         };
         assert_eq!(auto_check_count(&titled, true), auto_ids.len() + 1);
         assert!(auto_changes(&titled).contains(&t::a11y_chg_xmp().to_string()));
+    }
+
+    /// A tagged PDF with `n` figures missing /Alt, ten to a page, each with a Layout /BBox over
+    /// the grey square its marked content paints (a full 144×144 crop).
+    fn figures_pdf(n: usize) -> Vec<u8> {
+        const PER_PAGE: usize = 10;
+        let pages = n.div_ceil(PER_PAGE).max(1);
+        // 1 catalog, 2 page tree, then the pages, their contents, the tree root, <Document> and
+        // the figures.
+        let page_obj = |p: usize| 3 + p;
+        let content_obj = |p: usize| 3 + pages + p;
+        let root_obj = 3 + 2 * pages;
+        let doc_obj = root_obj + 1;
+        let fig_obj = |i: usize| doc_obj + 1 + i;
+        let fig_box = |i: usize| {
+            let y1 = 1660.0 - 165.0 * (i % PER_PAGE) as f32;
+            [40.0, y1 - 150.0, 190.0, y1]
+        };
+        let refs = |objs: &mut dyn Iterator<Item = usize>| {
+            objs.map(|o| format!("{o} 0 R")).collect::<Vec<_>>().join(" ")
+        };
+        let mut objs: Vec<Vec<u8>> = vec![
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot {root_obj} 0 R >>"
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {pages} /MediaBox [0 0 300 1700] >>",
+                refs(&mut (0..pages).map(page_obj))
+            )
+            .into_bytes(),
+        ];
+        for p in 0..pages {
+            objs.push(
+                format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", content_obj(p))
+                    .into_bytes(),
+            );
+        }
+        for p in 0..pages {
+            let mut body = String::new();
+            for i in (p * PER_PAGE)..((p + 1) * PER_PAGE).min(n) {
+                let [x0, y0, x1, y1] = fig_box(i);
+                body.push_str(&format!(
+                    "/Figure << /MCID {} >> BDC 0.5 g {x0} {y0} {} {} re f EMC\n",
+                    i % PER_PAGE,
+                    x1 - x0,
+                    y1 - y0
+                ));
+            }
+            let mut s = format!("<< /Length {} >>\nstream\n", body.len()).into_bytes();
+            s.extend_from_slice(body.as_bytes());
+            s.extend_from_slice(b"\nendstream");
+            objs.push(s);
+        }
+        objs.push(format!("<< /Type /StructTreeRoot /K [{doc_obj} 0 R] >>").into_bytes());
+        objs.push(
+            format!(
+                "<< /Type /StructElem /S /Document /P {root_obj} 0 R /K [{}] >>",
+                refs(&mut (0..n).map(fig_obj))
+            )
+            .into_bytes(),
+        );
+        for i in 0..n {
+            let [x0, y0, x1, y1] = fig_box(i);
+            objs.push(
+                format!(
+                    "<< /Type /StructElem /S /Figure /P {doc_obj} 0 R /Pg {} 0 R /K {} /A << /O /Layout /BBox [{x0} {y0} {x1} {y1}] >> >>",
+                    page_obj(i / PER_PAGE),
+                    i % PER_PAGE
+                )
+                .into_bytes(),
+            );
+        }
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::with_capacity(objs.len());
+        for (i, body) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let x = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes(),
+        );
+        for o in offs {
+            out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// Scroll the Repair pane so figures \`window\` are near the view, the middle one on screen, as
+    /// their tiles report it; render what that asks for, as the crop jobs would, in that order.
+    /// The figures rendered, in order.
+    fn scroll_to(
+        crops: &mut Crops,
+        plans: &HashMap<String, CropPlan>,
+        doc: &Document,
+        keys: &[String],
+        window: std::ops::Range<usize>,
+    ) -> Vec<String> {
+        for k in keys {
+            if !window.contains(&plans[k].order) && crops.near.contains(k) {
+                crops.set_near(k, false);
+            }
+        }
+        for k in &keys[window.clone()] {
+            crops.set_near(k, true);
+        }
+        let mid = &keys[window.start + window.len() / 2];
+        crops.set_shown(mid, true);
+        let mut rendered = Vec::new();
+        while let Some(k) = crops.next(plans) {
+            let crop = render_crop(doc, &plans[&k], &CancelToken::new()).expect("crop renders");
+            assert!(crop.width > 0 && crop.height > 0 && crop.width.max(crop.height) <= 144);
+            assert_eq!(crop.rgba.len(), (crop.width * crop.height * 4) as usize);
+            crops.insert(k.clone(), crop);
+            rendered.push(k);
+        }
+        crops.set_shown(mid, false);
+        rendered
+    }
+
+    fn checked_figures(n: usize) -> (Document, Vec<String>, HashMap<String, CropPlan>) {
+        let doc = Document::from_bytes(figures_pdf(n), None).expect("open");
+        let checked =
+            run_check(&doc, Path::new("figures.pdf"), None, &CancelToken::new()).expect("check");
+        let keys: Vec<String> = checked.report.figures_missing_alt.iter().map(figure_key).collect();
+        assert_eq!(keys.len(), n);
+        assert_eq!(checked.plans.len(), n, "every figure has a crop plan");
+        (doc, keys, checked.plans)
+    }
+
+    /// Figure previews stopped at the 64th figure: a longer document showed placeholders for
+    /// the rest however far the list was scrolled.
+    #[test]
+    fn figures_past_the_64th_get_previews_as_they_near_the_view() {
+        let (doc, keys, plans) = checked_figures(90);
+        let mut crops = Crops::default();
+        for start in (0..90).step_by(6) {
+            let window = start..(start + 8).min(90);
+            let rendered = scroll_to(&mut crops, &plans, &doc, &keys, window.clone());
+            // The tile on screen comes first, then the rest near it.
+            if let Some(first) = rendered.first() {
+                assert_eq!(first, &keys[window.start + window.len() / 2]);
+            }
+            for k in &keys[window] {
+                assert!(crops.get(k).is_some(), "figure {k} has no preview near the view");
+            }
+        }
+        for k in &keys[64..] {
+            assert!(crops.held.contains_key(k), "figure {k} past the 64th never rendered");
+        }
+    }
+
+    #[test]
+    fn previews_away_from_the_view_stay_within_budget_and_come_back() {
+        let (doc, keys, plans) = checked_figures(90);
+        let mut crops = Crops::default();
+        let mut most = 0;
+        for start in (0..90).step_by(6) {
+            scroll_to(&mut crops, &plans, &doc, &keys, start..(start + 8).min(90));
+            assert!(crops.away_bytes() <= CROP_KEEP_BYTES);
+            most = most.max(crops.held.values().map(|h| h.bytes).sum::<usize>());
+        }
+        let near_bytes = 8 * 144 * 144 * 4;
+        assert!(most <= CROP_KEEP_BYTES + near_bytes, "held {most} bytes");
+        // The top of the list left the view first, so it went first.
+        assert!(crops.get(&keys[0]).is_none(), "the first figure's preview was kept");
+        let rendered = scroll_to(&mut crops, &plans, &doc, &keys, 0..8);
+        assert_eq!(rendered.len(), 8, "the top's previews render again: {rendered:?}");
+        for k in &keys[0..8] {
+            assert!(crops.get(k).is_some());
+        }
+        assert!(crops.away_bytes() <= CROP_KEEP_BYTES);
     }
 }

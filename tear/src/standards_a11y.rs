@@ -1110,6 +1110,20 @@ fn wait_cached(rt: &mut UiRt) -> Result<(), String> {
     Err("the standards check did not finish".into())
 }
 
+/// Wait for figure `key`'s preview, rendered once its row nears the Repair pane's view.
+fn wait_preview(rt: &mut UiRt, key: &str) -> Result<(), String> {
+    for _ in 0..1200 {
+        rt.invalidate();
+        rt.frame(FRAME);
+        rt.settle_all();
+        if accessibility::has_figure_preview(&rt.state, key) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Err(format!("figure {key} in view got no preview"))
+}
+
 fn props_tab_index(tab: PropsTab) -> u8 {
     match tab {
         PropsTab::Info => 0,
@@ -1304,6 +1318,8 @@ fn apply_ui(rt: &mut UiRt, action: &UiAction, dir: &Path) -> Result<UiSnap, Stri
                 .and_then(|r| r.figures_missing_alt.first())
                 .map(|f| format!("{}:{}", f.page, f.index))
                 .ok_or_else(|| "expected a missing-alt figure after auto-repair".to_string())?;
+            // Its tile is in view, so it asks for its crop.
+            wait_preview(rt, &fig_key)?;
             rt.state
                 .edit
                 .a11y
