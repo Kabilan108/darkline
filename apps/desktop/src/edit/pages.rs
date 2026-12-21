@@ -515,7 +515,8 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
     }
     // The current page ringed in the focus colour; the page sits on it, raised like the pages.
     let ring = if tab.view.vis.current == i { c.border_focus } else { Color { a: 0.0, ..c.border_focus } };
-    let page = el().padding(2.0).radius(4.0).border(2.0, ring).child(k.elevate(page, &k.elevation.raised));
+    // Stand the 2 pt current-page ring 2 pt off the thumbnail (matching the grid view) so it stays clear on pages of any colour.
+    let page = el().padding(4.0).radius(6.0).border(2.0, ring).child(k.elevate(page, &k.elevation.raised));
     // Where pages would go: a drag, files dragged in, an insert waiting on its dialog or the scan
     // row, a gap's open menu, the gap under the pointer. In the text colour: blue is for the
     // selection and focus (DESIGN.md).
