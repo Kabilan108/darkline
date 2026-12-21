@@ -7,7 +7,7 @@ use super::{EditDoc, PageGeom, SaveMode, SaveOptions, SaveReport, annots, catalo
 use crate::pdf::{Dict, Obj, Ref, durable};
 use crate::util::{encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
-pub use reader_sign::{CertificateInfo, Identity, NoIdentities, Source, TimestampServer, Token, Trust, Verification, create_local, tokens};
+pub use reader_sign::{Algorithm, CertificateInfo, Identity, NoIdentities, Source, TimestampServer, Token, Trust, Verification, create_local, tokens};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,

@@ -193,13 +193,21 @@ fn check_usage(cert: &Certificate, store: Option<ExtendedKeyUsage>) -> Result<im
     Ok(allowed)
 }
 
-#[derive(Clone, Copy)]
-enum Algorithm {
+/// Input to a signing provider. Return the signature octets, using DER for ECDSA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Algorithm {
+    /// PKCS#1 v1.5 over the raw 32-byte SHA-256 digest (before DigestInfo encoding).
     Rsa,
+    /// PSS over a SHA-256 digest with MGF1-SHA-256 and 32 bytes of salt.
     RsaPss,
+    /// ECDSA over a SHA-256 digest.
     P256,
+    /// ECDSA over a SHA-384 digest.
     P384,
+    /// ECDSA over a SHA-512 digest.
     P521,
+    /// Pure Ed25519 over the encoded CMS signed attributes, not a prehash.
     Ed25519,
 }
 
@@ -300,7 +308,38 @@ fn issued_by(child: &Certificate, candidate: &Certificate) -> Result<bool> {
     }
 }
 
+struct External<F>(F);
+
+impl<F: Fn(Algorithm, &[u8]) -> Result<Vec<u8>> + Send> Key for External<F> {
+    fn supports(&self, _: Algorithm) -> bool {
+        true
+    }
+
+    fn sign(&self, algorithm: Algorithm, input: &[u8], _: Option<&str>) -> Result<Vec<u8>> {
+        (self.0)(algorithm, input)
+    }
+}
+
 impl Identity {
+    /// Use a key held by the caller, for example in a remote signing service.
+    /// Supply the DER leaf and its DER issuers in order, starting with the immediate issuer.
+    /// The callback runs synchronously and manages its own authorization. It receives
+    /// only the input described by [Algorithm]. Its result is checked against the leaf
+    /// before timestamping or writing the signature.
+    pub fn external(
+        leaf: &[u8],
+        issuers: &[&[u8]],
+        sign: impl Fn(Algorithm, &[u8]) -> Result<Vec<u8>> + Send + 'static,
+    ) -> Result<Self> {
+        let mut identity = Self::new(leaf, External(sign))?;
+        for issuer in issuers {
+            if !identity.add_issuer(issuer) {
+                return Err("invalid or out-of-order signing certificate chain".into());
+            }
+        }
+        Ok(identity)
+    }
+
     fn new(der: &[u8], key: impl Key + 'static) -> Result<Self> {
         let cert = Certificate::from_der(der)?;
         check_eligibility(&cert, &key)?;
@@ -342,10 +381,10 @@ impl Identity {
         })
     }
 
-    /// Select RSASSA-PSS with SHA-256, MGF1-SHA-256 and a 32-byte salt for a file identity.
+    /// Select RSASSA-PSS with SHA-256, MGF1-SHA-256 and a 32-byte salt for a compatible RSA identity.
     pub fn use_rsa_pss(&mut self) -> Result<()> {
         if !matches!(self.algorithm, Algorithm::Rsa | Algorithm::RsaPss) || !self.key.supports(Algorithm::RsaPss) {
-            return Err("RSA-PSS requires a file-based RSA identity".into());
+            return Err("RSA-PSS requires a compatible RSA identity".into());
         }
         self.algorithm = Algorithm::RsaPss;
         Ok(())
