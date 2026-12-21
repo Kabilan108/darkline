@@ -121,9 +121,12 @@ pub struct SignArgs {
     /// PAdES profile. Defaults to b-b offline or b-t with --tsa. Higher profiles require --tsa.
     #[arg(long, value_enum, conflicts_with_all = ["listing", "pkcs7"])]
     pades: Option<Pades>,
-    /// Embed a DER certificate revocation list. Required for b-lt and b-lta; repeat for multiple issuers.
+    /// Embed a DER certificate revocation list. Repeat for multiple issuers.
     #[arg(long, value_name = "FILE", requires = "pades")]
     crl: Vec<String>,
+    /// Embed an issuer-signed DER OCSP response for b-lt or b-lta. Repeat for each certificate.
+    #[arg(long, value_name = "FILE", requires = "pades")]
+    ocsp: Vec<String>,
     /// Certify as the first signer: 1 forbids changes, 2 permits form filling and signing, 3 also permits annotations.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3), conflicts_with = "listing")]
     certify: Option<u8>,
@@ -317,28 +320,29 @@ impl SignArgs {
             return Err(Fail::usage("timestamped profiles require an explicit --tsa URL"));
         }
         if matches!(profile, Pades::Basic | Pades::Timestamped) {
-            if !self.crl.is_empty() {
-                return Err(Fail::usage("--crl requires --pades b-lt or b-lta"));
+            if !self.crl.is_empty() || !self.ocsp.is_empty() {
+                return Err(Fail::usage("--crl or --ocsp requires --pades b-lt or b-lta"));
             }
             return Ok((if self.timestamp.is_some() { "PAdES-B-T" } else { "PAdES-B-B" }, None));
         }
-        if self.crl.is_empty() {
-            return Err(Fail::usage("b-lt and b-lta require --crl FILE for each issuer (DER format)"));
+        if self.crl.is_empty() && self.ocsp.is_empty() {
+            return Err(Fail::usage("b-lt and b-lta require --crl or --ocsp evidence (DER format)"));
         }
         let archive = matches!(profile, Pades::Archival);
-        if self.crl.len() > 64 {
-            return Err(Fail::usage("provide at most 64 DER revocation lists"));
+        if self.crl.len() + self.ocsp.len() > 64 {
+            return Err(Fail::usage("provide at most 64 DER revocation files"));
         }
         let mut remaining = 32 << 20;
-        let mut crls = Vec::new();
-        for path in &self.crl {
+        let mut read = |path: &String| {
             use std::io::Read;
             let mut bytes = Vec::new();
             crate::input::open_regular(path)?.take(remaining + 1).read_to_end(&mut bytes).map_err(|e| Fail::io(format!("{path}: {e}")))?;
-            remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| Fail::usage("revocation lists exceed 32 MiB in total"))?;
-            crls.push(bytes);
-        }
-        Ok((if archive { "PAdES-B-LTA" } else { "PAdES-B-LT" }, Some(LongTerm { crls, archive })))
+            remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| Fail::usage("revocation files exceed 32 MiB in total"))?;
+            Ok(bytes)
+        };
+        let crls = self.crl.iter().map(&mut read).collect::<Result<_, Fail>>()?;
+        let ocsps = self.ocsp.iter().map(read).collect::<Result<_, Fail>>()?;
+        Ok((if archive { "PAdES-B-LTA" } else { "PAdES-B-LT" }, Some(LongTerm { crls, ocsps, archive })))
     }
 
     fn appearance(&self) -> Result<Option<sign::Signature>, Fail> {

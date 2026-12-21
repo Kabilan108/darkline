@@ -30,6 +30,8 @@ pub enum Placement {
 /// Validation material supplied by the caller. No URL is taken from a document or certificate.
 pub struct LongTerm {
     pub crls: Vec<Vec<u8>>,
+    /// DER OCSP responses signed by the issuing CA.
+    pub ocsps: Vec<Vec<u8>>,
     pub archive: bool,
 }
 
@@ -471,10 +473,10 @@ fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision
         return Err(invalid("choose CAdES for a PAdES timestamp"));
     }
     if let Some(evidence) = options.long_term {
-        if options.timestamp.is_none() || evidence.crls.is_empty() {
-            return Err(invalid("long-term signing needs a timestamp server and issuer revocation lists"));
+        if options.timestamp.is_none() {
+            return Err(invalid("long-term signing needs a timestamp server"));
         }
-        reader_sign::check_crls(&evidence.crls).map_err(|e| invalid(e.to_string()))?;
+        reader_sign::check_evidence(&evidence.crls, &evidence.ocsps).map_err(|e| invalid(e.to_string()))?;
     }
     let value = doc.add(Obj::Null);
     let date = pages::now_pdf_date();

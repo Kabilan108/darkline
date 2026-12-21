@@ -36,7 +36,7 @@ fn append(bytes: Vec<u8>, edit: impl FnOnce(&mut EditDoc) -> Result<Vec<u8>>) ->
 
 pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm, revision: &Revision, cms: &[u8]) -> Result<Vec<u8>> {
     let server = options.timestamp.ok_or_else(|| invalid("long-term signing requires a timestamp"))?;
-    let certs = reader_sign::validation_certs(cms, &evidence.crls, server).map_err(|e| invalid(e.to_string()))?;
+    let certs = reader_sign::validation_certs(cms, &evidence.crls, &evidence.ocsps, server).map_err(|e| invalid(e.to_string()))?;
     // A VRI key covers the decoded /Contents, including its zero padding.
     let mut contents = cms.to_vec();
     contents.resize(revision.contents.len() / 2 - 1, 0);
@@ -47,7 +47,12 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
         let (_, mut index) = sub_dict(doc, &dss, b"VRI");
         let mut entry = Dict::new();
         entry.set("Cert", streams(doc, &mut dss, b"Certs", &certs)?);
-        entry.set("CRL", streams(doc, &mut dss, b"CRLs", &evidence.crls)?);
+        if !evidence.crls.is_empty() {
+            entry.set("CRL", streams(doc, &mut dss, b"CRLs", &evidence.crls)?);
+        }
+        if !evidence.ocsps.is_empty() {
+            entry.set("OCSP", streams(doc, &mut dss, b"OCSPs", &evidence.ocsps)?);
+        }
         index.set(key.as_bytes(), doc.add(Obj::Dict(entry)));
         dss.set("VRI", doc.add(Obj::Dict(index)));
         catalog.set("DSS", doc.add(Obj::Dict(dss)));
@@ -133,5 +138,5 @@ pub(super) fn evidence(doc: &EditDoc, trust: &Trust) -> Option<Trust> {
         }
         entries
     };
-    Some(trust.with_dss(read(b"Certs"), read(b"CRLs")))
+    Some(trust.with_dss(read(b"Certs"), read(b"CRLs"), read(b"OCSPs")))
 }

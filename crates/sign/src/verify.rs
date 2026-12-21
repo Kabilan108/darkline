@@ -35,6 +35,7 @@ pub struct Trust {
     pub(crate) timestamp: Option<CertificateDer<'static>>,
     intermediates: Vec<CertificateDer<'static>>,
     crls: Vec<Vec<u8>>,
+    ocsps: Vec<super::ocsp::Response>,
 }
 
 impl Trust {
@@ -74,7 +75,7 @@ impl Trust {
     }
 
     /// Embedded certificates supplement the untrusted issuer pool only.
-    pub fn with_dss(&self, certs: Vec<Vec<u8>>, crls: Vec<Vec<u8>>) -> Self {
+    pub fn with_dss(&self, certs: Vec<Vec<u8>>, crls: Vec<Vec<u8>>, ocsps: Vec<Vec<u8>>) -> Self {
         let intermediates = certs
             .into_iter()
             .filter_map(|bytes| {
@@ -86,7 +87,8 @@ impl Trust {
                 Some(CertificateDer::from(bytes))
             })
             .collect();
-        Self { intermediates, crls, ..self.clone() }
+        let ocsps = ocsps.iter().filter_map(|raw| super::ocsp::parse(raw).ok()).collect();
+        Self { intermediates, crls, ocsps, ..self.clone() }
     }
 
     pub fn for_signing(server: Option<&TimestampServer>) -> Self {
@@ -414,7 +416,7 @@ fn check(
             Ok(_) => {
                 report.trust = "trusted".into();
                 report.trust_reason = Some(source.into());
-                if !trust.crls.is_empty() {
+                if !trust.crls.is_empty() || !trust.ocsps.is_empty() {
                     match evidence.check_revocation(&end, anchors, &chain, trusted_time, usage) {
                         Ok(_) => {
                             report.revocation = "good".into();
@@ -447,7 +449,7 @@ fn check(
 
 impl Trust {
     pub(super) fn evidence(&self) -> super::validation::Evidence<'_> {
-        super::validation::Evidence { intermediates: &self.intermediates, crls: &self.crls }
+        super::validation::Evidence { intermediates: &self.intermediates, crls: &self.crls, ocsps: &self.ocsps }
     }
 
     pub(super) fn signer_roots(&self) -> Option<(&[TrustAnchor<'static>], &'static str)> {

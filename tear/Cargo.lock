@@ -3433,6 +3433,7 @@ dependencies = [
  "webpki-roots",
  "windows-sys 0.61.2",
  "x509-cert",
+ "x509-ocsp",
  "zeroize",
 ]
 
@@ -6042,6 +6043,18 @@ dependencies = [
  "signature",
  "spki",
  "tls_codec",
+]
+
+[[package]]
+name = "x509-ocsp"
+version = "0.3.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9adad5e5ba07625d8c85ded0fcbc2bc20a7fc4d9f5db6fbde3141065e67befc"
+dependencies = [
+ "const-oid",
+ "der",
+ "spki",
+ "x509-cert",
 ]
 
 [[package]]

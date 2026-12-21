@@ -438,13 +438,15 @@ impl Identity {
 #[cfg(feature = "timestamp")]
 mod timestamp;
 #[cfg(feature = "timestamp")]
+mod ocsp;
+#[cfg(feature = "timestamp")]
 mod validation;
 #[cfg(feature = "timestamp")]
 pub use timestamp::TimestampServer;
 #[cfg(feature = "timestamp")]
 pub use timestamp::{document_timestamp, verify_document_timestamp};
 #[cfg(feature = "timestamp")]
-pub use validation::{check_crls, validation_certs, vri_key};
+pub use validation::{check_evidence, validation_certs, vri_key};
 #[cfg(feature = "timestamp")]
 mod verify;
 #[cfg(feature = "timestamp")]

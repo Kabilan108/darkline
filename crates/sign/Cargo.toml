@@ -10,7 +10,7 @@ description = "Detached CMS signatures with file, system and token identities"
 doctest = false
 
 [features]
-timestamp = ["dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:sha1", "dep:serde", "dep:schemars", "dep:time"]
+timestamp = ["dep:x509-ocsp", "dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:sha1", "dep:serde", "dep:schemars", "dep:time"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
@@ -22,6 +22,7 @@ getrandom = "0.4"
 sha1 = { version = "0.11", optional = true }
 cms = "0.3.0-rc.2"
 der = { version = "0.8", features = ["derive", "ber"] }
+x509-ocsp = { version = "0.3.0-rc.1", optional = true }
 x509-cert = { version = "0.3", features = ["builder"] }
 p12-keystore = "0.4.3"
 pem-rfc7468 = { version = "1", features = ["alloc"] }

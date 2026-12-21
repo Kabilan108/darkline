@@ -248,7 +248,7 @@ impl Host for Suite {
         let base = &app.copies[n - 1];
         let doc = open(base)?;
         let reason = format!("Approval {n}");
-        let evidence = LongTerm { crls: vec![], archive: true };
+        let evidence = LongTerm { crls: vec![], ocsps: vec![], archive: true };
         let options = Options {
             identity: &app.identity,
             pin: None,
