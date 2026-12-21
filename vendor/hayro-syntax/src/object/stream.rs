@@ -165,6 +165,45 @@ impl<'a> Stream<'a> {
         self.filters_and_params().filters
     }
 
+    #[cfg(feature = "unsafe")]
+    fn file_range(&self) -> Option<(crate::PdfData, core::ops::Range<usize>)> {
+        let file = self.dict.ctx().xref().file_data()?;
+        let start = (self.data.as_ptr() as usize).checked_sub(file.as_ref().as_ptr() as usize)?;
+        let range = start..start.checked_add(self.data.len())?;
+        file.as_ref().get(range.clone())?;
+        Some((file.clone(), range))
+    }
+
+    /// Retain packed data beyond the lifetime of a stream dictionary, sharing
+    /// the file rather than copying an unfiltered stream into another buffer.
+    #[cfg(feature = "unsafe")]
+    pub fn shared_data(&self) -> Result<(crate::PdfData, core::ops::Range<usize>), DecodeFailure> {
+        let bytes = self.decoded_data()?;
+        if matches!(bytes, Cow::Borrowed(_)) && let Some(slice) = self.file_range() {
+            return Ok(slice);
+        }
+        let len = bytes.len();
+        Ok((bytes.into_owned().into(), 0..len))
+    }
+
+    /// Restartable scanlines for a single, file-backed Flate stream. Other filter
+    /// chains, encrypted streams and external file references keep the normal decoder.
+    #[cfg(feature = "unsafe")]
+    pub fn flate_rows(&self, stride: usize) -> Option<crate::FlateRows> {
+        let ctx = self.dict.ctx();
+        if ctx.xref().needs_decryption(ctx)
+            || matches!(self.dict.get::<Object<'_>>(F), Some(Object::String(_) | Object::Dict(_)))
+        {
+            return None;
+        }
+        let filters = self.filters_and_params();
+        if filters.filters.as_slice() != [Filter::FlateDecode] {
+            return None;
+        }
+        let (file, range) = self.file_range()?;
+        crate::FlateRows::new(file, range, &filters.params[0], stride)
+    }
+
     /// Return the decoded data of the stream.
     ///
     /// Note that the result of this method will not be cached, so calling it multiple

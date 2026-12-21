@@ -3,7 +3,7 @@
 use crate::backend::{Backend, DocInfo, PageContent};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Rect, Size};
-use crate::hayro::{Bytes, HayroBackend};
+use crate::hayro::HayroBackend;
 use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, OcgStateOp, SetOcgStateAction};
 use crate::ocr::{OcrPage, OcrRegion, Recognizer};
 use crate::outline::OutlineItem;
@@ -168,10 +168,10 @@ impl Document {
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("{name}: {e}"));
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(io)?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-        let read = |file: &mut std::fs::File| -> Result<Bytes> {
+        let read = |file: &mut std::fs::File| -> Result<hayro_interpret::hayro_syntax::PdfData> {
             let mut v = Vec::with_capacity(len.min(MAP_ABOVE) as usize);
             std::io::Read::read_to_end(file, &mut v).map_err(io)?;
-            Ok(Bytes::Owned(v))
+            Ok(v.into())
         };
         // A small file is read (a file cut short underneath a mapping faults: SIGBUS, a crash);
         // a big one is memory-mapped, so a 500 MB scan opens without reading it, or read when it
@@ -183,7 +183,7 @@ impl Document {
             // can fault, the same trade every mmap-based reader makes.
             #[allow(unsafe_code)]
             match unsafe { memmap2::Mmap::map(&file) } {
-                Ok(m) => Bytes::Mapped(m),
+                Ok(m) => crate::hayro::mapped_data(m, file),
                 Err(_) => read(&mut file)?,
             }
         };
@@ -193,7 +193,7 @@ impl Document {
 
     /// Open from bytes (stdin, network).
     pub fn from_bytes(bytes: Vec<u8>, password: Option<&str>) -> Result<Self> {
-        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(Bytes::Owned(bytes), password))?;
+        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(bytes.into(), password))?;
         Ok(Self::from_backend(Box::new(backend)))
     }
 

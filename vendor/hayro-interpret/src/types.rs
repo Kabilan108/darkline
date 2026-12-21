@@ -92,7 +92,14 @@ impl CacheKey for StencilImage<'_, '_> {
 /// A raster image.
 pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>);
 
-impl RasterImage<'_> {
+pub use crate::x_object::ImageRows;
+
+impl<'a> RasterImage<'a> {
+    /// Opaque, single-Flate images can be colour-converted one scanline at a time.
+    pub fn flate_rows(&self) -> Option<ImageRows<'_, 'a>> {
+        ImageRows::new(&self.0)
+    }
+
     /// Perform some operation with the RGB and alpha channel of the image.
     ///
     /// The second argument allows you to give the image decoder a hint for

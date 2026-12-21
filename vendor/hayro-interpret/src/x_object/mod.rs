@@ -1,4 +1,5 @@
 mod decode;
+pub use decode::ImageRows;
 mod form;
 mod image;
 pub(crate) mod soft_mask;

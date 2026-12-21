@@ -11,6 +11,8 @@ mod jbig2;
 #[cfg(feature = "images")]
 mod jpx;
 mod lzw_flate;
+#[cfg(feature = "unsafe")]
+pub use lzw_flate::flate::{FlateReader, FlateRows};
 mod png;
 mod run_length;
 

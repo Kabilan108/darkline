@@ -2,6 +2,7 @@ mod image;
 mod mask;
 
 pub(crate) use image::{DecodedImage, decode_image};
+pub use image::ImageRows;
 pub(crate) use mask::{DecodedMask, decode_mask};
 
 use crate::InterpreterWarning;
@@ -33,8 +34,8 @@ fn decode_context<'a>(
     let dict_bpc = dict
         .get::<u8>(BPC)
         .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
-    let color_space = obj.color_space.clone();
-    let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
+    let color_space = &obj.color_space;
+    let is_indexed = color_space.as_ref().is_some_and(|cs| cs.is_indexed());
 
     let decode_params = ImageDecodeParams {
         is_indexed,
@@ -51,6 +52,16 @@ fn decode_context<'a>(
         .map_err(|_| (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure))
         .ok()?;
 
+    context_for_data(obj, decoded, dict_bpc)
+}
+
+fn context_for_data<'a>(
+    obj: &ImageXObject<'a>,
+    decoded: FilterResult<'a>,
+    dict_bpc: Option<u8>,
+) -> Option<DecodeContext<'a>> {
+    let dict = obj.stream.dict();
+    let color_space = obj.color_space.clone();
     let (mut scale_x, mut scale_y) = (1.0, 1.0);
 
     let (width, height) = decoded

@@ -20,6 +20,77 @@ pub(crate) fn decode_image(
     ImageDecoder::new(obj, target_dimension)?.decode()
 }
 
+/// A scanline source for opaque images. Decode arrays, colour conversion and
+/// transfer functions are the same as for a full image, with a one-row context.
+pub struct ImageRows<'a, 'b> {
+    source: hayro_syntax::FlateRows,
+    decoder: ImageDecoder<'a, 'b>,
+    stride: usize,
+}
+
+impl<'a, 'b> ImageRows<'a, 'b> {
+    pub(crate) fn new(obj: &'a ImageXObject<'b>) -> Option<Self> {
+        if obj.has_mask() {
+            return None;
+        }
+        let dict = obj.stream.dict();
+        let bpc = dict.get::<u8>(BPC).or_else(|| dict.get(BITS_PER_COMPONENT));
+        let empty = hayro_syntax::object::stream::FilterResult {
+            data: std::borrow::Cow::Owned(Vec::new()),
+            image_data: None,
+        };
+        let mut ctx = super::context_for_data(obj, empty, bpc)?;
+        ctx.height = 1;
+        let samples = (ctx.width as usize).checked_mul(ctx.color_space.num_components() as usize)?;
+        let stride = samples.checked_mul(ctx.bits_per_component as usize)?.div_ceil(8);
+        let limit = hayro_syntax::max_decoded_len();
+        if samples > limit || (ctx.width as usize).checked_mul(3)? > limit {
+            return None;
+        }
+        // Packed samples are still subject to the full expansion guard.
+        if ctx.bits_per_component < 8 && samples.checked_mul(obj.height() as usize)? > limit {
+            return None;
+        }
+        let source = obj.stream.flate_rows(stride)?;
+        if !source.fits_image(obj.width(), obj.height()) {
+            return None;
+        }
+        let decoder = ImageDecoder {
+            obj,
+            ctx,
+            target_dimension: None,
+            color_key_mask: None,
+            decoded_color_key_mask: None,
+        };
+        Some(Self { source, decoder, stride })
+    }
+
+    /// Total packed scanline bytes, excluding predictor tags.
+    pub fn packed_len(&self) -> u64 {
+        (self.stride as u64).saturating_mul(u64::from(self.decoder.obj.height()))
+    }
+
+    /// Visit each converted row in order. The callback borrows the colour data
+    /// so its allocation can go straight back into the inflater.
+    pub fn for_each(mut self, mut visit: impl FnMut(&ImageData)) -> Option<()> {
+        let mut reader = self.source.reader();
+        let decoder = &mut self.decoder;
+        let mut row = vec![0; self.stride];
+        for _ in 0..decoder.obj.height() {
+            reader.read_image_row(&mut row, decoder.obj.width())?;
+            decoder.ctx.decoded.data = std::borrow::Cow::Owned(row);
+            let image = decoder.decode_image()?;
+            visit(&image);
+            row = match image {
+                ImageData::Rgb(i) => i.data,
+                ImageData::Luma(i) => i.data,
+            };
+            row.resize(self.stride, 0);
+        }
+        Some(())
+    }
+}
+
 struct ImageDecoder<'a, 'b> {
     obj: &'a ImageXObject<'b>,
     ctx: DecodeContext<'b>,

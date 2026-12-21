@@ -147,6 +147,142 @@ pub(crate) mod flate {
         apply_predictor(decoded, &params)
     }
 
+    /// A replayable row source. A shading outlives its stream dictionary; retain
+    /// the file and byte range rather than copying the (possibly very large) stream.
+    #[cfg(feature = "unsafe")]
+    #[derive(Debug)]
+    pub struct FlateRows {
+        file: crate::PdfData,
+        range: core::ops::Range<usize>,
+        stride: usize,
+        predictor: Option<(BytesPerPixel, bool)>,
+    }
+
+    #[cfg(feature = "unsafe")]
+    impl FlateRows {
+        pub(crate) fn new(
+            file: crate::PdfData,
+            range: core::ops::Range<usize>,
+            params: &Dict<'_>,
+            stride: usize,
+        ) -> Option<Self> {
+            // Raw DEFLATE and damaged streams need the ordinary decoder's fallbacks.
+            let &[cmf, flg] = file.as_ref().get(range.clone())?.first_chunk::<2>()?;
+            if cmf & 15 != 8 || cmf >> 4 > 7 || flg & 32 != 0 || !u16::from_be_bytes([cmf, flg]).is_multiple_of(31) {
+                return None;
+            }
+            if stride == 0 || stride > crate::max_decoded_len() || stride > range.len().saturating_mul(258 * 4) {
+                return None;
+            }
+            let p = PredictorParams::from_params(params);
+            let predictor = match p.predictor {
+                1 => None,
+                2 if p.bits_per_component == 8 => Some(false),
+                10..=15 if matches!(p.bits_per_component, 1 | 2 | 4 | 8 | 16) => Some(true),
+                _ => return None,
+            };
+            let predictor = if let Some(png) = predictor {
+                if p.row_length_in_bytes()? != stride {
+                    return None;
+                }
+                Some((BytesPerPixel::from_row_len(stride, p.bits_per_pixel().div_ceil(8))?, png))
+            } else {
+                None
+            };
+            Some(Self { file, range, stride, predictor })
+        }
+
+        /// Reject impossible dimensions before planning a reduction. A DEFLATE
+        /// length/distance pair emits at most 258 bytes for at least two bits.
+        pub fn fits_image(&self, width: u32, height: u32) -> bool {
+            let bytes = (self.stride as u64).saturating_mul(u64::from(height));
+            let input = self.range.len() as u64;
+            if bytes > crate::max_decoded_len() as u64 {
+                return self.row_cost(width).saturating_mul(u64::from(height)) <= input;
+            }
+            bytes <= input.saturating_mul(258 * 4)
+        }
+
+        fn row_cost(&self, width: u32) -> u64 {
+            u64::from(width).max(self.stride.div_ceil(3) as u64)
+        }
+
+        /// Begin decoding at the first row.
+        pub fn reader(&self) -> FlateReader<'_> {
+            FlateReader {
+                source: self,
+                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
+                previous: Vec::new(),
+                limit: crate::max_decoded_len() as u64,
+            }
+        }
+    }
+
+    /// A forward-only Flate decoder retaining at most one predictor row.
+    #[cfg(feature = "unsafe")]
+    pub struct FlateReader<'a> {
+        source: &'a FlateRows,
+        decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
+        previous: Vec<u8>,
+        limit: u64,
+    }
+
+    #[cfg(feature = "unsafe")]
+    impl FlateReader<'_> {
+        /// Read one complete row within the usual stream limit.
+        /// `false` is the end of the rows or the budget. On a format error,
+        /// the caller can retry with the ordinary decoder's recovery paths.
+        pub fn read_row(&mut self, row: &mut [u8]) -> std::io::Result<bool> {
+            match self.read(row, 0) {
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+                result => result,
+            }
+        }
+
+        /// For immediate reduction only: past the ordinary stream budget allow
+        /// one RGB pixel per *consumed* input byte. Thus a large file can be
+        /// reduced in strips but neither dimensions nor trailing padding give
+        /// a small compressed bomb unbounded work. Never retain these pixels.
+        pub fn read_image_row(&mut self, row: &mut [u8], width: u32) -> Option<()> {
+            self.read(row, self.source.row_cost(width)).ok()?.then_some(())
+        }
+
+        fn read(&mut self, row: &mut [u8], width: u64) -> std::io::Result<bool> {
+            use std::io::Read;
+            let stride = self.source.stride;
+            if row.len() != stride {
+                return Ok(false);
+            }
+            let png = matches!(self.source.predictor, Some((_, true)));
+            let bytes = stride as u64 + u64::from(png);
+            let end = self.decoder.total_out().saturating_add(bytes);
+            if end > self.limit {
+                let rows = end / bytes;
+                if width == 0 || rows.saturating_mul(width) > self.source.range.len() as u64 {
+                    return Ok(false);
+                }
+            }
+            let mut tag = [1]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
+            if png {
+                self.decoder.read_exact(&mut tag)?;
+            }
+            self.decoder.read_exact(row)?;
+            if end > self.limit && (end / bytes) * width > self.decoder.total_in() {
+                return Ok(false);
+            }
+            if let Some((bpp, _)) = self.source.predictor {
+                if let Some(filter) = RowFilter::from_u8(tag[0]) {
+                    png::unfilter(filter, bpp, &self.previous, row);
+                }
+                if png {
+                    self.previous.clear();
+                    self.previous.extend_from_slice(row);
+                }
+            }
+            Ok(true)
+        }
+    }
+
     /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
     /// TODO: Rewrite this in idiomatic Rust.
     mod fallback {

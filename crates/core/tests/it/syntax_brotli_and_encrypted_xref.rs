@@ -149,6 +149,25 @@ fn image_pdf(w: usize, h: usize, filter: &str, decode_parms: &str, stream_bytes:
     )
 }
 
+// A Flate image past the stream limit used to draw only its first rows. Reduce
+// the same page at fractional phase both with room for all samples and without.
+#[test]
+fn a_reduced_flate_image_keeps_every_row_and_its_device_phase() {
+    let (w, h) = (191, 173);
+    let raw: Vec<u8> = (0..w * h).flat_map(|i| [(i % w) as u8, (i / w) as u8, (i * 47) as u8]).collect();
+    let req = RenderRequest::page(0, 0.843);
+    let cancel = CancelToken::new();
+    for predictor in [1, 2, 15] {
+        let data = zlib_stored(&encode_predictor(&raw, w, h, 3, predictor));
+        let params = format!("/Decode [1 0 0 1 0 1] /DecodeParms << /Predictor {predictor} /Colors 3 /Columns {w} >>");
+        let bytes = image_pdf(w, h, "FlateDecode", &params, &data);
+        let render = || Document::from_bytes(bytes.clone(), None).unwrap().render(&req, &cancel).unwrap();
+        let reference = render();
+        let reduced = hayro_interpret::hayro_syntax::with_max_decoded_len(32 << 10, render);
+        assert!(reference.data == reduced.data, "different pixels with predictor {predictor}");
+    }
+}
+
 #[test]
 fn brotli_decode_png_and_tiff_predictors_match_flate_pixel_for_pixel() {
     // 5x5 RGB gradient with varied channel deltas so every predictor produces distinct bytes.

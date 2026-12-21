@@ -1543,6 +1543,17 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
     }
 }
 
+#[cfg(feature = "unsafe")]
+impl XRef {
+    /// Backing storage shared by restartable stream readers.
+    pub(crate) fn file_data(&self) -> Option<&PdfData> {
+        match &self.0 {
+            Inner::Some(r) => Some(r.data.get()),
+            Inner::Dummy => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,6 +13,8 @@ use core::fmt::{Debug, Formatter};
 pub struct PdfData {
     #[cfg(feature = "std")]
     inner: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    #[cfg(feature = "unsafe")]
+    read_at: Option<Arc<ReadAt>>,
     #[cfg(not(feature = "std"))]
     inner: Arc<dyn AsRef<[u8]>>,
 }
@@ -32,7 +34,11 @@ impl AsRef<[u8]> for PdfData {
 #[cfg(feature = "std")]
 impl<T: AsRef<[u8]> + Send + Sync + 'static> From<Arc<T>> for PdfData {
     fn from(data: Arc<T>) -> Self {
-        Self { inner: data }
+        Self {
+            inner: data,
+            #[cfg(feature = "unsafe")]
+            read_at: None,
+        }
     }
 }
 
@@ -47,6 +53,45 @@ impl From<Vec<u8>> for PdfData {
     fn from(data: Vec<u8>) -> Self {
         Self {
             inner: Arc::new(data),
+            #[cfg(feature = "unsafe")]
+            read_at: None,
+        }
+    }
+}
+
+#[cfg(feature = "unsafe")]
+type ReadAt = dyn Fn(&mut [u8], u64) -> std::io::Result<usize> + Send + Sync;
+
+#[cfg(feature = "unsafe")]
+impl PdfData {
+    /// Supply positional reads of the same bytes for sequential decoding. This
+    /// avoids faulting a large mapped file into the working set in its entirety.
+    pub fn with_read_at(
+        mut self,
+        read: impl Fn(&mut [u8], u64) -> std::io::Result<usize> + Send + Sync + 'static,
+    ) -> Self {
+        self.read_at = Some(Arc::new(read));
+        self
+    }
+
+    pub(crate) fn reader(&self, range: core::ops::Range<usize>) -> Box<dyn std::io::BufRead + '_> {
+        use std::io::{BufReader, Read};
+
+        struct At<'a>(&'a ReadAt, u64);
+        impl Read for At<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = (self.0)(buf, self.1)?;
+                self.1 += n as u64;
+                Ok(n)
+            }
+        }
+
+        match &self.read_at {
+            Some(read) => {
+                let input = At(read.as_ref(), range.start as u64).take(range.len() as u64);
+                Box::new(BufReader::with_capacity(64 * 1024, input))
+            }
+            None => Box::new(&self.as_ref()[range]),
         }
     }
 }

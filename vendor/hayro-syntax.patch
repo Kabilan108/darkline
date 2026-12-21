@@ -444,6 +444,77 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
 +        assert!(matches!(r, Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))));
 +    }
 +}
+diff -ruN a/src/data.rs b/src/data.rs
+--- a/src/data.rs
++++ b/src/data.rs
+@@ -13,6 +13,8 @@
+ pub struct PdfData {
+     #[cfg(feature = "std")]
+     inner: Arc<dyn AsRef<[u8]> + Send + Sync>,
++    #[cfg(feature = "unsafe")]
++    read_at: Option<Arc<ReadAt>>,
+     #[cfg(not(feature = "std"))]
+     inner: Arc<dyn AsRef<[u8]>>,
+ }
+@@ -32,7 +34,11 @@
+ #[cfg(feature = "std")]
+ impl<T: AsRef<[u8]> + Send + Sync + 'static> From<Arc<T>> for PdfData {
+     fn from(data: Arc<T>) -> Self {
+-        Self { inner: data }
++        Self {
++            inner: data,
++            #[cfg(feature = "unsafe")]
++            read_at: None,
++        }
+     }
+ }
+ 
+@@ -47,6 +53,45 @@
+     fn from(data: Vec<u8>) -> Self {
+         Self {
+             inner: Arc::new(data),
++            #[cfg(feature = "unsafe")]
++            read_at: None,
++        }
++    }
++}
++
++#[cfg(feature = "unsafe")]
++type ReadAt = dyn Fn(&mut [u8], u64) -> std::io::Result<usize> + Send + Sync;
++
++#[cfg(feature = "unsafe")]
++impl PdfData {
++    /// Supply positional reads of the same bytes for sequential decoding. This
++    /// avoids faulting a large mapped file into the working set in its entirety.
++    pub fn with_read_at(
++        mut self,
++        read: impl Fn(&mut [u8], u64) -> std::io::Result<usize> + Send + Sync + 'static,
++    ) -> Self {
++        self.read_at = Some(Arc::new(read));
++        self
++    }
++
++    pub(crate) fn reader(&self, range: core::ops::Range<usize>) -> Box<dyn std::io::BufRead + '_> {
++        use std::io::{BufReader, Read};
++
++        struct At<'a>(&'a ReadAt, u64);
++        impl Read for At<'_> {
++            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++                let n = (self.0)(buf, self.1)?;
++                self.1 += n as u64;
++                Ok(n)
++            }
++        }
++
++        match &self.read_at {
++            Some(read) => {
++                let input = At(read.as_ref(), range.start as u64).take(range.len() as u64);
++                Box::new(BufReader::with_capacity(64 * 1024, input))
++            }
++            None => Box::new(&self.as_ref()[range]),
+         }
+     }
+ }
 diff -ruN a/src/filter/ascii_85.rs b/src/filter/ascii_85.rs
 --- a/src/filter/ascii_85.rs
 +++ b/src/filter/ascii_85.rs
@@ -1161,7 +1232,150 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -91,9 +197,12 @@
+@@ -41,6 +147,142 @@
+         apply_predictor(decoded, &params)
+     }
+ 
++    /// A replayable row source. A shading outlives its stream dictionary; retain
++    /// the file and byte range rather than copying the (possibly very large) stream.
++    #[cfg(feature = "unsafe")]
++    #[derive(Debug)]
++    pub struct FlateRows {
++        file: crate::PdfData,
++        range: core::ops::Range<usize>,
++        stride: usize,
++        predictor: Option<(BytesPerPixel, bool)>,
++    }
++
++    #[cfg(feature = "unsafe")]
++    impl FlateRows {
++        pub(crate) fn new(
++            file: crate::PdfData,
++            range: core::ops::Range<usize>,
++            params: &Dict<'_>,
++            stride: usize,
++        ) -> Option<Self> {
++            // Raw DEFLATE and damaged streams need the ordinary decoder's fallbacks.
++            let &[cmf, flg] = file.as_ref().get(range.clone())?.first_chunk::<2>()?;
++            if cmf & 15 != 8 || cmf >> 4 > 7 || flg & 32 != 0 || !u16::from_be_bytes([cmf, flg]).is_multiple_of(31) {
++                return None;
++            }
++            if stride == 0 || stride > crate::max_decoded_len() || stride > range.len().saturating_mul(258 * 4) {
++                return None;
++            }
++            let p = PredictorParams::from_params(params);
++            let predictor = match p.predictor {
++                1 => None,
++                2 if p.bits_per_component == 8 => Some(false),
++                10..=15 if matches!(p.bits_per_component, 1 | 2 | 4 | 8 | 16) => Some(true),
++                _ => return None,
++            };
++            let predictor = if let Some(png) = predictor {
++                if p.row_length_in_bytes()? != stride {
++                    return None;
++                }
++                Some((BytesPerPixel::from_row_len(stride, p.bits_per_pixel().div_ceil(8))?, png))
++            } else {
++                None
++            };
++            Some(Self { file, range, stride, predictor })
++        }
++
++        /// Reject impossible dimensions before planning a reduction. A DEFLATE
++        /// length/distance pair emits at most 258 bytes for at least two bits.
++        pub fn fits_image(&self, width: u32, height: u32) -> bool {
++            let bytes = (self.stride as u64).saturating_mul(u64::from(height));
++            let input = self.range.len() as u64;
++            if bytes > crate::max_decoded_len() as u64 {
++                return self.row_cost(width).saturating_mul(u64::from(height)) <= input;
++            }
++            bytes <= input.saturating_mul(258 * 4)
++        }
++
++        fn row_cost(&self, width: u32) -> u64 {
++            u64::from(width).max(self.stride.div_ceil(3) as u64)
++        }
++
++        /// Begin decoding at the first row.
++        pub fn reader(&self) -> FlateReader<'_> {
++            FlateReader {
++                source: self,
++                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
++                previous: Vec::new(),
++                limit: crate::max_decoded_len() as u64,
++            }
++        }
++    }
++
++    /// A forward-only Flate decoder retaining at most one predictor row.
++    #[cfg(feature = "unsafe")]
++    pub struct FlateReader<'a> {
++        source: &'a FlateRows,
++        decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
++        previous: Vec<u8>,
++        limit: u64,
++    }
++
++    #[cfg(feature = "unsafe")]
++    impl FlateReader<'_> {
++        /// Read one complete row within the usual stream limit.
++        /// `false` is the end of the rows or the budget. On a format error,
++        /// the caller can retry with the ordinary decoder's recovery paths.
++        pub fn read_row(&mut self, row: &mut [u8]) -> std::io::Result<bool> {
++            match self.read(row, 0) {
++                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
++                result => result,
++            }
++        }
++
++        /// For immediate reduction only: past the ordinary stream budget allow
++        /// one RGB pixel per *consumed* input byte. Thus a large file can be
++        /// reduced in strips but neither dimensions nor trailing padding give
++        /// a small compressed bomb unbounded work. Never retain these pixels.
++        pub fn read_image_row(&mut self, row: &mut [u8], width: u32) -> Option<()> {
++            self.read(row, self.source.row_cost(width)).ok()?.then_some(())
++        }
++
++        fn read(&mut self, row: &mut [u8], width: u64) -> std::io::Result<bool> {
++            use std::io::Read;
++            let stride = self.source.stride;
++            if row.len() != stride {
++                return Ok(false);
++            }
++            let png = matches!(self.source.predictor, Some((_, true)));
++            let bytes = stride as u64 + u64::from(png);
++            let end = self.decoder.total_out().saturating_add(bytes);
++            if end > self.limit {
++                let rows = end / bytes;
++                if width == 0 || rows.saturating_mul(width) > self.source.range.len() as u64 {
++                    return Ok(false);
++                }
++            }
++            let mut tag = [1]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
++            if png {
++                self.decoder.read_exact(&mut tag)?;
++            }
++            self.decoder.read_exact(row)?;
++            if end > self.limit && (end / bytes) * width > self.decoder.total_in() {
++                return Ok(false);
++            }
++            if let Some((bpp, _)) = self.source.predictor {
++                if let Some(filter) = RowFilter::from_u8(tag[0]) {
++                    png::unfilter(filter, bpp, &self.previous, row);
++                }
++                if png {
++                    self.previous.clear();
++                    self.previous.extend_from_slice(row);
++                }
++            }
++            Ok(true)
++        }
++    }
++
+     /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
+     /// TODO: Rewrite this in idiomatic Rust.
+     mod fallback {
+@@ -91,9 +333,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -1175,7 +1389,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +685,14 @@
+@@ -576,8 +821,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -1190,7 +1404,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +816,16 @@
+@@ -701,12 +952,16 @@
  }
  
  impl PredictorParams {
@@ -1211,7 +1425,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +859,37 @@
+@@ -740,26 +995,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1255,7 +1469,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +908,14 @@
+@@ -778,10 +1044,14 @@
                  );
              }
  
@@ -1274,7 +1488,16 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
 --- a/src/filter/mod.rs
 +++ b/src/filter/mod.rs
-@@ -31,6 +31,8 @@
+@@ -11,6 +11,8 @@
+ #[cfg(feature = "images")]
+ mod jpx;
+ mod lzw_flate;
++#[cfg(feature = "unsafe")]
++pub use lzw_flate::flate::{FlateReader, FlateRows};
+ mod png;
+ mod run_length;
+ 
+@@ -31,6 +33,8 @@
      LzwDecode,
      /// DEFLATE compression (zlib/gzip).
      FlateDecode,
@@ -1283,7 +1506,7 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
      /// Run-length encoding compression.
      RunLengthDecode,
      /// CCITT Group 3 or Group 4 fax compression.
-@@ -52,6 +54,7 @@
+@@ -52,6 +56,7 @@
              ASCII85_DECODE | ASCII85_DECODE_ABBREVIATION => Some(Self::Ascii85Decode),
              LZW_DECODE | LZW_DECODE_ABBREVIATION => Some(Self::LzwDecode),
              FLATE_DECODE | FLATE_DECODE_ABBREVIATION => Some(Self::FlateDecode),
@@ -1291,7 +1514,7 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
              RUN_LENGTH_DECODE | RUN_LENGTH_DECODE_ABBREVIATION => Some(Self::RunLengthDecode),
              CCITTFAX_DECODE | CCITTFAX_DECODE_ABBREVIATION => Some(Self::CcittFaxDecode),
              JBIG2_DECODE => Some(Self::Jbig2Decode),
-@@ -84,6 +87,9 @@
+@@ -84,6 +89,9 @@
              Self::FlateDecode => lzw_flate::flate::decode(data, params)
                  .map(FilterResult::from_data)
                  .ok_or(DecodeFailure::StreamDecode),
@@ -1513,7 +1736,53 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
                  None => DecryptionTarget::Stream,
              };
  
-@@ -207,6 +210,11 @@
+@@ -162,6 +165,45 @@
+         self.filters_and_params().filters
+     }
+ 
++    #[cfg(feature = "unsafe")]
++    fn file_range(&self) -> Option<(crate::PdfData, core::ops::Range<usize>)> {
++        let file = self.dict.ctx().xref().file_data()?;
++        let start = (self.data.as_ptr() as usize).checked_sub(file.as_ref().as_ptr() as usize)?;
++        let range = start..start.checked_add(self.data.len())?;
++        file.as_ref().get(range.clone())?;
++        Some((file.clone(), range))
++    }
++
++    /// Retain packed data beyond the lifetime of a stream dictionary, sharing
++    /// the file rather than copying an unfiltered stream into another buffer.
++    #[cfg(feature = "unsafe")]
++    pub fn shared_data(&self) -> Result<(crate::PdfData, core::ops::Range<usize>), DecodeFailure> {
++        let bytes = self.decoded_data()?;
++        if matches!(bytes, Cow::Borrowed(_)) && let Some(slice) = self.file_range() {
++            return Ok(slice);
++        }
++        let len = bytes.len();
++        Ok((bytes.into_owned().into(), 0..len))
++    }
++
++    /// Restartable scanlines for a single, file-backed Flate stream. Other filter
++    /// chains, encrypted streams and external file references keep the normal decoder.
++    #[cfg(feature = "unsafe")]
++    pub fn flate_rows(&self, stride: usize) -> Option<crate::FlateRows> {
++        let ctx = self.dict.ctx();
++        if ctx.xref().needs_decryption(ctx)
++            || matches!(self.dict.get::<Object<'_>>(F), Some(Object::String(_) | Object::Dict(_)))
++        {
++            return None;
++        }
++        let filters = self.filters_and_params();
++        if filters.filters.as_slice() != [Filter::FlateDecode] {
++            return None;
++        }
++        let (file, range) = self.file_range()?;
++        crate::FlateRows::new(file, range, &filters.params[0], stride)
++    }
++
+     /// Return the decoded data of the stream.
+     ///
+     /// Note that the result of this method will not be cached, so calling it multiple
+@@ -207,6 +249,11 @@
  
          let data = self.raw_data();
          let filters_and_params = self.filters_and_params();
@@ -1525,7 +1794,7 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
  
          let mut current: Option<FilterResult<'a>> = None;
  
-@@ -272,7 +280,11 @@
+@@ -272,7 +319,11 @@
          let offset = r.offset();
          parse_proper(r, &dict).or_else(|| {
              r.jump(offset);
@@ -3601,6 +3870,24 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  }
  
+@@ -1125,6 +1543,17 @@
+     }
+ }
+ 
++#[cfg(feature = "unsafe")]
++impl XRef {
++    /// Backing storage shared by restartable stream readers.
++    pub(crate) fn file_data(&self) -> Option<&PdfData> {
++        match &self.0 {
++            Inner::Some(r) => Some(r.data.get()),
++            Inner::Dummy => None,
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
 diff -ruN a/tests/limits.rs b/tests/limits.rs
 --- a/tests/limits.rs
 +++ b/tests/limits.rs

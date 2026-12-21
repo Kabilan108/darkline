@@ -290,6 +290,18 @@ impl ShadingPattern {
                     function: function.clone(),
                 })
             }
+            ShadingType::LatticeMesh { lattice, function } => {
+                let mut samples = FxHashMap::default();
+                lattice.for_each_triangle(self.matrix, |a, b, c| {
+                    sample_triangle(&mut samples, &Triangle::new(a.clone(), b.clone(), c.clone()));
+                });
+                base_transform = Affine::IDENTITY;
+
+                EncodedShadingType::Sampled(EncodedSampledShading {
+                    samples: Arc::new(samples),
+                    function: function.clone(),
+                })
+            }
             ShadingType::CoonsPatchMesh { patches, function } => {
                 let mut triangles = vec![];
                 for patch in patches {
@@ -415,19 +427,22 @@ fn sample_triangles(
             Triangle::new(v0, v1, v2)
         };
 
-        let bbox = t.bounding_box();
-
-        for y in (bbox.y0.floor() as u16)..(bbox.y1.ceil() as u16) {
-            for x in (bbox.x0.floor() as u16)..(bbox.x1.ceil() as u16) {
-                let point = Point::new(x as f64, y as f64);
-                if t.contains_point(point) {
-                    map.insert((x, y), t.interpolate(point));
-                }
-            }
-        }
+        sample_triangle(&mut map, &t);
     }
 
     map
+}
+
+fn sample_triangle(map: &mut FxHashMap<(u16, u16), ColorComponents>, t: &Triangle) {
+    let bbox = t.bounding_box();
+    for y in (bbox.y0.floor() as u16)..(bbox.y1.ceil() as u16) {
+        for x in (bbox.x0.floor() as u16)..(bbox.x1.ceil() as u16) {
+            let point = Point::new(x as f64, y as f64);
+            if t.contains_point(point) {
+                map.insert((x, y), t.interpolate(point));
+            }
+        }
+    }
 }
 
 fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> EncodedShadingType {

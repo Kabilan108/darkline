@@ -230,7 +230,7 @@ const PATCH_STEP_PX: f64 = 3.0;
 /// transit map's mesh took 1.1 GB at a quarter scale. `None` for other shadings.
 fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Option<(Pixmap, Affine)> {
     let function = match s.shading.shading_type.as_ref() {
-        ShadingType::TriangleMesh { function, .. } | ShadingType::CoonsPatchMesh { function, .. } | ShadingType::TensorProductPatchMesh { function, .. } => function,
+        ShadingType::TriangleMesh { function, .. } | ShadingType::LatticeMesh { function, .. } | ShadingType::CoonsPatchMesh { function, .. } | ShadingType::TensorProductPatchMesh { function, .. } => function,
         _ => return None,
     };
     let (w, h) = texture_dimensions(bbox, 1.0);
@@ -317,6 +317,13 @@ fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Opti
                     fill((a, &t.p0.colors), (b, &t.p1.colors), (c, &t.p2.colors));
                 }
             }
+        }
+        ShadingType::LatticeMesh { lattice, .. } => {
+            lattice.for_each_triangle(m, |a, b, c| {
+                if visible(Rect::from_points(a.point, b.point).union_pt(c.point)) {
+                    fill((a.point, &a.colors), (b.point, &b.colors), (c.point, &c.colors));
+                }
+            });
         }
         ShadingType::CoonsPatchMesh { patches, .. } => {
             for p in patches {

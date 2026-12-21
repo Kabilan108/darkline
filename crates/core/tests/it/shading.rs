@@ -104,3 +104,24 @@ fn unresolved_dashes_cover_only_the_ink_fraction() {
     assert_eq!((gray(4, 45), gray(12, 45)), (0, 255));
     assert_eq!(gray(12, 55), 0);
 }
+
+#[test]
+fn lattice_keeps_flate_recovery_when_the_zlib_header_is_misleading() {
+    // A solid red square, in a stored block with a damaged checksum, then
+    // in raw DEFLATE whose first two bytes also form a valid zlib header.
+    let vertices = [0, 0, 255, 0, 0, 255, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0];
+    let bad_checksum = [&[0x78, 1, 1, 20, 0, 235, 255][..], &vertices, &[0; 4]].concat();
+    let raw = [&[8, 29, 0, 226, 255][..], &vertices, &[0; 9], &[1, 0, 0, 255, 255]].concat();
+    for data in [bad_checksum, raw] {
+        let bytes = pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Resources << /Shading << /L 5 0 R >> >> /Contents 4 0 R >>"),
+            stream("", b"/L sh"),
+            stream("/ShadingType 5 /ColorSpace /DeviceRGB /VerticesPerRow 2 /BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 32 0 32 0 1 0 1 0 1] /Filter /FlateDecode", &data),
+        ]);
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        assert_eq!(px(&b, 8, 11), [255, 0, 0]);
+    }
+}

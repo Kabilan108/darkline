@@ -21,13 +21,6 @@ pub(super) fn extent(pixels: u32, scale: f64) -> f64 {
 }
 
 pub(super) fn on_grid(image: &ImageData, transform: Affine, night: bool, level: Level) -> Option<(Pixmap, Affine, Rect)> {
-    let [a, b, c, d, x, y] = transform.as_coeffs();
-    // One unit of a fixed-point weight is 1/256. Leave reductions finer
-    // than that, enlargements, flips and rotations to the general scaler.
-    let reduction = 1.0 / 256.0..1.0;
-    if b != 0.0 || c != 0.0 || !reduction.contains(&a) || !reduction.contains(&d) {
-        return None;
-    }
     let (w, h, pixels) = match image {
         ImageData::Rgb(i) => (i.width, i.height, i.data.len() / 3),
         ImageData::Luma(i) => (i.width, i.height, i.data.len()),
@@ -35,11 +28,27 @@ pub(super) fn on_grid(image: &ImageData, transform: Affine, night: bool, level: 
     if u64::from(w) * u64::from(h) != pixels as u64 {
         return None;
     }
+    grid(w, h, transform, false, |horizontal, vertical| {
+        Some(fearless_simd::dispatch!(level, _simd => match image {
+            ImageData::Rgb(i) => reduce::<3>(&i.data, w as usize, horizontal, vertical, false),
+            ImageData::Luma(i) => reduce::<1>(&i.data, w as usize, horizontal, vertical, night),
+        }))
+    })
+}
+
+fn grid(w: u32, h: u32, transform: Affine, aligned: bool, render: impl FnOnce(&Axis, &Axis) -> Option<Vec<u8>>) -> Option<(Pixmap, Affine, Rect)> {
+    let [a, b, c, d, x, y] = transform.as_coeffs();
+    // One unit of a fixed-point weight is 1/256. Leave reductions finer
+    // than that, enlargements, flips and rotations to the general scaler.
+    let reduction = 1.0 / 256.0..1.0;
+    if b != 0.0 || c != 0.0 || !reduction.contains(&a) || !reduction.contains(&d) {
+        return None;
+    }
     let (width, height) = (extent(w, a), extent(h, d));
     let fits = 1.0..=f64::from(u16::MAX / 2);
     if !fits.contains(&width) || !fits.contains(&height)
         || width >= f64::from(w) || height >= f64::from(h)
-        || (x == x.round() && y == y.round() && width == width.round() && height == height.round())
+        || (!aligned && x == x.round() && y == y.round() && width == width.round() && height == height.round())
     {
         return None;
     }
@@ -50,18 +59,76 @@ pub(super) fn on_grid(image: &ImageData, transform: Affine, night: bool, level: 
     let (left, top) = (snap(x), snap(y));
     let cols = (snap(x + width) - left) as u16;
     let rows = (snap(y + height) - top) as u16;
-    if cols == 0 || rows == 0 {
+    if cols == 0 || rows == 0 || cols as usize * rows as usize * 4 > hayro_interpret::hayro_syntax::max_decoded_len() {
         return None;
     }
     let bounds = Rect::from_origin_size((x - left, y - top), (width, height));
     let horizontal = Axis::new(w, cols, a, left - x);
     let vertical = Axis::new(h, rows, d, top - y);
-    let pixels = fearless_simd::dispatch!(level, _simd => match image {
-        ImageData::Rgb(i) => reduce::<3>(&i.data, w as usize, &horizontal, &vertical, false),
-        ImageData::Luma(i) => reduce::<1>(&i.data, w as usize, &horizontal, &vertical, night),
-    });
+    let pixels = render(&horizontal, &vertical)?;
     let metadata = PixelMetadata { may_have_transparency: false, ..Default::default() };
     Some((Pixmap::from_parts(pixels, cols, rows, metadata), Affine::translate((left, top)), bounds))
+}
+
+/// Forward-only equivalent of `reduce`: accumulate each input row into the
+/// overlapping vertical kernels, rounding only after all their taps. The same
+/// horizontal pass then sees exactly the same fixed-point values as before.
+pub(super) fn streamed(
+    image: &hayro_interpret::RasterImage<'_>,
+    transform: Affine,
+    level: Level,
+    guard: &super::Guard,
+) -> Option<(Pixmap, Affine, Rect)> {
+    let rows = image.flate_rows()?;
+    let (w, h) = (image.width(), image.height());
+    let limit = hayro_interpret::hayro_syntax::max_decoded_len();
+    // An aligned image that fits still uses the regular integer-size scaler.
+    let oversized = rows.packed_len() > limit as u64;
+    grid(w, h, transform, oversized, |x, y| {
+        let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
+        let mut dest = out.chunks_exact_mut(x.starts.len() * 4);
+        let mut sums: Vec<Vec<u16>> = Vec::new();
+        let mut first = 0;
+        let mut line = 0usize;
+        rows.for_each(|image| {
+            guard.check_cancelled();
+            let (src, channels) = match image {
+                ImageData::Rgb(i) => (&i.data, 3),
+                ImageData::Luma(i) => (&i.data, 1),
+            };
+            for i in first..y.starts.len() {
+                let Some(tap) = line.checked_sub(y.starts[i]) else { break };
+                if i - first == sums.len() {
+                    sums.push(vec![128; src.len() + x.taps * channels + 1]);
+                }
+                let weight = y.weights[i * y.taps + tap];
+                if weight != 0 {
+                    let sum = &mut sums[i - first];
+                    fearless_simd::dispatch!(level, _simd => accumulate(sum, src, weight));
+                }
+            }
+            line += 1;
+            while first < y.starts.len() && (line == h as usize || line == y.starts[first] + y.taps) {
+                let dst = dest.next().unwrap();
+                if channels == 3 {
+                    horizontal::<3>(&sums[0], x, x.taps, false, dst);
+                } else {
+                    horizontal::<1>(&sums[0], x, x.taps, false, dst);
+                }
+                sums[0].fill(128);
+                sums.rotate_left(1);
+                first += 1;
+            }
+        })?;
+        Some(out)
+    })
+}
+
+#[inline(always)]
+fn accumulate(row: &mut [u16], src: &[u8], weight: u16) {
+    for (sum, &v) in row.iter_mut().zip(src) {
+        *sum += u16::from(v) * weight;
+    }
 }
 
 struct Axis {

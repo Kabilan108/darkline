@@ -95,13 +95,19 @@ impl Guard {
         Self(std::rc::Rc::new(GuardInner { cancel, budget, max_calls, used: Default::default(), calls: Default::default(), exceeded: Default::default(), cancelled: Default::default() }))
     }
 
+    /// Long single draws can run for many scanlines between device calls.
+    fn check_cancelled(&self) {
+        if self.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            self.cancelled.set(true);
+            std::panic::resume_unwind(Box::new(StopRender));
+        }
+    }
+
     /// Charge one drawing call of `units` work. When the render was cancelled or ran past
     /// its budget, interpretation stops: the rest of the content stream isn't even read. It
     /// unwinds with [`StopRender`] (no panic hook runs), which the raster code catches.
     fn charge(&self, units: u64) -> bool {
-        if self.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-            self.cancelled.set(true);
-        }
+        self.check_cancelled();
         let used = self.used.get() + units;
         let calls = self.calls.get() + 1;
         self.used.set(used);
@@ -278,8 +284,8 @@ impl<'r> Renderer<'r> {
 
 impl<'a, 'r> Device<'a> for Renderer<'r> {
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
-        // An image costs its pixels, 256 a unit, at most the decode limit's: no decode makes
-        // more (past it an image decodes smaller or is refused). One past what's left of the
+        // An image costs its pixels, 256 a unit, at most the decode limit's. Only a full
+        // charge permits streaming a larger source into a reduced image. One past what's left of the
         // budget stopped the page there, blank after it (125 images declaring 900 M pixels each:
         // the third); it gets half of what's left instead, its decodes limited to that, so it's
         // drawn less sharp and the rest of the page is drawn. Only while that half is worth a
@@ -296,13 +302,13 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             if self.global.guard.charge(units) {
                 return;
             }
-            Self::draw_pdf_image(self, image, props);
+            Self::draw_pdf_image(self, image, props, true);
         } else {
             if self.global.guard.charge(share) {
                 return;
             }
             let bytes = usize::try_from((share - 64).saturating_mul(256)).unwrap_or(usize::MAX);
-            with_max_decoded_len(bytes, || Self::draw_pdf_image(self, image, props));
+            with_max_decoded_len(bytes, || Self::draw_pdf_image(self, image, props, false));
         }
     }
 
