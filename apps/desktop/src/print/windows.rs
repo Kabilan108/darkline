@@ -20,12 +20,12 @@ mod modern;
 use super::{Event, Events, Failure, Job, PrintPath};
 use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
 use reader_i18n::t;
-use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Scale, Sheet};
+use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
 use rune::raw_window_handle::RawWindowHandle;
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{GetLastError, HGLOBAL, HWND, SetLastError};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DM_COLOR, DMCOLOR_MONOCHROME, DEVMODEW, DeleteDC, GetDeviceCaps, HALFTONE, HDC,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DM_COLOR, DM_ORIENTATION, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DMCOLOR_MONOCHROME, DEVMODEW, DeleteDC, GetDeviceCaps, HALFTONE, HDC,
     HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, RGBQUAD, SRCCOPY, SetBrushOrgEx, SetStretchBltMode,
     StretchDIBits, VERTRES,
 };
@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     PD_CURRENTPAGE, PD_NOSELECTION, PD_PAGENUMS, PD_RESULT_PRINT, PD_RETURNDC, PD_SELECTION, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PRINTPAGERANGE,
-    PrintDlgExW, START_PAGE_GENERAL,
+    PD_RETURNDEFAULT, PRINTDLGW, PrintDlgW, PrintDlgExW, START_PAGE_GENERAL,
 };
 
 /// The most the printer gets: past it a bitmap only grows the spool (A4 at 600 dpi is 35 Mpx).
@@ -74,6 +74,7 @@ impl PrintPath for Dialog {
 /// Where the job goes: the printer's device context, its pages, and whether it prints in grey.
 struct Target {
     dc: HDC,
+    can_choose: bool,
     pages: Vec<usize>,
     grey: bool,
 }
@@ -108,7 +109,19 @@ fn run(mut job: Job, owner: isize) -> Result<(), String> {
 fn dialog(job: &Job, owner: isize) -> Result<Option<Target>, String> {
     let n = job.doc.page_count().max(1);
     let mut ranges = [PRINTPAGERANGE { nFromPage: 0, nToPage: 0 }; 32];
-    let (mode, names) = *LAST.lock().unwrap();
+    let (mut mode, mut names) = *LAST.lock().unwrap();
+    if mode == 0 && names == 0 {
+        // Ask for the driver's own DEVMODE (including its private tail) without
+        // showing a dialog. Never change printer defaults or reset the returned DC.
+        let mut defaults = PRINTDLGW { lStructSize: size_of::<PRINTDLGW>() as u32, Flags: PD_RETURNDEFAULT, ..Default::default() };
+        // SAFETY: empty input handles; on success the caller owns both returned handles.
+        if unsafe { PrintDlgW(&mut defaults) } != 0 {
+            mode = defaults.hDevMode as usize;
+            names = defaults.hDevNames as usize;
+            *LAST.lock().unwrap() = (mode, names);
+        }
+    }
+    driver_settings(mode as HGLOBAL, Some(job.layout.landscape));
     // SAFETY: an all-zero PRINTDLGEXW is its documented empty state; the fields set below.
     let mut pd: PRINTDLGEXW = unsafe { std::mem::zeroed() };
     pd.lStructSize = size_of::<PRINTDLGEXW>() as u32;
@@ -148,21 +161,31 @@ fn dialog(job: &Job, owner: isize) -> Result<Option<Target>, String> {
     } else {
         (0..n).collect()
     };
-    Ok(Some(Target { dc: pd.hDC, pages, grey: monochrome(pd.hDevMode) }))
+    // The person can switch printers in the dialog. Only the returned
+    // DEVMODE says whether the final printer offered an orientation choice.
+    let (can_choose, grey) = driver_settings(pd.hDevMode, None);
+    Ok(Some(Target { dc: pd.hDC, can_choose, pages, grey }))
 }
 
-/// Whether the dialog's settings say black and white.
+/// Seed orientation only on input. Read orientation support and colour on output.
 #[allow(unsafe_code)]
-fn monochrome(mode: HGLOBAL) -> bool {
+fn driver_settings(mode: HGLOBAL, seed: Option<bool>) -> (bool, bool) {
     if mode.is_null() {
-        return false;
+        return (false, false);
     }
-    // SAFETY: the dialog's DEVMODEW, locked while it is read.
+    // SAFETY: a printer DEVMODEW from the common dialog; access only while locked.
     unsafe {
-        let dm = GlobalLock(mode) as *const DEVMODEW;
-        let grey = !dm.is_null() && (*dm).dmFields & DM_COLOR != 0 && (*dm).dmColor == DMCOLOR_MONOCHROME;
+        let dm = GlobalLock(mode).cast::<DEVMODEW>();
+        if dm.is_null() {
+            return (false, false);
+        }
+        let supported = (*dm).dmFields & DM_ORIENTATION != 0;
+        if supported && let Some(landscape) = seed {
+            (*dm).Anonymous1.Anonymous1.dmOrientation = if landscape { DMORIENT_LANDSCAPE } else { DMORIENT_PORTRAIT } as i16;
+        }
+        let grey = (*dm).dmFields & DM_COLOR != 0 && (*dm).dmColor == DMCOLOR_MONOCHROME;
         GlobalUnlock(mode);
-        grey
+        (supported, grey)
     }
 }
 
@@ -177,7 +200,6 @@ fn paper(dc: HDC) -> (Sheet, f32) {
     let pt = |px: i32, dpi: i32| px as f64 * 72.0 / dpi as f64;
     let mut sheet = Sheet::new(pt(phys_w, dpi_x), pt(phys_h, dpi_y));
     sheet.margins = [pt(off_x, dpi_x), pt(off_y, dpi_y), pt(phys_w - off_x - res_w, dpi_x), pt(phys_h - off_y - res_h, dpi_y)];
-    sheet.scale = Scale::Shrink;
     (sheet, dpi_x.max(dpi_y) as f32)
 }
 
@@ -190,7 +212,7 @@ fn draw(job: &Job, target: &Target) -> Result<(), String> {
     let (dpi_x, dpi_y) = (cap(LOGPIXELSX).max(1), cap(LOGPIXELSY).max(1));
     let (phys_w, phys_h) = (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT));
     let (off_x, off_y) = (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY));
-    let (sheet, _) = paper(dc);
+    let sheet = job.layout.sheet(paper(dc).0, target.can_choose);
     let options = PrintOptions { pages: target.pages.clone(), markups: true, sheet: Some(sheet), as_image: None, drawn_by_us: true };
     let low = job.permission == PrintPermission::LowQuality;
     let dpi = (dpi_x.max(dpi_y) as f32).min(if low { LOW_QUALITY_DPI } else { MAX_DPI });

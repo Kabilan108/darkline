@@ -275,6 +275,7 @@ impl Layer {
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
                     || crate::groups::dialog_open(s)
+                    || crate::print::dialog_open(s)
                     || crate::js::dialog_open(s)
                     || s.pending_gotor.is_some()
             }

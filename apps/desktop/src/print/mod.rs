@@ -1,6 +1,6 @@
 //! Printing: core writes the print-ready PDF
-//! (`reader_ops::print`) and the system's own print path and dialog take it from there; there is
-//! no print dialog of our own. macOS: the print panel as a sheet on the window, with a small
+//! (`reader_ops::print`) and the system's own print path and dialog take it from there; we ask for
+//! the job's orientation first. macOS: the print panel as a sheet on the window, with a small
 //! accessory for our two options (`macos.rs`). Linux: the desktop portal's dialog (`portal.rs`).
 //! File ▸ Save as PDF… writes the same job to a file.
 //!
@@ -10,6 +10,9 @@
 //! for into a pipe the portal reads. Everything slow runs on a worker; the UI thread only shows
 //! the dialog. Failures show in an error pill that stays until it's closed or Save as PDF… is
 //! picked (DESIGN.md: errors), the engine's words under Details, and go to the log.
+
+mod orientation;
+pub use orientation::{Layout, Orientation, dialog, dialog_open};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -34,6 +37,7 @@ use std::time::Duration;
 
 /// A job on its way to the system: the tab's document as shown (edits included).
 pub struct Job {
+    pub layout: Layout,
     pub doc: EditDoc,
     /// The document's file (for the log when printing fails).
     pub path: PathBuf,
@@ -44,9 +48,9 @@ pub struct Job {
     pub selected: Vec<usize>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub permission: PrintPermission,
-    /// Each page's size as shown, points (the tab's layout).
+    /// Exact displayed sizes in points, for checking the macOS pass-through.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub sizes: std::sync::Arc<Vec<reader_core::Size>>,
+    pub sizes: Vec<reader_core::Size>,
     /// The file as it was at ⌘P (macOS: an APFS clone), which `doc` reads.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub snapshot: Option<Snapshot>,
@@ -247,6 +251,8 @@ fn on_window(w: &rune::WindowHandle) {
 
 /// The app's printing state.
 pub struct Printing {
+    /// The tab that asked to print and the choice for this invocation only.
+    pub choice: Option<(u64, Orientation)>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     /// A job is being prepared or its dialog is open (a second ⌘P waits for it).
@@ -272,7 +278,7 @@ pub struct Error {
 impl Default for Printing {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Printing { tx, rx, busy: false, preparing: None, error: None }
+        Printing { tx, rx, choice: None, busy: false, preparing: None, error: None }
     }
 }
 
@@ -321,15 +327,15 @@ struct Source {
     title: String,
     current: usize,
     selected: Vec<usize>,
-    sizes: std::sync::Arc<Vec<reader_core::Size>>,
+    displayed: reader_core::Document,
 }
 
 fn source(s: &App) -> Option<Source> {
     let tab = s.tab()?;
-    tab.doc.as_ref()?;
+    let displayed = tab.doc.clone()?;
     let doc = tab.edit.editor.as_ref().map(|e| e.doc.clone());
     let selected = crate::edit::page_commands::for_dialog(s).unwrap_or_default();
-    Some(Source { doc, path: tab.path.clone(), title: tab.title.clone(), current: tab.view.current_page(s.viewport), selected, sizes: tab.view.layout.sizes.clone() })
+    Some(Source { doc, path: tab.path.clone(), title: tab.title.clone(), current: tab.view.current_page(s.viewport), selected, displayed })
 }
 
 fn open_doc(doc: Option<EditDoc>, path: &Path) -> Result<EditDoc, String> {
@@ -346,7 +352,16 @@ fn refused(title: &str, path: &Path) -> Failure {
 
 /// File ▸ Print… (⌘P).
 pub fn open(s: &mut App, _tx: &mut Tx) {
-    if s.print.busy {
+    if !s.print.busy && !dialog_open(s)
+        && let Some(tab) = s.tab().filter(|tab| tab.doc.is_some())
+    {
+        s.print.choice = Some((tab.id, Orientation::configured()));
+    }
+}
+
+fn start(s: &mut App) {
+    let Some((tab, mode)) = s.print.choice.take() else { return };
+    if s.tab().is_none_or(|t| t.id != tab) {
         return;
     }
     // What's being typed goes into the job, then the document's Will Print scripts (their change
@@ -354,7 +369,7 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
     // dialog closes.
     crate::edit::commit_typing(s);
     crate::js::will_print(s);
-    let Some(Source { doc, path, title, current, selected, sizes }) = source(s) else { return };
+    let Some(Source { doc, path, title, current, selected, displayed }) = source(s) else { return };
     trace("print asked");
     // A headless run says why first, on every system (one without a print path yet too).
     if let Some(why) = headless_refusal(rune::is_headless()) {
@@ -396,7 +411,11 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
                 r
             })
             .ok();
-        ev.send(Event::Ready(Box::new(Job { doc, path, title, current, selected, permission, sizes, snapshot, rewrite })));
+        // The view may still have provisional sizes (every page like the first).
+        // Resolve them here on the worker, including edits, before choosing paper.
+        let sizes = displayed.page_sizes();
+        let layout = mode.layout(&sizes, &selected);
+        ev.send(Event::Ready(Box::new(Job { layout, doc, path, title, current, selected, permission, sizes, snapshot, rewrite })));
     });
 }
 
@@ -542,7 +561,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn pdf(objs: &[&str]) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let x = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+        for o in offs {
+            pdf.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+        pdf
+    }
 
+    mod orientation;
 
     /// H-6 (security audit): print jobs (a decrypted copy of an encrypted document,
     /// say) are spooled in a folder that is this user's only, never a shared one.
@@ -569,18 +604,7 @@ mod tests {
         let pid = std::process::id();
         let planted: Vec<_> = (0..500).map(|n| dir.join(format!("{pid}-{n}.pdf"))).filter(|p| std::os::unix::fs::symlink(&victim, p).is_ok()).collect();
         let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", "<< /Length 13 >>\nstream\n(secret text)\nendstream"];
-        let mut pdf = b"%PDF-1.7\n".to_vec();
-        let mut offs = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offs.push(pdf.len());
-            pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-        }
-        let x = pdf.len();
-        pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f\r\n");
-        for o in offs {
-            pdf.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-        }
-        pdf.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n").as_bytes());
+        let pdf = pdf(&objs);
         let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(pdf)), None, None).unwrap();
         let r = super::prepare(&doc, &reader_ops::print::PrintOptions::all(1));
         let followed = std::fs::read(&victim).unwrap() != b"the victim's file";

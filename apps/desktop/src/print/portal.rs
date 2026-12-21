@@ -101,7 +101,13 @@ fn number(m: &Vars, k: &str) -> Option<f64> {
 
 fn run(job: Job, parent: &str) -> Result<(), Fail> {
     let conn = Connection::session().map_err(|e| Fail::Unavailable(reader_log::chain(&e)))?;
-    let (mut settings, setup) = LAST.lock().unwrap().clone().unwrap_or_default();
+    let (mut settings, mut setup) = LAST.lock().unwrap().clone().unwrap_or_default();
+    // GTK reads the page setup; other portals also read the print setting.
+    // Replace both even on the first job, before the dialog gets the final say.
+    let orientation = if job.layout.landscape { "landscape" } else { "portrait" };
+    for (map, key) in [(&mut setup, "Orientation"), (&mut settings, "orientation")] {
+        map.insert(key.into(), OwnedValue::from(zbus::zvariant::Str::from(orientation)));
+    }
     // Two pages selected or more (`print::source`): the dialog starts on Selection; else on what
     // it had, unless that was a selection there's no longer.
     match (job.selected.is_empty(), text(&settings, "print-pages").as_deref()) {
@@ -181,20 +187,37 @@ fn options(job: &Job, settings: &Vars, setup: &Vars) -> PrintOptions {
         Some("ranges") => text(settings, "page-ranges").map(|r| ranges(&r, n)).filter(|p| !p.is_empty()).unwrap_or_else(|| (0..n).collect()),
         _ => (0..n).collect(),
     };
+    PrintOptions { pages, markups: true, sheet: Some(paper(job.layout, settings, setup)), as_image: None, drawn_by_us: false }
+}
+
+fn paper(layout: super::Layout, settings: &Vars, setup: &Vars) -> Sheet {
     let mm = |k: &str| number(setup, k).map(|v| v * 72.0 / 25.4);
     let (w, h) = match (mm("Width"), mm("Height")) {
         (Some(w), Some(h)) if w > 1.0 && h > 1.0 => (w, h),
         _ => Sheet::paper("a4").unwrap_or((595.0, 842.0)),
     };
-    let landscape = text(setup, "Orientation").is_some_and(|o| o.contains("landscape"));
+    let orientation = text(setup, "Orientation").or_else(|| text(settings, "orientation"));
+    let landscape = orientation.as_deref().map_or(layout.landscape, |o| o.contains("landscape"));
     let (w, h) = if landscape { (w.max(h), w.min(h)) } else { (w.min(h), w.max(h)) };
-    let mut sheet = Sheet::new(w, h);
+    let mut sheet = layout.sheet(Sheet::new(w, h), orientation.is_some());
     let m = [mm("MarginLeft"), mm("MarginTop"), mm("MarginRight"), mm("MarginBottom")].map(|v| v.unwrap_or(0.0));
-    sheet.margins = if landscape { [m[1], m[2], m[3], m[0]] } else { m };
+    // GTK stores margins on the unrotated paper (see GtkPrintContext's
+    // translate_into_margin). In landscape the bottom edge becomes the left.
+    let reverse = orientation.as_deref().is_some_and(|o| o.starts_with("reverse"));
+    sheet.margins = match (landscape, reverse) {
+        (false, false) => m,
+        (true, false) => [m[3], m[0], m[1], m[2]],
+        (false, true) => [m[2], m[3], m[0], m[1]],
+        (true, true) => [m[1], m[2], m[3], m[0]],
+    };
+    // Neither reverse orientation is suggested by us.
+    sheet.auto_rotate &= !reverse;
     let scale = number(settings, "scale").unwrap_or(100.0);
     // The dialog's Scale, with shrink-oversized when it is left at 100%.
-    sheet.scale = if (scale - 100.0).abs() < 0.01 { Scale::Shrink } else { Scale::Percent(scale) };
-    PrintOptions { pages, markups: true, sheet: Some(sheet), as_image: None, drawn_by_us: false }
+    if (scale - 100.0).abs() >= 0.01 {
+        sheet.scale = Scale::Percent(scale);
+    }
+    sheet
 }
 
 /// GTK's `page-ranges` setting: 0-based `a-b` and `c`, comma-separated.
@@ -210,4 +233,26 @@ fn ranges(spec: &str, n: usize) -> Vec<usize> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portal_page_setup_wins_and_turns_the_unprintable_edges() {
+        let layout = super::super::Orientation::Auto.layout(&[reader_core::Size::new(400., 500.)], &[]);
+        let settings = Vars::from([("orientation".into(), OwnedValue::from(zbus::zvariant::Str::from("portrait")))]);
+        let mut setup = Vars::new();
+        for (key, mm) in [("Width", 210.), ("Height", 297.), ("MarginLeft", 2.), ("MarginTop", 3.), ("MarginRight", 4.), ("MarginBottom", 5.)] {
+            setup.insert(key.into(), OwnedValue::from(mm));
+        }
+        for (orientation, edges) in [("portrait", [2., 3., 4., 5.]), ("landscape", [5., 2., 3., 4.]), ("reverse-portrait", [4., 5., 2., 3.]), ("reverse-landscape", [3., 4., 5., 2.])] {
+            setup.insert("Orientation".into(), OwnedValue::from(zbus::zvariant::Str::from(orientation)));
+            let sheet = paper(layout, &settings, &setup);
+            assert_eq!(sheet.width > sheet.height, orientation.contains("landscape"));
+            assert_eq!(sheet.auto_rotate, orientation == "portrait");
+            assert_eq!(sheet.margins.map(|v| (v * 25.4 / 72.).round()), edges);
+        }
+    }
 }

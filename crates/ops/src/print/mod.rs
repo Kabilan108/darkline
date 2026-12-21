@@ -184,6 +184,11 @@ pub fn needs_rewrite(d: &EditDoc) -> Option<&'static str> {
     for (i, &p) in s.page_refs().iter().enumerate() {
         d.relax(i);
         let g = PageGeom::of(d, p);
+        // Pass only upright media through: a filter can orient from the raw MediaBox
+        // before applying /Rotate. The writer bakes the turn into the content once.
+        if g.rotate != 0 {
+            return Some("rotated pages");
+        }
         if g.visible() != g.media {
             return Some("cropped pages");
         }

@@ -13,13 +13,13 @@ use super::super::{Job, prepare, trace};
 use super::{BAND_BYTES, MAX_DPI, threads};
 use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
 use reader_i18n::t;
-use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Scale, Sheet};
+use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Foundation::{IPropertyValue, PropertyValue, TypedEventHandler};
 use windows::Graphics::Printing::OptionDetails::{PrintTaskOptionChangedEventArgs, PrintTaskOptionDetails};
 use windows::Graphics::Printing::{
-    IPrintDocumentSource, IPrintDocumentSource_Impl, PrintColorMode, PrintManager, PrintTaskCompletedEventArgs, PrintTaskCompletion, PrintTaskOptions,
+    IPrintDocumentSource, IPrintDocumentSource_Impl, PrintColorMode, PrintManager, PrintOrientation, PrintTaskCompletedEventArgs, PrintTaskCompletion, PrintTaskOptions,
     PrintTaskRequestedEventArgs, PrintTaskSourceRequestedHandler, StandardPrintTaskOptions,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND};
@@ -83,6 +83,7 @@ struct State {
     /// Taken back when the dialog can't show.
     job: Option<Job>,
     markups: bool,
+    suggested: bool,
     /// The last `Paginate`'s settings, which `MakePage` draws.
     plan: Option<Plan>,
     preview: Option<IPrintPreviewDxgiPackageTarget>,
@@ -127,7 +128,7 @@ pub fn show(job: Job, owner: isize) -> Shown {
         Err(e) => return Shown::Unavailable(Box::new(job), format!("GetForWindow: {}", e.message())),
     };
     let shared = Arc::new(Shared {
-        state: Mutex::new(State { job: Some(job), markups: true, plan: None, preview: None, device: None, failed: None }),
+        state: Mutex::new(State { job: Some(job), markups: true, suggested: false, plan: None, preview: None, device: None, failed: None }),
         owner,
         requested: AtomicBool::new(false),
         completion: Mutex::new(None),
@@ -192,7 +193,16 @@ fn pump(done: impl Fn() -> bool) {
 /// The dialog wants a print task: its pages are ours, its options the standard ones and ours.
 fn requested(shared: &Arc<Shared>, args: &PrintTaskRequestedEventArgs) -> windows::core::Result<()> {
     shared.requested.store(true, Ordering::SeqCst);
-    let title = shared.state.lock().unwrap().job()?.title.clone();
+    // This panel opens on All, unlike the classic dialog's Selection. Wait
+    // until the task is requested (no classic fallback) to change its seed.
+    let (title, landscape) = {
+        let mut st = shared.state.lock().unwrap();
+        let job = st.job.as_mut().ok_or(E_FAIL)?;
+        if !job.selected.is_empty() {
+            job.layout = job.layout.mode.layout(&job.sizes, &[]);
+        }
+        (job.title.clone(), job.layout.landscape)
+    };
     let s = shared.clone();
     let source = PrintTaskSourceRequestedHandler::new(move |a| {
         let source: IPrintDocumentSource = Source(s.clone()).into();
@@ -200,6 +210,8 @@ fn requested(shared: &Arc<Shared>, args: &PrintTaskRequestedEventArgs) -> window
     });
     let task = args.Request()?.CreatePrintTask(&HSTRING::from(title), &source)?;
     let options = task.Options()?;
+    let suggested = options.SetOrientation(if landscape { PrintOrientation::Landscape } else { PrintOrientation::Portrait }).is_ok();
+    shared.state.lock().unwrap().suggested = suggested;
     let ranges = options.PageRangeOptions()?;
     ranges.SetAllowAllPages(true)?;
     ranges.SetAllowCurrentPage(true)?;
@@ -247,13 +259,23 @@ fn requested(shared: &Arc<Shared>, args: &PrintTaskRequestedEventArgs) -> window
 
 /// The dialog's settings for `job`: its pages (the Pages choice: none listed is all), the paper
 /// and printable area of its first sheet, the printer's resolution and colour.
-fn plan(job: &Job, options: &PrintTaskOptions, markups: bool) -> windows::core::Result<Plan> {
+fn plan(job: &Job, options: &PrintTaskOptions, markups: bool, suggested: bool) -> windows::core::Result<Plan> {
     let d = options.GetPageDescription(1)?;
     let pt = |dip: f32| dip as f64 * 72.0 / 96.0;
     let (w, h, r) = (d.PageSize.Width, d.PageSize.Height, d.ImageableRect);
-    let mut sheet = Sheet::new(pt(w), pt(h));
+    // The selected printer can change after SetOrientation. Flipped modes
+    // are explicit panel choices even when the dimensions did not swap.
+    let orientation = options.Orientation().ok();
+    let can_choose = match orientation {
+        Some(PrintOrientation::NotAvailable) => false,
+        Some(PrintOrientation::Portrait | PrintOrientation::Landscape) => true,
+        _ => suggested,
+    };
+    let mut sheet = job.layout.sheet(Sheet::new(pt(w), pt(h)), can_choose);
+    if matches!(orientation, Some(PrintOrientation::PortraitFlipped | PrintOrientation::LandscapeFlipped)) {
+        sheet.auto_rotate = false;
+    }
     sheet.margins = [pt(r.X), pt(r.Y), pt(w - r.X - r.Width), pt(h - r.Y - r.Height)].map(|m| m.max(0.0));
-    sheet.scale = Scale::Shrink;
     let n = job.doc.page_count();
     let ranges = options.CustomPageRanges()?;
     let mut pages = Vec::new();
@@ -289,7 +311,7 @@ impl IPrintDocumentPageSource_Impl for Source_Impl {
     fn MakeDocument(&self, options: Ref<IInspectable>, target: Ref<IPrintDocumentPackageTarget>) -> windows::core::Result<()> {
         let options: PrintTaskOptions = options.ok()?.cast()?;
         let mut st = self.0.state.lock().unwrap();
-        let plan = plan(st.job()?, &options, st.markups)?;
+        let plan = plan(st.job()?, &options, st.markups, st.suggested)?;
         let r = print(st.job()?, &plan, target.ok()?);
         if let Err(e) = &r {
             st.failed = Some(e.clone());
@@ -307,7 +329,7 @@ impl IPrintPreviewPageCollection_Impl for Collection_Impl {
     fn Paginate(&self, _current: u32, options: Ref<IInspectable>) -> windows::core::Result<()> {
         let options: PrintTaskOptions = options.ok()?.cast()?;
         let mut st = self.0.state.lock().unwrap();
-        let plan = plan(st.job()?, &options, st.markups)?;
+        let plan = plan(st.job()?, &options, st.markups, st.suggested)?;
         let preview = st.preview.clone().ok_or_else(|| fail("no preview target"))?;
         trace(&format!(
             "print preview: {} sheets of {:.0}x{:.0} pt, margins {:?}, {} dpi{}{}",

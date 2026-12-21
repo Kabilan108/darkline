@@ -10,11 +10,11 @@
 //! cancels AppKit's own job and hands the spooler a file, once per click, from a worker
 //! (`PMPrinterPrintWithFile`):
 //! - every page, the file printing right as it is (`reader_ops::print::needs_rewrite`), every
-//!   page fitting the paper: the document's own file, as the APFS clone taken at ⌘P;
+//!   page already laid out on the paper: the document's own file, as the APFS clone taken at ⌘P;
 //! - otherwise our writer, those pages only (a range, the selection), with no range sent along:
 //!   the hand-off ignores PrintCore's page fields, and a range covering the whole file makes
 //!   macOS's filter draw every page again (minutes for 17,150 pages);
-//! - pages larger than the paper laid out on it by core (shrink oversized, auto-rotate).
+//! - all other sizes laid out by core, just as in the preview.
 //!
 //! macOS applies copies, pages per sheet, two-sided, odd or even, page order and paper to the
 //! file; the panel's Scale it ignores there, so a scaled job is ours, laid out at that scale. Saving as PDF from the panel writes the same file there; other
@@ -27,7 +27,7 @@ use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSButton, NSControlStateValueOff, NSControlStateValueOn, NSGraphicsContext, NSPrintAllPages, NSPrintCancelJob, NSPrintFirstPage, NSPrintInfo,
-    NSPrintLastPage, NSPrintOperation, NSPrintPanelAccessorizing, NSPrintPanelAccessorySummaryItemDescriptionKey, NSPrintPanelAccessorySummaryItemNameKey,
+    NSPaperOrientation, NSPrintLastPage, NSPrintOperation, NSPrintPanelAccessorizing, NSPrintPanelAccessorySummaryItemDescriptionKey, NSPrintPanelAccessorySummaryItemNameKey,
     NSPrintPanelOptions, NSPrintRenderingQuality, NSPrintingPaginationMode, NSStackView, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
     NSWindow,
 };
@@ -367,7 +367,7 @@ impl PrintView {
         let Some(idx) = st.shown_at(selection, k - 1) else { return };
         let t0 = Instant::now();
         let Some(size) = st.size(idx) else { return };
-        let sheet = sheet(&info);
+        let sheet = st.job.layout.sheet(sheet(&info), true);
         let p = place(size, &sheet);
         let cg = gc.CGContext();
         let c = Some(&*cg);
@@ -441,8 +441,13 @@ impl PrintView {
             return;
         }
         let everything = !selection && pages.len() == st.pages;
-        let paper = sheet(&info);
-        let oversized = pages.iter().any(|&i| st.job.sizes.get(i).is_some_and(|s| s.w as f64 > paper.width + 0.5 || s.h as f64 > paper.height + 0.5));
+        let paper = st.job.layout.sheet(sheet(&info), true);
+        // Even a smaller page may need turning or centring. Only skip the writer when
+        // the original media already matches the preview, including its placement.
+        let layout = pages.iter().any(|&i| st.job.sizes.get(i).is_none_or(|s| {
+            let size = (s.w as f64, s.h as f64);
+            size != (paper.width, paper.height) || place(size, &paper).rect != [0.0, 0.0, paper.width, paper.height]
+        }));
         let image = st.as_image && st.job.permission == PrintPermission::Allowed;
         // The panel's Scale is in the page format, which the hand-off ignores: we apply it.
         let mut scale = 100.0f64;
@@ -450,7 +455,7 @@ impl PrintView {
         unsafe { pm::PMGetScale(format, &mut scale) };
         let scaled = (scale - 100.0).abs() > 0.01 && scale > 0.0;
         let rewrite = st.rewrite();
-        let original = everything && rewrite.is_none() && !oversized && !image && !scaled;
+        let original = everything && rewrite.is_none() && !layout && !image && !scaled;
         // Copies of what the worker needs, made here on the main thread.
         let printer = match to_file {
             Some(_) => pm::Held(std::ptr::null_mut()),
@@ -483,18 +488,13 @@ impl PrintView {
             let snapshot = st.job.snapshot.take();
             Plan::Original(snapshot.as_ref().map_or(st.job.path.clone(), |s| s.path().to_path_buf()), snapshot)
         } else {
-            let sheet = if scaled {
-                Some(Sheet { scale: Scale::Percent(scale), auto_rotate: true, ..paper })
-            } else {
-                oversized.then_some(Sheet { scale: Scale::Shrink, auto_rotate: true, ..paper })
-            };
-            // As Linux's "print job of" line: what the checks lay their own job out on.
-            if let Some(s) = &sheet {
-                super::trace(&format!("print laid out on {:.2}x{:.2} pt, margins {:?}", s.width, s.height, s.margins));
-            }
-            Plan::Write(PrintOptions { pages, markups: st.markups, sheet, as_image: image.then_some(IMAGE_DPI), drawn_by_us: false })
+            // Always give the writer the preview's paper. Its true page size
+            // includes /UserUnit even when the displayed size matched the sheet.
+            let sheet = if scaled { Sheet { scale: Scale::Percent(scale), ..paper } } else { paper };
+            super::trace(&format!("print laid out on {:.2}x{:.2} pt, margins {:?}", sheet.width, sheet.height, sheet.margins));
+            Plan::Write(PrintOptions { pages, markups: st.markups, sheet: Some(sheet), as_image: image.then_some(IMAGE_DPI), drawn_by_us: false })
         };
-        let why = if original { "the document's own file" } else { rewrite.unwrap_or(if image { "print as image" } else if scaled { "scaled" } else if oversized { "pages larger than the paper" } else { "a range" }) };
+        let why = if original { "the document's own file" } else { rewrite.unwrap_or(if image { "print as image" } else if scaled { "scaled" } else if layout { "page layout" } else { "a range" }) };
         let (doc, path, title, events, over) = (st.job.doc.clone(), st.job.path.clone(), st.job.title.clone(), st.events.clone(), st.over.clone());
         drop(st);
         super::trace(&format!("print hand-off decided in {:.1} ms: {why}", t0.elapsed().as_secs_f64() * 1000.0));
@@ -754,11 +754,13 @@ fn run(job: Job, window: Option<&rune::WindowHandle>, events: &Events) -> Result
     // Print as Image starts off.
     // Two pages selected or more (`print::source`): the panel starts on Selection.
     let selection = !job.selected.is_empty();
+    let landscape = job.layout.landscape;
     let state = State { job, pages, markups: true, as_image: false, made: HashMap::new(), rewrite: None, handed: false, events: events.clone(), over: Default::default() };
     let view = PrintView::new(mtm, state);
     // A copy of the app's print info: the panel's last choices (printer, paper) carry over.
     // SAFETY: NSPrintInfo implements NSCopying.
     let info: Retained<NSPrintInfo> = unsafe { msg_send![&*NSPrintInfo::sharedPrintInfo(), copy] };
+    info.setOrientation(if landscape { NSPaperOrientation::Landscape } else { NSPaperOrientation::Portrait });
     // Our view lays each page out on the paper itself: no margins, no pagination of AppKit's.
     info.setTopMargin(0.0);
     info.setBottomMargin(0.0);

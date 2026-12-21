@@ -95,6 +95,18 @@ fn general(s: &App, k: &Kit) -> El {
     #[cfg(feature = "fs")]
     rows.push(reopen(k));
     rows.push(recent_files(k));
+    #[cfg(feature = "printing")]
+    {
+        use crate::print::Orientation;
+        let auto = Orientation::configured() == Orientation::Auto;
+        let switch = Switch::new(auto)
+            .label(t::print_auto_orientation())
+            .hide_label()
+            .on_toggle(move |_: &mut App| Orientation::set_auto(!auto))
+            .build(crate::chrome::switch_kit(k.dark))
+            .key("print-auto-orientation-switch");
+        rows.push(setting(k, "print-auto-orientation", t::print_auto_orientation(), None, Some(switch)));
+    }
     rows.push(settings_file(s, k));
     // Active content: document scripts, embedded audio/video, and interactive 3D (all on by default).
     let mut active = vec![crate::js::setting(s, k), crate::media::setting(s, k), crate::scene3d::setting(s, k)];

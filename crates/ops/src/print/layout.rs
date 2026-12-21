@@ -8,6 +8,8 @@ pub enum Scale {
     /// Pages that fit the paper print at their size; larger ones shrink to the printable area
     /// (the default: forms and labels keep their size, nothing is cut).
     Shrink,
+    /// Shrink only when needed to keep even full-bleed pages inside printer margins.
+    Printable,
     /// Every page scaled up or down to the printable area.
     Fit,
     /// Every page at its size, centred on the paper; what is past the paper is cut.
@@ -82,8 +84,7 @@ impl Placement {
 pub fn place(page: (f64, f64), sheet: &Sheet) -> Placement {
     let (pw, ph) = (page.0.max(1e-3), page.1.max(1e-3));
     let [ax, ay, aw, ah] = sheet.printable();
-    let differs = |w: f64, h: f64| (w - h).abs() > 0.5;
-    let rotated = sheet.auto_rotate && differs(pw, ph) && differs(sheet.width, sheet.height) && (pw > ph) != (sheet.width > sheet.height);
+    let rotated = sheet.auto_rotate && pw != ph && sheet.width != sheet.height && (pw > ph) != (sheet.width > sheet.height);
     let (w, h) = if rotated { (ph, pw) } else { (pw, ph) };
     let fit = (aw / w).min(ah / h);
     // Half a point of slack: a page "the size of the paper" often isn't to the last decimal.
@@ -91,7 +92,7 @@ pub fn place(page: (f64, f64), sheet: &Sheet) -> Placement {
     let (scale, in_area) = match sheet.scale {
         Scale::Fit => (fit, true),
         Scale::Shrink if fits_paper => (1.0, false),
-        Scale::Shrink => (fit.min(1.0), true),
+        Scale::Printable | Scale::Shrink => (fit.min(1.0), true),
         Scale::Actual => (1.0, false),
         Scale::Percent(p) => ((p / 100.0).clamp(0.01, 100.0), false),
     };

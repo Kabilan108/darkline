@@ -8,6 +8,10 @@ use rune::Tx;
 pub fn attach(app: rune::App<App>) -> rune::App<App> {
     app
 }
+pub fn dialog_open(_: &App) -> bool {
+    false
+}
+pub fn dialog(_: &App, _: &rune_kit::Kit, _: &mut Vec<rune::El>) {}
 pub fn open(_s: &mut App, _tx: &mut Tx) {}
 pub fn save_as_pdf(_s: &mut App, _tx: &mut Tx) {}
 pub fn poll(_s: &mut App, _tx: &mut Tx) -> bool {

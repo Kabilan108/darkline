@@ -44,7 +44,7 @@ reader-mobile-view = { path = "../crates/mobile-view", features = ["headless"] }
 reader-core = { path = "../crates/core" }
 # The real desktop app (its state, view and Rune wiring), which the desktop-ui suite drives
 # through Rune's headless runtime. No GPU: the page path is the CPU one.
-reader-desktop = { path = "../apps/desktop", default-features = false, features = ["fs", "threads", "system-fonts"] }
+reader-desktop = { path = "../apps/desktop", default-features = false, features = ["fs", "threads", "system-fonts", "printing"] }
 reader-rune-view = { path = "../crates/rune-view", default-features = false, features = ["threads", "system-fonts"] }
 # The 3D scene, viewer and software rasteriser the pdf3d suite drives.
 reader-3d = { path = "../crates/pdf3d" }

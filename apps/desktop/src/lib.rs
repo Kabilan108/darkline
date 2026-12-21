@@ -250,6 +250,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::redact::dialog(s, k, &mut layer);
     edit::dialogs(s, k, &mut layer);
     groups::dialog(s, k, &mut layer);
+    print::dialog(s, k, &mut layer);
     signatures::dialog(s, k, &mut layer, cx.window_size(), insets, cx.is_reduced_motion());
     export::dialog(s, k, &mut layer);
     image_export::layers(s, k, &mut layer);

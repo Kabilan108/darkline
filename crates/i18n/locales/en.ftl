@@ -1232,6 +1232,9 @@ key-ctrl = Ctrl
 key-alt = Alt
 ## Printing. Errors show in a pill as "message: technical reason".
 
+print-orientation = Choose print orientation
+print-orientation-about = Auto turns each page to fit the paper. Changing orientation in the print dialog turns Auto off for this job.
+print-auto-orientation = Choose print orientation automatically
 # A pill while the print job is prepared.
 print-preparing = Preparing to print…
 print-refused = This document doesn’t allow printing
