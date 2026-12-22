@@ -364,8 +364,9 @@ fn draw_image_appearance<'a>(
 }
 
 /// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
-/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
-/// flattener picks in the same order, so a page prints as it is shown.
+/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name; a check box or
+/// radio button that's off shows its `Off` state or nothing. The print flattener picks in the
+/// same order, so a page prints as it is shown.
 fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
     match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
         Object::Stream(stream) => Some(stream),
@@ -378,10 +379,21 @@ fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
 }
 
 fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>> {
-    if let Some(name) = annot.get::<Name<'a>>(AS) {
-        if states.contains_key(name.as_ref()) {
-            return Some(name);
-        }
+    let current = annot.get::<Name<'a>>(AS);
+    if let Some(name) = &current
+        && states.contains_key(name.as_ref())
+    {
+        return current;
+    }
+    // A check box or radio button that's off (its `/AS` is `Off`, or it has none and its field's
+    // `/V` isn't one of its states) is drawn with its `Off` appearance, or not at all when it has
+    // none: never with its on state (ISO 32000-1 12.7.4.2.3). The blank W-9's boxes have only
+    // `/N << /1 ... >>`.
+    if current.as_ref().is_none_or(|n| n.as_ref() == b"Off") && appearance::check_or_radio(annot) {
+        let value = if current.is_none() { appearance::field_value(annot) } else { None };
+        return value
+            .filter(|v| states.contains_key(v.as_ref()))
+            .or_else(|| states.keys().find(|k| k.as_ref() == b"Off"));
     }
     let mut off = None;
     let mut on = Vec::new();

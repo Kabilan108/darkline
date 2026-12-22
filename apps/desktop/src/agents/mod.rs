@@ -423,3 +423,50 @@ static UNDO_TITLE: Mutex<Option<String>> = Mutex::new(None);
 pub fn undo_title_now() -> Option<String> {
     UNDO_TITLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every program the agents start that can run on Windows (any but an absolute Unix path) has
+    /// no console window: a console program (`opencode --version`, run when Settings opens) started
+    /// from the app, which has none, gets a window of its own that flashes up. The function that
+    /// makes the command sets `CREATE_NO_WINDOW`, or `DETACHED_PROCESS` (no console at all).
+    #[test]
+    fn windows_commands_open_no_console_window() {
+        // Spelled apart, so this file's own needle isn't a command.
+        let needle = concat!("Command", "::new(");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents");
+        let mut files = Vec::new();
+        let mut dirs = vec![dir.clone()];
+        while let Some(d) = dirs.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let is_fn = |l: &str| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            words.iter().position(|w| *w == "fn").is_some_and(|at| words[..at].iter().all(|w| w.starts_with("pub") || ["async", "unsafe", "const", "extern", "\"C\"", "\"system\""].contains(w)))
+        };
+        let mut checked = 0;
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.match_indices(needle).all(|(at, _)| line[at + needle.len()..].starts_with("\"/")) {
+                    continue;
+                }
+                let start = (0..=i).rev().find(|&j| is_fn(lines[j])).unwrap_or_else(|| panic!("{}:{}: not in a function", path.display(), i + 1));
+                let indent = &lines[start][..lines[start].len() - lines[start].trim_start().len()];
+                let end = (i..lines.len()).find(|&j| lines[j] == format!("{indent}}}")).unwrap_or(lines.len() - 1);
+                let flagged = lines[start..=end].iter().any(|l| l.contains("creation_flags(") && (l.contains("CREATE_NO_WINDOW") || l.contains("DETACHED_PROCESS")));
+                assert!(flagged, "{}: {} starts a program with a console window on Windows", path.display(), line.trim());
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no commands found under {}", dir.display());
+    }
+}

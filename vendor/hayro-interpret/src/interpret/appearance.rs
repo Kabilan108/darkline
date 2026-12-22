@@ -406,6 +406,19 @@ fn pdf_string(codes: &[u8], s: &mut String) {
     s.push(')');
 }
 
+/// Whether `d` is a check box or radio button: a button field that isn't a push button.
+pub(super) fn check_or_radio(d: &Dict<'_>) -> bool {
+    inherited_bytes(d, b"FT").as_deref() == Some(b"Btn") && inherited_number(d, b"Ff").unwrap_or(0.0) as u32 & PUSHBUTTON == 0
+}
+
+/// A button field's value (`/V`, a state name), from the widget or its field.
+pub(super) fn field_value<'a>(d: &Dict<'a>) -> Option<Name<'a>> {
+    match inherited(d, b"V")? {
+        Object::Name(n) => Some(n),
+        _ => None,
+    }
+}
+
 /// The value of `key` on the field or the nearest ancestor that has it.
 fn inherited<'a>(d: &Dict<'a>, key: &[u8]) -> Option<Object<'a>> {
     let mut cur = Some(d.clone());

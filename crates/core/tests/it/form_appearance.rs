@@ -4,6 +4,11 @@ use super::cjk_and_jpx::{obj, pdf, stream};
 use reader_core::{CancelToken, Document, RenderRequest};
 
 fn form(fields: &[&str]) -> Document {
+    form_with(fields, b"")
+}
+
+/// The fields after objects 1-4, then a 70 x 30 form XObject drawing `appearance`.
+fn form_with(fields: &[&str], appearance: &[u8]) -> Document {
     let refs = (5..5 + fields.len()).map(|n| format!("{n} 0 R ")).collect::<String>();
     let mut objs = vec![
         obj(&format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{refs}] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 4 0 R >> >> >> >>")),
@@ -14,7 +19,7 @@ fn form(fields: &[&str]) -> Document {
     for field in fields {
         objs.push(obj(&format!("<< /Type /Annot /Subtype /Widget {field} >>")));
     }
-    objs.push(stream("/Type /XObject /Subtype /Form /BBox [0 0 70 30]", b""));
+    objs.push(stream("/Type /XObject /Subtype /Form /BBox [0 0 70 30]", appearance));
     Document::from_bytes(pdf(&objs), None).unwrap()
 }
 
@@ -56,4 +61,29 @@ fn win_ansi_amount_from_pdf_doc_encoding_and_utf16() {
         let doc = form(&[&format!("/FT /Tx /Rect [10 50 190 80] /V {value}")]);
         assert_eq!(doc.text_page(0).unwrap().text().trim(), "€100");
     }
+}
+
+#[test]
+fn check_box_off_without_an_off_appearance_draws_empty() {
+    // The blank W-9's boxes: `/AS /Off`, and `/AP /N` has only the on state. An off box shows no
+    // tick, whatever its one appearance draws; an on box (`/AS`, else the field's `/V`) shows it.
+    let cases = [
+        ("/AS /Off", false),
+        ("/AS /Off /V /1", false),
+        ("/V /Off", false),
+        ("", false),
+        ("/Parent << /FT /Btn /V /Off >>", false),
+        ("/AS /1", true),
+        ("/V /1", true),
+        ("/Parent << /FT /Btn /V /1 >>", true),
+    ];
+    for (state, ticked) in cases {
+        let btn = if state.contains("/Parent") { "" } else { "/FT /Btn" };
+        let doc = form_with(&[&format!("{btn} /Rect [10 50 80 80] {state} /AP << /N << /1 6 0 R >> >>")], b"0 g 0 0 70 30 re f");
+        let image = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        assert_eq!(image.data.iter().any(|&c| c < 128), ticked, "{state}");
+    }
+    // Not a button: the one appearance it has is still drawn.
+    let doc = form_with(&["/FT /Tx /Rect [10 50 80 80] /AS /Off /AP << /N << /1 6 0 R >> >>"], b"0 g 0 0 70 30 re f");
+    assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap().data.iter().any(|&c| c < 128));
 }

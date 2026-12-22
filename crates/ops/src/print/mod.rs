@@ -494,7 +494,7 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
     };
     let state = match d.resolve(&normal) {
         Obj::Stream(_) => None,
-        Obj::Dict(states) => Some(appearance_state(ad, &states)?),
+        Obj::Dict(states) => Some(appearance_state(d, ad, &states)?),
         _ => return None,
     };
     let form = match state {
@@ -542,12 +542,23 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
 
 /// The state an appearance state subdictionary's normal appearance comes from, picked in the same
 /// order as the renderer (hayro-interpret): `/AS`, the only state that isn't `Off`, `Off`, then
-/// the first state by name.
-fn appearance_state(ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
-    if let Some(name) = ad.name(b"AS")
+/// the first state by name; a check box or radio button that's off prints its `Off` state or
+/// nothing, never its on state (the blank W-9's boxes have only `/N << /1 ... >>`).
+fn appearance_state(d: &EditDoc, ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
+    let current = d.dget(ad, b"AS");
+    let current = current.as_ref().and_then(Obj::as_name);
+    if let Some(name) = current
         && states.has(name)
     {
         return Some(name.to_vec());
+    }
+    if current.is_none_or(|n| n == b"Off") {
+        let flags = field_entry(d, ad, b"Ff").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
+        // A button that isn't a push button (Ff bit 17).
+        if field_entry(d, ad, b"FT").as_ref().and_then(Obj::as_name) == Some(b"Btn".as_slice()) && flags & (1 << 16) == 0 {
+            let value = if current.is_none() { field_entry(d, ad, b"V").and_then(|v| v.as_name().map(<[u8]>::to_vec)) } else { None };
+            return value.filter(|v| states.has(v)).or_else(|| states.has(b"Off").then(|| b"Off".to_vec()));
+        }
     }
     let mut off = None;
     let mut on = Vec::new();
@@ -563,6 +574,17 @@ fn appearance_state(ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
     }
     on.sort();
     off.or_else(|| on.into_iter().next())
+}
+
+/// A field entry of widget `w`: its own, else its parents' (written inline or as references).
+fn field_entry(d: &EditDoc, w: &Dict, key: &[u8]) -> Option<Obj> {
+    if let Some(v) = d.dget(w, key) {
+        return Some(v);
+    }
+    match w.get(b"Parent")? {
+        Obj::Dict(p) => field_entry(d, p, key),
+        p => forms::inherited(d, p.as_ref()?, key),
+    }
 }
 
 /// A Sound annotation's standard icon (ISO 32000-2 12.5.6.16) as a form XObject: its `/Name`,

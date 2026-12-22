@@ -2437,7 +2437,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,735 @@
+@@ -0,0 +1,748 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
@@ -2844,6 +2844,19 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +        }
 +    }
 +    s.push(')');
++}
++
++/// Whether `d` is a check box or radio button: a button field that isn't a push button.
++pub(super) fn check_or_radio(d: &Dict<'_>) -> bool {
++    inherited_bytes(d, b"FT").as_deref() == Some(b"Btn") && inherited_number(d, b"Ff").unwrap_or(0.0) as u32 & PUSHBUTTON == 0
++}
++
++/// A button field's value (`/V`, a state name), from the widget or its field.
++pub(super) fn field_value<'a>(d: &Dict<'a>) -> Option<Name<'a>> {
++    match inherited(d, b"V")? {
++        Object::Name(n) => Some(n),
++        _ => None,
++    }
 +}
 +
 +/// The value of `key` on the field or the nearest ancestor that has it.
@@ -3289,7 +3302,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,76 +210,195 @@
+@@ -174,76 +210,207 @@
          return;
      }
  
@@ -3500,8 +3513,9 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  }
  
 +/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
-+/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
-+/// flattener picks in the same order, so a page prints as it is shown.
++/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name; a check box or
++/// radio button that's off shows its `Off` state or nothing. The print flattener picks in the
++/// same order, so a page prints as it is shown.
  fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
      match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
          Object::Stream(stream) => Some(stream),
@@ -3518,10 +3532,21 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  }
  
 +fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>> {
-+    if let Some(name) = annot.get::<Name<'a>>(AS) {
-+        if states.contains_key(name.as_ref()) {
-+            return Some(name);
-+        }
++    let current = annot.get::<Name<'a>>(AS);
++    if let Some(name) = &current
++        && states.contains_key(name.as_ref())
++    {
++        return current;
++    }
++    // A check box or radio button that's off (its `/AS` is `Off`, or it has none and its field's
++    // `/V` isn't one of its states) is drawn with its `Off` appearance, or not at all when it has
++    // none: never with its on state (ISO 32000-1 12.7.4.2.3). The blank W-9's boxes have only
++    // `/N << /1 ... >>`.
++    if current.as_ref().is_none_or(|n| n.as_ref() == b"Off") && appearance::check_or_radio(annot) {
++        let value = if current.is_none() { appearance::field_value(annot) } else { None };
++        return value
++            .filter(|v| states.contains_key(v.as_ref()))
++            .or_else(|| states.keys().find(|k| k.as_ref() == b"Off"));
 +    }
 +    let mut off = None;
 +    let mut on = Vec::new();
@@ -3542,7 +3567,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -252,11 +407,35 @@
+@@ -252,11 +419,35 @@
      device: &mut impl Device<'a>,
  ) {
      let num_states = context.num_states();
@@ -3579,7 +3604,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          match op {
              TypedInstruction::SaveState(_) => context.save_state(),
              TypedInstruction::StrokeColorDeviceRgb(s) => {
-@@ -463,11 +642,7 @@
+@@ -463,11 +654,7 @@
              }
              TypedInstruction::DashPattern(p) => {
                  context.stroke_props_mut().dash_offset = p.1.as_f32();
@@ -3592,7 +3617,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::RenderingIntent(_) => {
                  // Ignore for now.
-@@ -493,36 +668,48 @@
+@@ -493,36 +680,48 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -3665,7 +3690,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -556,13 +743,14 @@
+@@ -556,13 +755,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -3681,7 +3706,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +761,23 @@
+@@ -573,17 +773,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -3707,7 +3732,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -694,7 +888,7 @@
+@@ -694,7 +900,7 @@
              }
              TypedInstruction::Shading(s) => {
                  if !context.ocg_state.is_visible() {
@@ -3716,7 +3741,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  let transfer_function = context.compositing().transfer_function.clone();
-@@ -744,14 +938,4 @@
+@@ -744,14 +950,4 @@
              }
              _ => {}
          }

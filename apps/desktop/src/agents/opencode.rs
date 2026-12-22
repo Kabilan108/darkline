@@ -215,7 +215,18 @@ fn restart_with(bin: &Path, after_update: bool) {
 fn command(bin: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(bin).args(args).env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let mut c = Command::new(bin);
+    c.args(args).env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // `opencode` is a console program (bun's `.bun\bin\opencode.exe` is a console shim too): started
+    // from the app, which has no console on Windows, it gets a console window of its own, flashing
+    // up each time Settings looks at its version.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
     let read = |p: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut s = String::new();
