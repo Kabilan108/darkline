@@ -135,6 +135,7 @@ pub(crate) fn install(
     bridge(ctx, state, "__pdf_random", random)?;
     bridge(ctx, state, "__pdf_publish_event", publish_event)?;
     bridge(ctx, state, "__pdf_script_error", script_error)?;
+    bridge(ctx, state, "__pdf_eval", eval)?;
     Ok(())
 }
 
@@ -963,6 +964,94 @@ fn script_error<'a>(
     Ok(Val::undefined())
 }
 
+/// `__pdf_eval(source, scope, this)`, what `eval` calls (dom.js): `source` prepared by
+/// `compat::prepare_eval` against the names `scope` reaches, compiled into this document's VM, and
+/// called with `this`, `scope` and the document. It runs as every script of the document runs: in
+/// the same VM, inside the event that called it and under that event's limits (its steps, time, heap
+/// and the engine's own stack depth), with the same bridges and nothing more.
+///
+/// The engine keeps every module it loads for the life of the VM, outside the heap its limit
+/// measures. So each text compiles once (by its scope's names and its text), and the code a
+/// document has evaluated counts against a budget of its own, as large as the heap: past it `eval`
+/// throws a RangeError, as a script past its heap stops, rather than letting a timer that evaluates
+/// a new text on every tick grow the process without end.
+fn eval<'a>(ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    let (source, scope, this) = (args.get(0), args.get(1), args.get(2));
+    let strict = args.get(3).as_bool() == Some(true);
+    let Some(text) = ctx.text(source).map(|text| text.into_owned()) else {
+        return Ok(source);
+    };
+    let mut names = std::collections::BTreeSet::new();
+    if !scope.is_undefined() && !scope.is_null() {
+        for key in ctx.keys(scope) {
+            if let Some(name) = ctx.text(key) {
+                names.insert(name.into_owned());
+            }
+        }
+    }
+    // Each name with its length first, so no two scopes and texts make the same key.
+    let mut key = String::new();
+    for name in &names {
+        key.push_str(&format!("{}:{name}", name.len()));
+    }
+    key.push(if strict { '\u{1}' } else { '\0' });
+    key.push_str(&text);
+    let cached = state.borrow().eval_cache.get(&key).copied();
+    let function = match cached.and_then(|root| ctx.get_root(root)) {
+        Some(function) => function,
+        None => {
+            if text.len() > crate::limits::MAX_SOURCE_BYTES {
+                return Err(thrown(ctx, "RangeError", &format!("Program is larger than {} bytes.", crate::limits::MAX_SOURCE_BYTES)));
+            }
+            let globals = eval_globals(ctx, state);
+            let code = crate::compat::prepare_eval(&text, &names, strict, &globals).map_err(|message| thrown(ctx, "SyntaxError", &message))?;
+            let cost = code.len() + key.len();
+            if state.borrow().eval_bytes.saturating_add(cost) > crate::limits::MAX_HEAP_BYTES as usize {
+                return Err(thrown(ctx, "RangeError", "Out of memory: the document's scripts evaluated more code than its memory limit."));
+            }
+            let function = ctx.eval_module(&code, "eval")?;
+            if let Some(root) = ctx.root(function) {
+                let mut st = state.borrow_mut();
+                st.eval_cache.insert(key, root);
+                st.eval_bytes += cost;
+            }
+            function
+        }
+    };
+    let Some(doc) = doc_value(ctx, state) else {
+        return Err(ctx.error("the document object is not available"));
+    };
+    ctx.call(function, this, &[scope, doc])
+}
+
+/// The names this VM has as globals, of those a script may take for one: evaluated code leaves
+/// them as they are, and reads any other free name from the document. Asked once per session.
+fn eval_globals(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState>>) -> Rc<std::collections::BTreeSet<String>> {
+    if let Some(globals) = state.borrow().eval_globals.clone() {
+        return globals;
+    }
+    let mut globals = std::collections::BTreeSet::new();
+    for name in crate::compat::global_candidates() {
+        if let Ok(value) = ctx.get_global(name)
+            && (!value.is_undefined() || name == "undefined")
+        {
+            globals.insert(name.to_string());
+        }
+    }
+    let globals = Rc::new(globals);
+    state.borrow_mut().eval_globals = Some(Rc::clone(&globals));
+    globals
+}
+
+/// An error of the engine's own `kind` (`SyntaxError`, `RangeError`), as a script would throw it.
+fn thrown<'a>(ctx: &mut HostCtx<'a>, kind: &str, message: &str) -> Val<'a> {
+    let text = ctx.string(message);
+    match ctx.get_global(kind) {
+        Ok(constructor) => ctx.call(constructor, Val::undefined(), &[text]).unwrap_or_else(|error| error),
+        Err(_) => ctx.error(message),
+    }
+}
+
 fn print_doc<'a>(
     _ctx: &mut HostCtx<'a>,
     state: &Rc<RefCell<HostState>>,
@@ -1238,7 +1327,8 @@ pub(crate) fn run(
 /// Run a link's or widget's JavaScript source with the document as `this` and a Mouse Up event of
 /// type Link, as a viewer reports it. The source is prepared like a document's own script.
 pub(crate) fn run_source(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState>>, source: &str) -> Result<(), String> {
-    let prepared = crate::compat::prepare_script(source);
+    let tag = crate::compat::tag_for([source]);
+    let prepared = crate::compat::prepare(source, crate::compat::Place::Handler(&Default::default()), &tag).source;
     let event = make_event(ctx, state, &Spec::new("Mouse Up", Target::Doc))?;
     let kind = ctx.string("Link");
     ctx.set(event, "type", kind).map_err(|_| "the event's type could not be set".to_string())?;
@@ -1248,7 +1338,7 @@ pub(crate) fn run_source(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState>>, 
     // The module returns its handler (this engine's modules return a value rather than export
     // one); the handler is called with the event just made, as a document's own handler is, so
     // `event.type` and `event.name` reach it whatever global `event` holds.
-    let code = format!("function __link(event) {{\n{prepared}\n}}\nreturn __link;");
+    let code = format!("const {tag}d = doc, {tag}v = __evalAt;\nfunction __link(event) {{\n{prepared}\n}}\nreturn __link;");
     let function = ctx.eval_module(&code, "link-script").map_err(|thrown| ctx.format_val(thrown))?;
     ctx.call(function, doc, &[event]).map_err(|thrown| ctx.format_val(thrown))?;
     Ok(())

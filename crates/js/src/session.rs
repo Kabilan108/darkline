@@ -144,6 +144,12 @@ pub(crate) struct HostState {
     pub user: bool,
     /// The document scripts' labels, by the index the bundle's `catch` reports.
     pub script_labels: Vec<String>,
+    /// The functions `eval` compiled, by their scope's names and text (`dispatch::eval`).
+    pub eval_cache: std::collections::HashMap<String, Root>,
+    /// What they took: their prepared code and keys, in bytes.
+    pub eval_bytes: usize,
+    /// The names the VM has as globals, as evaluated code needs them (`dispatch::eval_globals`).
+    pub eval_globals: Option<Rc<std::collections::BTreeSet<String>>>,
 }
 
 pub(crate) type Key = (u8, u32, u8);
@@ -204,6 +210,9 @@ impl JsSession {
                 unsaved: false,
                 user: false,
                 script_labels: Vec::new(),
+                eval_cache: std::collections::HashMap::new(),
+                eval_bytes: 0,
+                eval_globals: None,
             })),
             bundle: None,
             module: None,

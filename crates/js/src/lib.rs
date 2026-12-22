@@ -32,6 +32,7 @@ pub mod web_providers;
 mod win_clock;
 
 mod bundle;
+mod nesting;
 mod dispatch;
 
 pub use fill::{FillError, FillOptions, FillReport, FieldValue, ScriptRun, fill, has_scripts};
@@ -46,9 +47,12 @@ use psychoscript::{CompiledModule, Runtime};
 /// valid only for the build that made it.
 pub const ENGINE_REV: &str = "48b57eb7aa1439944832d96c3f12b411bf782526";
 
-/// The prelude, concatenated in one module: the shims, the constants, colour, `util`, the `AF*`
+/// The prelude, concatenated in one module: `toSource`, the shims, the constants, colour, `util`, the `AF*`
 /// library and the document model (which ends with the module's `return` of its exports).
 const PRELUDE_SOURCE: &str = concat!(
+    // Ahead of the shims: it keeps the engine's own RegExp methods (source.js says why).
+    include_str!("../prelude/source.js"),
+    "\n",
     include_str!("../prelude/compat.js"),
     "\n",
     include_str!("../prelude/constants.js"),

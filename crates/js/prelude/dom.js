@@ -1086,6 +1086,22 @@ function docMembers() {
   return out;
 }
 
+// ---- eval ----
+
+// A direct `eval(source)`, which compat.rs rewrites to `__evalAt(this, scope, strict)(source)`: the
+// code runs with the caller's `this`, reaches the caller's bindings through `scope`, and keeps its
+// declarations to itself when the caller is strict (dispatch.rs `eval`).
+function evalAt(self, scope, strict) {
+  return function (source) {
+    return typeof source === "string" ? __pdf_eval(source, scope, self, strict === true) : source;
+  };
+}
+
+// `eval` called as a value (`var e = eval; e(s)`): the document's scope, and the document as `this`.
+function globalEval(source) {
+  return typeof source === "string" ? __pdf_eval(source, undefined, doc, false) : source;
+}
+
 // ---- exports ----
 
 const docGetField = function () {
@@ -1165,6 +1181,9 @@ return {
   __mkEvent: makeEvent,
   __docGlobal: docGlobal,
   __docMembers: docMembers,
+  __evalAt: evalAt,
+  eval: globalEval,
+  uneval: __source.uneval,
   __merge: mergeChange,
   __timers: timerList,
   __fireTimer: fireTimer,

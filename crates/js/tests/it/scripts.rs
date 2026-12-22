@@ -1824,3 +1824,240 @@ fn plugin_result_budgets_survive_mixed_logical_and_conditional_types() {
         assert!(matches!(Program::compile(&source), Err(Failure::Limit)));
     }
 }
+
+// ---------- scripted tabs (#648) ----------
+
+/// A form whose "tabs" are push buttons, as some administrative forms make them: each calls a
+/// document-level function that hides one tab's fields and shows another's. The document script
+/// adds its own colours to `color`, calls its functions without a receiver (their `this` must be
+/// the document), reads its state back from hidden fields with `eval` when it opens and writes it
+/// with `toSource()` when the document is saved.
+fn tabbed_form() -> Vec<u8> {
+    let script = r##"
+color.tabOn = ["RGB", 0.33, 0.53, 0.55];
+color.tabOff = ["G", 0.75];
+var activeTab;
+var tabFields = [];
+function start() { loadState(); }
+function loadState() {
+    var parts = this.getField("state").value.split("#");
+    for (var i = 0; i < parts.length; i++) {
+        if (parts[i] != "") eval(parts[i]);
+    }
+    tabFields = eval(this.getField("stateTabs").value);
+}
+function showTab(n) {
+    if (n == activeTab) return;
+    for (var i = 0; i < tabFields[activeTab].length; i++) this.getField(tabFields[activeTab][i]).display = display.hidden;
+    for (var i = 0; i < tabFields[n].length; i++) this.getField(tabFields[n][i]).display = display.visible;
+    this.getField("tab" + activeTab).fillColor = color.tabOff;
+    this.getField("tab" + n).fillColor = color.tabOn;
+    activeTab = n;
+}
+function saveState() {
+    showTab(1);
+    this.getField("state").value = "activeTab=" + activeTab + "#";
+    this.getField("stateTabs").value = tabFields.toSource();
+}
+"##;
+    // 1 catalog, 2 pages, 3 page, 4 contents, 5 font, 6 to 8 the scripts, then the widgets.
+    let mut objects = vec![
+        String::new(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        String::new(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+        action(script),
+        action("this.start();"),
+        action("saveState();"),
+    ];
+    let mut widgets = Vec::new();
+    let mut add = |objects: &mut Vec<String>, body: String| {
+        objects.push(body);
+        widgets.push(objects.len());
+    };
+    for n in 1..=3 {
+        let bg = if n == 1 { "0.33 0.53 0.55" } else { "0.75" };
+        let rect = format!("{} 724 {} 744", 40 + (n - 1) * 154, 190 + (n - 1) * 154);
+        add(&mut objects, format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (tab{n}) /Rect [{rect}] /P 3 0 R /F 4 /MK << /BG [{bg}] >> /DA (/Helv 9 Tf 0 g) /A {} >>", action(&format!("showTab({n});"))));
+    }
+    let inputs = [("claimantName", 1), ("claimantId", 1), ("projectLead", 2), ("projectRef", 2), ("tripFrom", 3), ("tripTo", 3)];
+    for (i, (name, tab)) in inputs.iter().enumerate() {
+        let y = 690 - (i as i32 % 2) * 24;
+        let flags = if *tab == 1 { 4 } else { 2 };
+        add(&mut objects, format!("<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 1 /T ({name}Label) /V ({name}:) /Rect [40 {y} 114 {}] /P 3 0 R /F {flags} /DA (/Helv 10 Tf 0 g) >>", y + 16));
+        add(&mut objects, format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [120 {y} 400 {}] /P 3 0 R /F {flags} /DA (/Helv 10 Tf 0 g) >>", y + 16));
+    }
+    let tabs = r#"[null, ["claimantNameLabel", "claimantName", "claimantIdLabel", "claimantId"], ["projectLeadLabel", "projectLead", "projectRefLabel", "projectRef"], ["tripFromLabel", "tripFrom", "tripToLabel", "tripTo"]]"#;
+    for (name, value) in [("state", "activeTab=1#"), ("stateTabs", tabs)] {
+        add(&mut objects, format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /V ({}) /Rect [0 0 0 0] /P 3 0 R /F 2 >>", esc(value)));
+    }
+    let refs: Vec<String> = widgets.iter().map(|n| format!("{n} 0 R")).collect();
+    let refs = refs.join(" ");
+    objects[0] = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{refs}] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> /Names << /JavaScript << /Names [(tabs) 6 0 R] >> >> /OpenAction 7 0 R /AA << /WS 8 0 R >> >>");
+    objects[2] = format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [{refs}] >>");
+    pdf(&objects)
+}
+
+/// Which of the tabs' input fields are on screen.
+fn shown(doc: &EditDoc) -> Vec<String> {
+    let names = ["claimantName", "claimantId", "projectLead", "projectRef", "tripFrom", "tripTo"];
+    forms::fields(doc)
+        .into_iter()
+        .filter(|f| names.contains(&f.name.as_str()) && f.widgets.iter().all(|w| w.is_visible()))
+        .map(|f| f.name)
+        .collect()
+}
+
+fn background(doc: &EditDoc, name: &str) -> Option<[f64; 3]> {
+    forms::fields(doc).into_iter().find(|f| f.name == name).and_then(|f| f.widgets[0].background)
+}
+
+/// #648: pressing a tab did nothing. The document script stopped at `color.tabOn = …` (`color` was
+/// frozen), `loadState()` called without a receiver had no `this`, and there was no `eval` (nor
+/// `toSource()` for the save).
+#[test]
+fn push_button_tabs_switch_and_keep_their_state_across_a_save() {
+    let mut doc = open(tabbed_form());
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let o = session.open(&doc, &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{:?}", o.diagnostics);
+    apply(&mut doc, o);
+    assert_eq!(shown(&doc), ["claimantName", "claimantId"]);
+
+    let o = session.click_pushbutton(&doc, "tab2", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{:?}", o.diagnostics);
+    apply(&mut doc, o);
+    assert_eq!(shown(&doc), ["projectLead", "projectRef"]);
+    assert_eq!(background(&doc, "tab2"), Some([0.33, 0.53, 0.55]));
+    assert_eq!(background(&doc, "tab1"), Some([0.75, 0.75, 0.75]));
+
+    // Saving writes the state back with toSource(), in the format the form itself was written in.
+    let o = session.will_save(&doc, &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{:?}", o.diagnostics);
+    apply(&mut doc, o);
+    assert_eq!(text_value(&doc, "state"), "activeTab=1#");
+    assert_eq!(
+        text_value(&doc, "stateTabs"),
+        r#"[null, ["claimantNameLabel", "claimantName", "claimantIdLabel", "claimantId"], ["projectLeadLabel", "projectLead", "projectRefLabel", "projectRef"], ["tripFromLabel", "tripFrom", "tripToLabel", "tripTo"]]"#
+    );
+    let saved = doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+
+    // Reopened, it reads that state back with eval and switches again.
+    let mut doc = open(saved);
+    let mut session = JsSession::new(&doc).unwrap();
+    let o = session.open(&doc, &mut host, &answers());
+    apply(&mut doc, o);
+    let o = session.click_pushbutton(&doc, "tab3", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{:?}", o.diagnostics);
+    apply(&mut doc, o);
+    assert_eq!(shown(&doc), ["tripFrom", "tripTo"]);
+    assert!(session.diagnostics().is_empty(), "{:?}", session.diagnostics());
+}
+
+/// Run `code` as a link script on `doc` and read what it left in `out`.
+fn run_out(session: &mut JsSession, doc: &mut EditDoc, code: &str) -> String {
+    let mut host = Host::default();
+    let o = session.run_script(doc, code, &mut host, &answers());
+    apply(doc, o);
+    text_value(doc, "out")
+}
+
+fn out_form() -> EditDoc {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+    ];
+    open(pdf(&objects))
+}
+
+/// What the tabs rely on, each on its own: `this` in a function called without a receiver, `eval`
+/// in the caller's scope, `toSource()`, and a `color` a document can add to. Each document keeps
+/// its own: what one adds to `color` or to a built-in prototype, another doesn't see. And `eval`
+/// is a script like any other, under the same limits.
+#[test]
+fn eval_to_source_this_and_color_behave_as_legacy_forms_expect() {
+    let mut doc = out_form();
+    let mut session = JsSession::new(&doc).unwrap();
+    // A snippet that throws says so, rather than leaving the last one's value.
+    let mut run = |code: &str| run_out(&mut session, &mut doc, &format!("var v; try {{ v = String((function () {{ {code} }})()); }} catch (e) {{ v = 'THROW ' + e; }} this.getField('out').value = v;"));
+
+    // A sloppy function called bare, or through `.call(null)`, gets the document; a receiver, a
+    // strict function and a class method keep theirs.
+    assert_eq!(run("function f() { return this === doc; } var o = {f: function () { return this === o; }}; return [f(), f.call(null), o.f()].join();"), "true,true,true");
+    assert_eq!(run(r#"function s() { "use strict"; return typeof this; } class K { m() { return typeof this; } } var m = new K().m; return s() + " " + m();"#), "undefined undefined");
+
+    // eval sees and writes the caller's bindings and the document's, and returns the last value.
+    assert_eq!(run("var a = 1; function g() { var b = 2; eval('b = b + a; this.made = 5'); return b; } return g() + ':' + this.made + ':' + eval('1; 2');"), "3:5:2");
+    assert_eq!(run("var e = eval; return e('typeof this.getField') + ':' + eval('\"x\"');"), "function:x");
+    assert_eq!(run("try { eval('var = ;'); } catch (e) { return e.name; }"), "SyntaxError");
+    // What it declares: its `var`s and functions land where a sloppy eval puts them (here, the
+    // document), its `let` stays its own and its functions still see it.
+    assert_eq!(run("return eval('let k = 2; function twice() { return k * 2; } var got = twice(); got') + ':' + this.got + ':' + typeof this.k;"), "4:4:undefined");
+    // A `var` it declares is the caller's binding as it runs; what it calls, however it calls it,
+    // gets no receiver of the transform's own; `delete` of a caller's binding deletes nothing.
+    assert_eq!(run("var c = 1; function getC() { return c; } return eval('var c = 2; getC()') + ':' + c;"), "2:2");
+    assert_eq!(run("function f() { return this === doc; } return [eval('f()'), eval('(f)()'), eval('f`x`')].join();"), "true,true,true");
+    assert_eq!(run("var a = 1; return eval('delete a; a') + ':' + a;"), "1:1");
+    // A name spelled with escapes is still the script's own, not the transform's.
+    assert_eq!(run(r"function f() { var _\u005fdl0d = {fake: 1}; return this === doc; } return f();"), "true");
+
+    // toSource prints what SpiderMonkey prints, and eval reads it back.
+    assert_eq!(run(r#"return ({a: 1, "b c": [1, , "q\"é"], u: undefined}).toSource();"#), r#"({a:1, 'b c':[1, , "q\"\xE9"], u:(void 0)})"#);
+    assert_eq!(run("var o = {a: [1, {b: 'c'}], 'd e': null}; return uneval(eval(o.toSource())) === o.toSource();"), "true");
+    // Keys past an array index are quoted, so they read back as written; what a script adds to
+    // Object.prototype changes nothing printed.
+    assert_eq!(run(r#"var o = {"9007199254740993": 1}; return uneval(eval(o.toSource())) === o.toSource() && o.toSource();"#), r#"({'9007199254740993':1})"#);
+    assert_eq!(run(r#"Object.prototype.a = "BOOM"; var s = uneval("a\nb"); delete Object.prototype.a; return s;"#), r#""a\nb""#);
+    // A value that leads back to itself (only a getter can, here) stops at the repeat.
+    assert_eq!(run("var o = {get me() { return o; }, n: [1]}; return o.toSource();"), "({me:{}, n:[1]})");
+    // Neither adds anything a for..in sees.
+    assert_eq!(run("var k = []; for (var p in {z: 1}) k.push(p); for (var q in [7]) k.push(q); return k.join();"), "z,0");
+
+    // color takes new colours; its own stay as they are.
+    assert_eq!(run(r#"color.tabOn = ["G", 0.5]; color.red = ["G", 0]; Object.prototype.planted = 1; return color.tabOn + " " + color.red;"#), "G,0.5 RGB,1,0,0");
+
+    // Another document starts from its own `color` and its own built-ins.
+    let mut other = out_form();
+    let mut fresh = JsSession::new(&other).unwrap();
+    let seen = run_out(&mut fresh, &mut other, "this.getField('out').value = typeof color.tabOn + ' ' + typeof ({}).planted;");
+    assert_eq!(seen, "undefined undefined");
+
+    // A runaway eval stops as any runaway script does: the session's limit, not the process.
+    let mut host = Host::default();
+    session.run_script(&doc, "eval('while (true) {}');", &mut host, &answers());
+    assert!(session.is_poisoned());
+}
+
+/// A document script nested deeply enough overflowed the stack of the transforms that prepare it
+/// (oxc's parser has no guard of its own), which aborted the app on opening the document. It is
+/// refused as too deep now, and the rest of the document's scripts run; so is such a text in eval.
+#[test]
+fn a_deeply_nested_script_is_refused_without_overflowing_the_stack() {
+    let deep = format!("var x = {}{};", "[".repeat(400_000), "]".repeat(400_000));
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> /Names << /JavaScript << /Names [(a) 6 0 R (b) 7 0 R] >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+        "<< /S /JavaScript /JS 8 0 R >>".to_string(),
+        action("this.getField('out').value = 'ran';"),
+        format!("<< /Length {} >>\nstream\n{deep}\nendstream", deep.len() + 1),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let o = session.open(&doc, &mut host, &answers());
+    // Dropped from the bundle, the deep script is the session's report; the other one ran.
+    assert!(session.diagnostics().iter().any(|d| d.contains("document script a") && d.contains("nested")), "{:?}", session.diagnostics());
+    apply(&mut doc, o);
+    assert_eq!(text_value(&doc, "out"), "ran");
+
+    let code = r#"try { eval("[".repeat(400000)); this.getField("out").value = "parsed"; } catch (e) { this.getField("out").value = e.name; }"#;
+    assert_eq!(run_out(&mut session, &mut doc, code), "SyntaxError");
+}

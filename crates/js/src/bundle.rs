@@ -39,7 +39,9 @@
 //!
 //! The bundle reaches `__docGlobal` and the error bridge through aliases made outside `__bundle`
 //! (`__dl0g`, `__dl0e`), and keeps its handlers in `__dl0h`, all tagged so no script's source
-//! contains them (`__dl1…` when one does): a script declaring one can't take the bundle down.
+//! contains them (`__dl1…` when one does): a script declaring one can't take the bundle down. The
+//! prepared scripts call through two more (`compat`): `__dl0d`, the document a sloppy function
+//! called without a receiver gets as `this`, and `__dl0v`, which a direct `eval` becomes.
 //!
 //! Each document script runs in a `try` block of its own (`var` and function declarations still
 //! hoist to `__bundle`): one that throws is reported by name and the next one runs, and the
@@ -218,6 +220,8 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
         removed.push("document action collection exceeded the safety budget and was truncated".to_string());
     }
 
+    // The aliases' tag: the first `__dlN` no script contains.
+    let tag = compat::tag_for(actions.names.iter().map(|(_, source)| source.as_str()).chain(actions.scripts.iter().map(|s| s.source.as_str())));
     let mut candidates: BTreeSet<String> = BTreeSet::new();
     let mut names: Vec<Piece> = Vec::new();
     for (name, source) in &actions.names {
@@ -225,7 +229,7 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
             continue;
         }
         let label = format!("document script {name}");
-        let prepared = compat::prepare(source, Place::Document);
+        let prepared = compat::prepare(source, Place::Document, &tag);
         if prepared.top_return {
             // A document-level script is a script, not a function body: a standard viewer refuses
             // it as a syntax error. Inside `__bundle` it would end the document's scripts.
@@ -244,7 +248,7 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
         if script.trigger == ActionTrigger::NamesInit || script.source.trim().is_empty() || handler_sources.contains_key(script.source.as_str()) {
             continue;
         }
-        let prepared = compat::prepare(&script.source, Place::Handler(&BTreeSet::new()));
+        let prepared = compat::prepare(&script.source, Place::Handler(&BTreeSet::new()), &tag);
         candidates.extend(prepared.this_writes.iter().cloned());
         handler_sources.insert(script.source.as_str(), prepared);
     }
@@ -254,7 +258,7 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
     let bound: BTreeSet<String> = globals.iter().cloned().collect();
     for (source, prepared) in handler_sources.iter_mut() {
         if prepared.undeclared.iter().any(|name| bound.contains(name)) {
-            *prepared = compat::prepare(source, Place::Handler(&bound));
+            *prepared = compat::prepare(source, Place::Handler(&bound), &tag);
         }
     }
 
@@ -286,12 +290,6 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
         by_key.insert(key_of(script.owner, script.trigger), index);
     }
 
-    // The aliases' tag: the first `__dlN` no script contains.
-    let mut n = 0usize;
-    while names.iter().chain(unique.iter()).any(|p| p.source.contains(&format!("__dl{n}")) || p.functions.contains(&format!("__dl{n}"))) {
-        n += 1;
-    }
-    let tag = format!("__dl{n}");
     let render = |names: &[Piece], handlers: &[Piece], globals: &[String]| render(names, handlers, globals, &tag);
     let mut source = render(&names, &unique, &globals);
     let mut labels: Vec<String> = names.iter().map(|p| p.label.clone()).collect();
@@ -366,7 +364,7 @@ fn render(names: &[Piece], handlers: &[Piece], globals: &[String], tag: &str) ->
             + handlers.iter().map(|p| p.source.len() + 40).sum::<usize>()
             + globals.iter().map(|g| g.len() * 4 + 80).sum::<usize>(),
     );
-    out.push_str(&format!("const {tag}g = __docGlobal, {tag}e = __pdf_script_error;\n"));
+    out.push_str(&format!("const {tag}g = __docGlobal, {tag}e = __pdf_script_error, {tag}d = doc, {tag}v = __evalAt;\n"));
     out.push_str("function __bundle(event) {\n");
     if !globals.is_empty() {
         out.push_str(&format!("var {};\n", globals.join(", ")));

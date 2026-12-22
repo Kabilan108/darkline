@@ -1,7 +1,7 @@
 // The color object and its two functions. A colour is an array: ["T"], ["G",g], ["RGB",r,g,b] or
 // ["CMYK",c,m,y,k]. convert() maps between those four spaces; equal() compares in the first
 // colour's space. Anything malformed degrades to ["G", 0] rather than throwing, as a viewer's
-// constant object does.
+// own object does.
 
 const color = {
   transparent: Object.freeze(["T"]),
@@ -104,4 +104,20 @@ function ColorEqual() {
 
 color.convert = ColorConvert;
 color.equal = ColorEqual;
-Object.freeze(color);
+
+// The built-in colours and the two functions can't be replaced, but the object takes new colours:
+// forms add their own (`color.tabOn = ["RGB", 0.33, 0.53, 0.55]`), as the viewers they were written
+// for let them. A write to a built-in is dropped, as a sloppy script's write to a read-only
+// property is, and the script goes on. Each document's VM has its own `color`: what one document
+// adds, no other sees.
+for (const name of Object.keys(color)) {
+  const value = color[name];
+  Object.defineProperty(color, name, {
+    get: function () {
+      return value;
+    },
+    set: function () {},
+    enumerable: true,
+    configurable: false,
+  });
+}
