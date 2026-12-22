@@ -1,5 +1,7 @@
 //! One recent list for embedded and browser hosts. Keep the page-space point under the
 //! reader's eye rather than a scroll offset that stops making sense after rotation.
+//! Settings' Keep recent files (the desktop's `recent-files`, on by default) turns it off: the
+//! list and every kept copy go at once, and nothing opened is added until it's on again.
 use super::*;
 use reader_core::par::{SystemTime, UNIX_EPOCH};
 use reader_ops::edit::journal::Identity;
@@ -37,6 +39,8 @@ pub(super) struct Recents {
     changes: VecDeque<RecentChange>,
     last_write: u64,
     cleared: bool,
+    /// Keep recent files is off.
+    off: bool,
 }
 
 fn now() -> u64 {
@@ -68,13 +72,32 @@ impl MobileView {
         }
     }
 
+    /// Settings' Keep recent files.
+    pub fn keep_recents(&self) -> bool {
+        !self.recents.off
+    }
+
+    /// Off, the list and the host's kept copies go (`RecentChange::Clear`, also for copies an
+    /// earlier visit left), and no document opened is added; on, those opened from then on are.
+    pub fn set_keep_recents(&mut self, keep: bool) {
+        if !keep {
+            self.clear_recents();
+            for slot in &mut self.pages {
+                if let Some(st) = &mut slot.state {
+                    st.recent = None;
+                }
+            }
+        }
+        self.recents.off = !keep;
+    }
+
     pub fn take_recent_change(&mut self) -> Option<RecentChange> {
         self.recents.changes.pop_front()
     }
 
     pub fn hydrate_recents(&mut self, entries: Vec<RecentFile>) {
         let r = &mut self.recents;
-        if r.cleared {
+        if r.cleared || r.off {
             return;
         }
         for entry in entries {
@@ -150,6 +173,9 @@ impl MobileView {
     }
 
     pub(super) fn remember(&mut self, doc: Document) {
+        if self.recents.off {
+            return;
+        }
         let Some(pdf) = doc.engine_file() else { return };
         let bytes = pdf.data().as_ref();
         if bytes.len() > PER_FILE || doc.is_encrypted() {

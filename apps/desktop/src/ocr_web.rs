@@ -584,59 +584,67 @@ impl Ocr {
 
 /// Ask for the pages on screen (the centre first), then, after a dwell, the ones either side.
 pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
-    if vis.is_empty() {
-        return;
-    }
     remember(s);
-    let id = doc.id();
-    let doc_gen = s.ocr.web.generation(id);
-    let moved = s.ocr.web.view.as_ref().is_none_or(|view| view.id != id || view.doc_gen != doc_gen || view.range != vis);
-    if moved {
-        s.ocr.web.view_gen += 1;
-        s.ocr.web.view_since = Instant::now();
-        s.ocr.web.p0_gen = 0;
-        s.ocr.web.p1_done = false;
-        let view_gen = s.ocr.web.view_gen;
-        s.ocr.web.view = Some(View { doc: doc.clone(), id, doc_gen, view_gen, range: vis.clone() });
-        // Queued and running pages from the view that moved on go, now that the new view can say
-        // which those are.
-        s.ocr.prune();
-        reader_ocr_later(SETTLE.as_millis() as u32);
-        // The pages either side come due later, when this view has stayed put.
-        reader_ocr_later(NEIGHBOUR_DWELL.as_millis() as u32);
-    }
-    let mut needs = false;
-    let mut unknown = false;
-    for page in vis {
-        match doc.ocr_regions_known(page) {
-            Some(regions) if regions.is_empty() => {
-                s.ocr.state.insert((id, page), State::Nothing);
-            }
-            Some(_) => needs = true,
-            None => {
-                // One page a frame: reading a page's text is 0.2-2 ms, never a whole document.
-                if s.ocr.web.probe_budget {
-                    s.ocr.web.probe_budget = false;
-                    match doc.ocr_regions(page) {
-                        Ok(regions) if regions.is_empty() => {
-                            s.ocr.state.insert((id, page), State::Nothing);
+    s.ocr.view(doc, vis);
+}
+
+impl Ocr {
+    /// [`visible`] for a host without tabs (the touch surface, `src/mobile_web.rs`). Only a page
+    /// that turns out to be a scan loads the bridge: a text PDF fetches nothing.
+    pub(crate) fn view(&mut self, doc: &Document, vis: std::ops::Range<usize>) {
+        if vis.is_empty() {
+            return;
+        }
+        let id = doc.id();
+        let doc_gen = self.web.generation(id);
+        let moved = self.web.view.as_ref().is_none_or(|view| view.id != id || view.doc_gen != doc_gen || view.range != vis);
+        if moved {
+            self.web.view_gen += 1;
+            self.web.view_since = Instant::now();
+            self.web.p0_gen = 0;
+            self.web.p1_done = false;
+            let view_gen = self.web.view_gen;
+            self.web.view = Some(View { doc: doc.clone(), id, doc_gen, view_gen, range: vis.clone() });
+            // Queued and running pages from the view that moved on go, now that the new view can say
+            // which those are.
+            self.prune();
+            reader_ocr_later(SETTLE.as_millis() as u32);
+            // The pages either side come due later, when this view has stayed put.
+            reader_ocr_later(NEIGHBOUR_DWELL.as_millis() as u32);
+        }
+        let mut needs = false;
+        let mut unknown = false;
+        for page in vis {
+            match doc.ocr_regions_known(page) {
+                Some(regions) if regions.is_empty() => {
+                    self.state.insert((id, page), State::Nothing);
+                }
+                Some(_) => needs = true,
+                None => {
+                    // One page a frame: reading a page's text is 0.2-2 ms, never a whole document.
+                    if self.web.probe_budget {
+                        self.web.probe_budget = false;
+                        match doc.ocr_regions(page) {
+                            Ok(regions) if regions.is_empty() => {
+                                self.state.insert((id, page), State::Nothing);
+                            }
+                            Ok(_) => needs = true,
+                            Err(_) => {
+                                self.state.insert((id, page), State::Failed);
+                            }
                         }
-                        Ok(_) => needs = true,
-                        Err(_) => {
-                            s.ocr.state.insert((id, page), State::Failed);
-                        }
+                    } else {
+                        unknown = true;
                     }
-                } else {
-                    unknown = true;
                 }
             }
         }
-    }
-    if unknown {
-        reader_ocr_later(16);
-    }
-    if needs {
-        s.ocr.ensure_bridge();
+        if unknown {
+            reader_ocr_later(16);
+        }
+        if needs {
+            self.ensure_bridge();
+        }
     }
 }
 
@@ -657,12 +665,6 @@ impl Ocr {
         if self.web.prepare == Prepare::Failed { self.web.prepare = Prepare::Idle; }
         self.start_batch(doc, pages, false);
         self.ensure_bridge();
-    }
-
-    pub(crate) fn progress(&self) -> Result<Option<String>, String> {
-        if let Some((_, detail, _)) = &self.web.error { return Err(detail.clone()); }
-        if let Some((loaded,total)) = self.web.download { return Ok(Some(format!("Downloading models: {loaded} / {total} bytes"))); }
-        Ok(self.web.batch.as_ref().map(|b| format!("Recognizing text: {} / {}", b.done, b.total)))
     }
 
     pub(crate) fn advance(&mut self) -> Vec<(u64, usize)> {
@@ -831,6 +833,12 @@ impl Ocr {
             };
             if regions.is_empty() {
                 self.state.insert((id, page), State::Nothing);
+                continue;
+            }
+            // Its words came with it (the touch surface carries them over an edit, as
+            // `edit::show` does with `carry`): nothing to recognise again.
+            if let Some(ocr) = doc.ocr_page(page) {
+                self.state.entry((id, page)).or_insert(State::Done(ocr.word_count()));
                 continue;
             }
             // Already recognised, queued or running: nothing to add (a page done before a scroll
@@ -1169,73 +1177,100 @@ fn build_searchable(doc: &Document, snapshot: Option<&reader_ops::edit::EditDoc>
 // The prompt's states and the actions behind it.
 pub fn web_prompt(s: &App) -> Option<WebOcrPrompt> {
     remember(s);
-    let web = &s.ocr.web;
-    if let Some((kind, detail, details_open)) = &web.error {
-        return Some(WebOcrPrompt::Error { kind: *kind, detail: detail.clone(), details_open: *details_open });
-    }
-    if let Some((loaded, total)) = web.download {
-        return Some(WebOcrPrompt::Downloading { loaded, total });
-    }
-    if web.saving {
-        return Some(WebOcrPrompt::Saving);
-    }
-    if let Some(batch) = &web.batch
-        && web.consent == Consent::Granted
-        && web.prepare == Prepare::Ready
-    {
-        return Some(WebOcrPrompt::Batch { done: batch.done, total: batch.total, saving: batch.saving });
-    }
-    None
+    s.ocr.prompt()
 }
 
 /// The download's Cancel: it stops, and doesn't start again by itself this session.
 pub fn cancel_download(s: &mut App) {
-    s.ocr.web.prepare_gen += 1;
-    reader_ocr_cancel_download();
-    s.ocr.web.prepare = Prepare::Idle;
-    s.ocr.web.download = None;
-    s.ocr.web.consent = Consent::Dismissed;
-    s.ocr.cancel_work(true);
-    wake();
+    s.ocr.stop_download();
 }
 
 pub fn cancel_batch(s: &mut App) {
-    s.ocr.cancel_work(true);
-    wake();
+    s.ocr.stop_batch();
 }
 
 pub fn retry_error(s: &mut App) {
-    s.ocr.asked();
-    s.ocr.web.error = None;
-    if s.ocr.web.bridge == Bridge::Failed {
-        s.ocr.web.bridge = Bridge::Idle;
-    }
-    if s.ocr.web.prepare == Prepare::Failed {
-        s.ocr.web.prepare = Prepare::Idle;
-    }
-    if let Some(save) = s.ocr.web.failed_save.take() {
-        s.ocr.resume_save(save);
-    } else {
-        let batch = s.ocr.web.batch.as_ref().map(|batch| (batch.doc, batch.pages.clone(), batch.saving));
-        if let Some((id, pages, saving)) = batch
-            && let Some(doc) = s.tab().and_then(|tab| tab.doc.clone()).filter(|doc| doc.id() == id)
-        {
-            s.ocr.start_batch(doc, pages, saving);
-        }
-    }
-    s.ocr.web.p0_gen = 0;
-    s.ocr.web.p1_done = false;
-    s.ocr.ensure_bridge();
-    s.ocr.drive();
-    wake();
+    let doc = s.tab().and_then(|tab| tab.doc.clone());
+    s.ocr.retry(doc);
 }
 
 pub fn dismiss_error(s: &mut App) {
-    s.ocr.web.error = None;
-    s.ocr.web.failed_save = None;
-    if s.ocr.web.prepare == Prepare::Failed {
-        s.ocr.web.batch = None;
-        s.ocr.web.pending_save = None;
+    s.ocr.dismiss();
+}
+
+/// The prompt and its actions for either host: the desktop's (above) and the touch surface's
+/// (`src/mobile_web.rs`), which has no tabs to read the document on screen from.
+impl Ocr {
+    pub(crate) fn prompt(&self) -> Option<WebOcrPrompt> {
+        let web = &self.web;
+        if let Some((kind, detail, details_open)) = &web.error {
+            return Some(WebOcrPrompt::Error { kind: *kind, detail: detail.clone(), details_open: *details_open });
+        }
+        if let Some((loaded, total)) = web.download {
+            return Some(WebOcrPrompt::Downloading { loaded, total });
+        }
+        if web.saving {
+            return Some(WebOcrPrompt::Saving);
+        }
+        if let Some(batch) = &web.batch
+            && web.consent == Consent::Granted
+            && web.prepare == Prepare::Ready
+        {
+            return Some(WebOcrPrompt::Batch { done: batch.done, total: batch.total, saving: batch.saving });
+        }
+        None
+    }
+
+    /// The download's Cancel: it stops, and doesn't start again by itself this session.
+    pub(crate) fn stop_download(&mut self) {
+        self.web.prepare_gen += 1;
+        reader_ocr_cancel_download();
+        self.web.prepare = Prepare::Idle;
+        self.web.download = None;
+        self.web.consent = Consent::Dismissed;
+        self.cancel_work(true);
+        wake();
+    }
+
+    pub(crate) fn stop_batch(&mut self) {
+        self.cancel_work(true);
+        wake();
+    }
+
+    /// Try again. `doc`: the document on screen, whose batch starts over.
+    pub(crate) fn retry(&mut self, doc: Option<Document>) {
+        self.asked();
+        self.web.error = None;
+        if self.web.bridge == Bridge::Failed {
+            self.web.bridge = Bridge::Idle;
+        }
+        if self.web.prepare == Prepare::Failed {
+            self.web.prepare = Prepare::Idle;
+        }
+        if let Some(save) = self.web.failed_save.take() {
+            self.resume_save(save);
+        } else {
+            let batch = self.web.batch.as_ref().map(|batch| (batch.doc, batch.pages.clone(), batch.saving));
+            if let Some((id, pages, saving)) = batch
+                && let Some(doc) = doc.filter(|doc| doc.id() == id)
+            {
+                self.start_batch(doc, pages, saving);
+            }
+        }
+        self.web.p0_gen = 0;
+        self.web.p1_done = false;
+        self.ensure_bridge();
+        self.drive();
+        wake();
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.web.error = None;
+        self.web.failed_save = None;
+        if self.web.prepare == Prepare::Failed {
+            self.web.batch = None;
+            self.web.pending_save = None;
+        }
     }
 }
 

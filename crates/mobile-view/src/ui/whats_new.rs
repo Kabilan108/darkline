@@ -110,17 +110,20 @@ impl<H: Host> Ui<'_, H> {
         root.child(el().absolute(0., 0.).size(w, h).fill(Color::BLACK.alpha(0.35)).a11y_hidden()).child(panel)
     }
 
+    /// On its own above the dock; over the status pills, it tops their stack (`ui.rs`).
     pub(super) fn whats_new_toast(&self, root: El) -> El {
         let s = self.s;
-        let k = self.k;
         let w = s.viewport[0];
         let width = (w - 32.).clamp(1., 560.);
-        let release = releases::current();
-        let version = release.version;
-        let bottom = if s.error.is_some() || s.progress.is_some() { 166. } else if s.doc.is_some() { 102. } else { 24. };
-        let toast = row()
+        let bottom = if s.doc.is_some() { 102. } else { 24. };
+        root.child(self.whats_new_card(width).pin(Some((w - width) / 2.), None, None, Some(s.view_insets()[2] + bottom)))
+    }
+
+    pub(super) fn whats_new_card(&self, width: f32) -> El {
+        let k = self.k;
+        let version = releases::current().version;
+        row()
             .key("whats-new-toast")
-            .pin(Some((w - width) / 2.), None, None, Some(s.view_insets()[2] + bottom))
             .w(width)
             .min_h(56.)
             .center_y()
@@ -147,7 +150,6 @@ impl<H: Host> Ui<'_, H> {
                 })
                 .key("see-whats-new")
                 .shrink(),
-            );
-        root.child(toast)
+            )
     }
 }

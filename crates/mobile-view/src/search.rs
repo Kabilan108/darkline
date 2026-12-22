@@ -48,6 +48,9 @@ impl Search {
             reader_i18n::t::mobile_match_count(self.current + 1, self.hits.len())
         }
     }
+    pub(super) fn no_hits(&self) -> bool {
+        self.hits.is_empty()
+    }
     fn current(&self) -> Option<&Hit> {
         self.hits.get(self.current)
     }

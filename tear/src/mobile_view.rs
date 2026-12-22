@@ -1,11 +1,16 @@
 //! The embeddable reader in Rune's real headless runtime, including contact capture.
 //! The planted regression drops momentum on release; the named markup bug loses a highlight.
+//! As the browser host runs it (`recognizes`): Keep recent files off and on again, and text in
+//! scans (only a scan names its pages to the recogniser; recognised words find, select, copy and
+//! survive an edit; the recognition pill stays whole above the dock on a 360 or 390 pt phone).
+//! Named bugs: `mobile-recents-kept-when-off` loses the switch, `mobile-ocr-dropped-on-edit`
+//! drops recognised words when an edit replaces the document.
 use reader_core::Point;
 use reader_desktop::rune::{
     Env, Key, KeyEvent, Mods, PaintCommand, Runtime,
     TouchPhase::{Ended, Moved, Started},
 };
-use reader_mobile_view::{MobileView, Request, Sheet, Tool};
+use reader_mobile_view::{MobileView, RecentChange, Request, Sheet, Tool, WebOcrErrorKind, WebOcrPrompt};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
@@ -13,6 +18,8 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInf
 const HOST: &str = "mobile-view";
 const BUG: &str = "mobile-no-inertia";
 const MARK_BUG: &str = "mobile-highlight-missing";
+const RECENTS_BUG: &str = "mobile-recents-kept-when-off";
+const OCR_BUG: &str = "mobile-ocr-dropped-on-edit";
 const PHONE: (f32, f32) = (390., 844.);
 const FRAME: f64 = 1. / 60.;
 
@@ -65,6 +72,10 @@ enum Action {
     SpanHighlight,
     Recents,
     Privacy,
+    /// Keep recent files off and on again, from Home's Settings or the document's.
+    KeepRecents(bool),
+    /// 0: a text PDF never asks for recognition; 1: a scan's words; 2, 3: the pill at 360 and 390 pt.
+    Scan(u8),
 }
 
 struct Suite;
@@ -75,7 +86,7 @@ impl Test for Suite {
         TestInfo {
             id: HOST.into(),
             description: Some(
-                "Touch pan, active markup drags, selection actions, all markup tools, undo/redo, save/reopen, privacy and tablet/phone layouts in a Rune mobile reader"
+                "Touch pan, active markup drags, selection actions, all markup tools, undo/redo, save/reopen, privacy, Keep recent files, text in scans and tablet/phone layouts in a Rune mobile reader"
                     .into(),
             ),
             max_steps: Some(16),
@@ -123,7 +134,10 @@ impl Test for Suite {
             SpanHighlight,
             Recents,
             Privacy,
+            KeepRecents(false),
+            KeepRecents(true),
         ];
+        v.extend((0..4).map(Scan));
         v.extend((0..14).map(Pane));
         for t in [
             ToolAct::Highlight,
@@ -168,7 +182,10 @@ impl Host for Suite {
             .name(HOST.into())
             .spawn(move || {
                 reader_desktop::init_headless_process();
-                let mut rt = Runtime::new(MobileView::new(), |s, _| s.view(reader_mobile_view::kit(s.dark)), PHONE, Env::new(false, 1.));
+                // As the browser host: it recognises text in scans.
+                let mut view = MobileView::new();
+                view.recognizes = true;
+                let mut rt = Runtime::new(view, |s, _| s.view(reader_mobile_view::kit(s.dark)), PHONE, Env::new(false, 1.));
                 let mut time = 1.;
                 while let Ok((action, bug)) = requests.recv() {
                     let result = step(&mut rt, action, time, bug);
@@ -182,7 +199,12 @@ impl Host for Suite {
         Ok(Runner { tx, rx })
     }
     fn act(&self, r: &mut Runner, a: Action, ctx: &HostCtx) -> Result<(), Failure> {
-        let bug = if matches!(a, Action::Coast(_)) { BUG } else { MARK_BUG };
+        let bug = match a {
+            Action::Coast(_) => BUG,
+            Action::KeepRecents(_) => RECENTS_BUG,
+            Action::Scan(_) => OCR_BUG,
+            _ => MARK_BUG,
+        };
         r.tx.send((a, ctx.bug.as_deref() == Some(bug))).map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?;
         r.rx.recv().map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?.map_err(|e| Failure::assert("mobile-property", format!("{a:?}: {e}")))
     }
@@ -203,6 +225,7 @@ fn open(rt: &mut Window, kind: u8) -> Result<(), String> {
     let (name, bytes) = match kind {
         1 => ("form.pdf", form_pdf()),
         2 => ("scan.pdf", scan_pdf()),
+        3 => ("scanned pages.pdf", full_scan_pdf(3)),
         _ => ("report", text_pdf(4)),
     };
     rt.state.open(name, bytes.into())?;
@@ -1372,6 +1395,10 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             }
             prepare(rt, 0)?;
         }
+        KeepRecents(from_document) => keep_recents(rt, from_document, bug)?,
+        Scan(0) => text_asks_nothing(rt, time)?,
+        Scan(1) => scanned_words(rt, time, bug)?,
+        Scan(which) => recognition_pill(rt, if which == 2 { (360., 780.) } else { PHONE })?,
         Privacy => {
             home(rt)?;
             if !rt.find_all_by_role("button", "Privacy").is_empty() {
@@ -1414,6 +1441,268 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
 }
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
     vec![Box::new(Suite)]
+}
+
+fn rect(rt: &Window, key: &str) -> Option<[f32; 4]> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect)
+}
+fn inside(r: [f32; 4], (w, h): (f32, f32)) -> bool {
+    r[2] > 0. && r[3] > 0. && r[0] >= 0. && r[1] >= 0. && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5
+}
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// Settings' Keep recent files, as the browser host keeps it (`recent-files`): off, the list and
+/// the kept copies go and nothing opened is added; on again, files opened from then on are.
+fn keep_recents(rt: &mut Window, from_document: bool, bug: bool) -> Result<(), String> {
+    let listed = |rt: &Window| rt.find_all_by_role("button", "Remove report from recent files").len();
+    home(rt)?;
+    rt.state.clear_recents();
+    open(rt, 0)?;
+    rt.state.back();
+    paint(rt);
+    if rt.state.recent_files().len() != 1 || listed(rt) != 1 {
+        return Err("the file opened isn't in recents before the switch".into());
+    }
+    while rt.state.take_recent_change().is_some() {}
+    if from_document {
+        open(rt, 0)?;
+        click_key(rt, "mobile-more")?;
+        click_in(rt, "mobile-sheet", "Settings")?;
+    } else {
+        click_key(rt, "mobile-settings")?;
+    }
+    if rt.state.sheet() != Some(Sheet::Settings) {
+        return Err(format!("Settings did not open: {:?}", rt.state.sheet()));
+    }
+    if rt.find_all_by_role_in("mobile-sheet", "switch", "Keep recent files").len() != 1 {
+        return Err("Settings has no Keep recent files switch".into());
+    }
+    click_key(rt, "mobile-recent-files")?;
+    if bug {
+        rt.state.set_keep_recents(true);
+    }
+    let mut cleared = false;
+    while let Some(change) = rt.state.take_recent_change() {
+        cleared |= matches!(change, RecentChange::Clear);
+    }
+    if !rt.state.recent_files().is_empty() || !cleared {
+        return Err("turning Keep recent files off kept the list or its copies".into());
+    }
+    rt.state.show(None);
+    paint(rt);
+    if from_document {
+        rt.state.back();
+        paint(rt);
+    }
+    if rt.find("mobile-home").is_none() || rt.find("mobile-open").is_none() || listed(rt) != 0 || !rt.find_all_by_role("button", "report").is_empty() {
+        return Err("Home still lists recent files with Keep recent files off".into());
+    }
+    open(rt, 0)?;
+    rt.state.back();
+    paint(rt);
+    if !rt.state.recent_files().is_empty() || listed(rt) != 0 {
+        return Err("a file opened with Keep recent files off was kept".into());
+    }
+    click_key(rt, "mobile-settings")?;
+    click_key(rt, "mobile-recent-files")?;
+    if !rt.state.keep_recents() {
+        return Err("Keep recent files didn't turn on again".into());
+    }
+    rt.state.show(None);
+    paint(rt);
+    open(rt, 0)?;
+    rt.state.back();
+    paint(rt);
+    if rt.state.recent_files().len() != 1 || listed(rt) != 1 {
+        return Err("a file opened after turning Keep recent files on again isn't kept".into());
+    }
+    prepare(rt, 0)
+}
+
+/// Frames for the view to look at the pages on screen (one unknown page a frame).
+fn settle_ocr(rt: &mut Window, time: f64) {
+    for i in 0..8 {
+        rt.state.tick(time + i as f64 * FRAME);
+    }
+}
+
+/// A text PDF names no page to the recogniser, wherever it's read: the browser host never loads
+/// it or fetches its models.
+fn text_asks_nothing(rt: &mut Window, time: f64) -> Result<(), String> {
+    prepare(rt, 0)?;
+    for page in 0..4 {
+        rt.state.goto(page);
+        paint(rt);
+        settle_ocr(rt, time);
+        if rt.state.ocr_pages().is_some() {
+            return Err(format!("a text PDF asked for recognition on page {page}"));
+        }
+    }
+    if rt.find("mobile-ocr").is_some() {
+        return Err("a recognition pill over a text PDF".into());
+    }
+    Ok(())
+}
+
+/// What the host's recogniser returns for the fixture's pages: two words where text would be.
+fn recognised() -> reader_core::OcrPage {
+    use reader_core::{OcrLine, OcrPage, OcrWord, Quad, Rect};
+    let word = |text: &str, x0: f32, x1: f32| OcrWord { text: text.into(), quad: Quad::from_rect(Rect::new(x0, 180., x1, 204.)), confidence: 0.98 };
+    OcrPage { lines: vec![OcrLine { words: vec![word("Scanned", 60., 170.), word("words", 180., 250.)], ..Default::default() }], engine: "tear".into(), ..Default::default() }
+}
+
+fn hold(rt: &mut Window, at: Point, time: f64) -> String {
+    rt.touch(2, Started, at.x, at.y, time);
+    rt.frame(FRAME);
+    rt.state.tick(time + 0.42);
+    rt.touch(2, Ended, at.x, at.y, time + 0.45);
+    paint(rt);
+    rt.state.selected_text()
+}
+
+/// A scan names the pages on screen; the words the host recognises are found by a search typed
+/// before they came, select and copy, and stay when an edit replaces the document.
+fn scanned_words(rt: &mut Window, time: f64, bug: bool) -> Result<(), String> {
+    prepare(rt, 3)?;
+    settle_ocr(rt, time);
+    let (doc, pages) = rt.state.ocr_pages().map(|(doc, pages)| (doc.clone(), pages)).ok_or("a scan named no page to the recogniser")?;
+    if !pages.contains(&rt.state.page()) {
+        return Err(format!("the recogniser was given pages {pages:?}, not page {} on screen", rt.state.page()));
+    }
+    rt.state.goto(2);
+    paint(rt);
+    settle_ocr(rt, time);
+    if !rt.state.ocr_pages().is_some_and(|(_, pages)| pages.contains(&2)) {
+        return Err("scrolling didn't name the pages now on screen".into());
+    }
+    rt.state.goto(0);
+    paint(rt);
+    rt.state.show(Some(Sheet::Find));
+    paint(rt);
+    rt.try_click("mobile-input").map_err(|e| e.to_string())?;
+    rt.frame(FRAME);
+    rt.paste("Scanned");
+    paint(rt);
+    let id = doc.id();
+    let mut done = Vec::new();
+    for page in 0..doc.page_count() {
+        doc.set_ocr(page, recognised()).map_err(|e| e.to_string())?;
+        done.push((id, page));
+    }
+    if !rt.state.ocr_recognised(&done) {
+        return Err("the view ignored the pages recognised".into());
+    }
+    paint(rt);
+    rt.state.step_hit(true);
+    paint(rt);
+    if rt.state.page() != 1 {
+        return Err(format!("a search typed before the words came didn't find them (page {})", rt.state.page()));
+    }
+    rt.state.show(None);
+    rt.state.goto(0);
+    paint(rt);
+    let at = view_at(rt, 115., 192.);
+    if hold(rt, at, time) != "Scanned" {
+        return Err(format!("a recognised word didn't select: {:?}", rt.state.selected_text()));
+    }
+    click_in(rt, "selection-actions", "Copy")?;
+    if !matches!(rt.state.take_request(), Some(Request::Copy(words)) if words == "Scanned") {
+        return Err("a recognised word didn't copy".into());
+    }
+    hold(rt, at, time + 1.);
+    if bug {
+        rt.state.recognizes = false;
+    }
+    click_in(rt, "selection-actions", "Highlight")?;
+    rt.state.recognizes = true;
+    let edited = rt.state.document().ok_or("no document")?.clone();
+    if edited.id() == id || !rt.state.dirty() {
+        return Err("the highlight didn't replace the document".into());
+    }
+    if (0..edited.page_count()).any(|page| edited.ocr_page(page).is_none()) || !edited.text_page(0).map_err(|e| e.to_string())?.text().contains("Scanned") {
+        return Err("an edit dropped the recognised words".into());
+    }
+    settle_ocr(rt, time + 2.);
+    if rt.state.document_ids().contains(&id) || rt.state.ocr_pages().map(|(doc, _)| doc.id()) != Some(edited.id()) {
+        return Err("the recogniser still has the document the edit replaced".into());
+    }
+    rt.state.undo();
+    Ok(())
+}
+
+/// The recognition pill on a phone: inside the window, above the dock and any error pill, its
+/// buttons whole and apart, each sending its request; the pages stay put under it.
+fn recognition_pill(rt: &mut Window, size: (f32, f32)) -> Result<(), String> {
+    cleanup(rt);
+    rt.set_viewport(size, 1.);
+    paint(rt);
+    if rt.state.dirty() {
+        rt.state.saved(rt.state.revision());
+    }
+    open(rt, 3)?;
+    rt.state.zoom_at(0.001, Point::new(0., 0.));
+    rt.state.goto(0);
+    paint(rt);
+    let before = (rt.state.scroll(), rt.state.zoom(), rt.state.page(), rect(rt, "mobile-canvas"), rect(rt, "page-0"));
+    let error = |kind| WebOcrPrompt::Error { kind, detail: "NetworkError when attempting to fetch resource.".into(), details_open: false };
+    let cases = [
+        (WebOcrPrompt::Downloading { loaded: 1_234_567, total: 5_678_901 }, &["mobile-ocr-cancel"][..]),
+        (WebOcrPrompt::Downloading { loaded: 0, total: 0 }, &["mobile-ocr-cancel"][..]),
+        (WebOcrPrompt::Batch { done: 3, total: 120, saving: false }, &["mobile-ocr-cancel"][..]),
+        (error(WebOcrErrorKind::DownloadOffline), &["mobile-ocr-retry", "mobile-ocr-close"][..]),
+        (error(WebOcrErrorKind::PageFailed), &["mobile-ocr-retry", "mobile-ocr-close"][..]),
+    ];
+    for (prompt, keys) in cases {
+        for with_error in [false, true] {
+            if with_error {
+                rt.state.report("Couldn’t save this PDF. Try again.");
+            }
+            rt.state.set_ocr_prompt(Some(prompt.clone()));
+            paint(rt);
+            let pill = rect(rt, "mobile-ocr").ok_or_else(|| format!("{prompt:?}: no pill"))?;
+            if !inside(pill, size) || rect(rt, "mobile-dock").is_some_and(|dock| overlap(pill, dock)) {
+                return Err(format!("{prompt:?}: the pill {pill:?} leaves the window or covers the dock"));
+            }
+            if with_error && rect(rt, "mobile-message").is_none_or(|message| !inside(message, size) || overlap(pill, message)) {
+                return Err(format!("{prompt:?}: the pill covers the error pill"));
+            }
+            let mut seen: Vec<[f32; 4]> = Vec::new();
+            for key in keys {
+                let r = rect(rt, key).ok_or_else(|| format!("{prompt:?}: no {key}"))?;
+                if !inside(r, size) || r[0] + r[2] > pill[0] + pill[2] + 0.5 || r[2] < 44. || r[3] < 44. || seen.iter().any(|o| overlap(r, *o)) {
+                    return Err(format!("{prompt:?}: {key} {r:?} isn't whole inside the pill {pill:?}"));
+                }
+                seen.push(r);
+            }
+            if (rt.state.scroll(), rt.state.zoom(), rt.state.page(), rect(rt, "mobile-canvas"), rect(rt, "page-0")) != before {
+                return Err(format!("{prompt:?}: the pill moved the pages"));
+            }
+            for key in keys {
+                click_key(rt, key)?;
+                let sent = rt.state.take_request();
+                let right = match *key {
+                    "mobile-ocr-cancel" => matches!(sent, Some(Request::OcrCancel)),
+                    "mobile-ocr-retry" => matches!(sent, Some(Request::OcrRetry)),
+                    _ => matches!(sent, Some(Request::OcrDismiss)),
+                };
+                if !right {
+                    return Err(format!("{prompt:?}: {key} sent the wrong request"));
+                }
+            }
+            if with_error {
+                rt.try_click_by_role_in("mobile-message", "button", "Close").map_err(|e| e.to_string())?;
+                paint(rt);
+            }
+        }
+    }
+    rt.state.set_ocr_prompt(None);
+    paint(rt);
+    if rt.find("mobile-ocr").is_some() {
+        return Err("the pill stayed after the host cleared it".into());
+    }
+    Ok(())
 }
 fn pdf(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -1465,6 +1754,19 @@ fn form_pdf() -> Vec<u8> {
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [60 360 320 384] /P 3 0 R /V (Alice) /DA (/Helv 12 Tf 0 g) >>".to_string(),
         content_obj(&content),
     ];
+    pdf(&objs)
+}
+
+/// Scanned pages as a phone's camera app writes them: one image over the whole page, no text.
+fn full_scan_pdf(n: usize) -> Vec<u8> {
+    let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 5)).collect();
+    objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
+    objs.push(content_obj("q 420 0 0 500 0 0 cm /Im0 Do Q"));
+    objs.push("<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\nzzzz\nendstream".to_string());
+    for _ in 0..n {
+        objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 500] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 3 0 R >>".to_string());
+    }
     pdf(&objs)
 }
 

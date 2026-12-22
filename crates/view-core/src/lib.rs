@@ -2,6 +2,7 @@
 pub mod layout;
 pub mod tiles;
 pub mod icons;
+pub mod ocr;
 pub mod releases;
 
 /// The fallback at the end is the bundled web serif.

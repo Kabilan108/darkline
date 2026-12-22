@@ -32,8 +32,13 @@ pub fn enabled() -> bool {
 
 /// The switch turned.
 pub fn set_enabled(s: &mut App, on: bool) {
-    crate::config::set(SETTING, (!on).then_some(false));
+    save_enabled(on);
     reread(s);
+}
+
+/// The setting written, for the touch surface's own switch (src/mobile_web.rs) as for this one.
+pub fn save_enabled(on: bool) {
+    crate::config::set(SETTING, (!on).then_some(false));
 }
 
 /// The setting read again: off, whatever is kept of the list goes.

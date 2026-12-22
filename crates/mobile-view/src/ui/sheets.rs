@@ -49,7 +49,7 @@ impl<H: Host> Ui<'_, H> {
                 .child(text(label.to_owned()).font(self.k.ty.ui).color(text_ink).truncate().min_w(0.).grow(1.)),
         )
     }
-    fn dark_pages_switch(&self, label: &str, on: bool, action: fn(&mut MobileView, bool)) -> El {
+    fn switch(&self, label: &str, on: bool, action: fn(&mut MobileView, bool)) -> El {
         let mut k = self.k.clone();
         k.c.knob_on = k.c.submit_fg;
         k.c.text_faint = k.c.text_base;
@@ -380,7 +380,7 @@ impl<H: Host> Ui<'_, H> {
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
                 if !s.reading {
-                    let toggle = self.dark_pages_switch(t::use_dark_pages(), s.dark_pages(), |s, dark| {
+                    let toggle = self.switch(t::use_dark_pages(), s.dark_pages(), |s, dark| {
                         s.set_dark_pages(dark);
                         s.show(None);
                     });
@@ -419,8 +419,9 @@ impl<H: Host> Ui<'_, H> {
                         .child(choice(t::mobile_appearance_light(), s.appearance == Appearance::Light, Appearance::Light))
                         .child(choice(t::mobile_appearance_dark(), s.appearance == Appearance::Dark, Appearance::Dark)),
                 );
-                items.push(self.dark_pages_switch(t::dark_pages_default(), s.dark_pages_default(), MobileView::set_dark_pages_default).key("mobile-dark-pages-default"));
+                items.push(self.switch(t::dark_pages_default(), s.dark_pages_default(), MobileView::set_dark_pages_default).key("mobile-dark-pages-default"));
                 items.push(text(t::mobile_dark_pages_about()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(8.).pb(8.));
+                items.push(self.switch(t::settings_recent_files(), s.keep_recents(), MobileView::set_keep_recents).key("mobile-recent-files"));
                 items.push(link(t::web_privacy(), Privacy));
                 items.push(
                     self.item(&t::whats_new_in(reader_view_core::releases::current().version), |s| {

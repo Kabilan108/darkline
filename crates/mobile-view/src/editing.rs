@@ -14,6 +14,9 @@ impl MobileView {
             let pdf = self.base.as_ref().and_then(Document::engine_file).ok_or("This document cannot be edited")?;
             let edit = open_engine(pdf, None, None).map_err(|e| e.to_string())?;
             self.page_keys = edit.page_keys();
+            if self.recognizes {
+                self.content_keys = edit.content_keys();
+            }
             self.edit = Some(edit);
         }
         self.edit.as_mut().ok_or_else(|| "Open a document".into())

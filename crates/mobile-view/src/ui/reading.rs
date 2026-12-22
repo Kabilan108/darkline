@@ -3,7 +3,7 @@ use reader_export::{Block, Pass, Span as FlowSpan, plain};
 
 pub(crate) struct ReadingPage {
     id: u64,
-    page: usize,
+    pub(crate) page: usize,
     blocks: Vec<reader_export::FlowBlock>,
     pass: Option<Pass>,
 }

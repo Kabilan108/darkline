@@ -6,6 +6,7 @@ mod forms;
 mod gesture;
 mod markup;
 mod navigation;
+mod ocr;
 mod organize;
 mod placement;
 mod recents;
@@ -22,6 +23,7 @@ use reader_core::{Document, PageTheme, Point, Rect, Selection};
 use reader_ops::edit::{EditDoc, Op};
 use reader_view_core::layout::Layout;
 pub use recents::{RecentChange, RecentFile};
+pub use reader_view_core::ocr::{WebOcrErrorKind, WebOcrPrompt};
 use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_kit::Kit;
 use rune_theme_opencode::icons as ic;
@@ -110,6 +112,13 @@ pub enum Request {
     Copy(String),
     External(String),
     Ocr(Document),
+    /// The recognition pill's Cancel: the models' download (not again by itself this session)
+    /// or the batch it shows.
+    OcrCancel,
+    /// The recognition error pill's Try again.
+    OcrRetry,
+    /// The recognition error pill's Close.
+    OcrDismiss,
     Save(String, Vec<u8>),
     SignFont,
     SignImage,
@@ -135,6 +144,7 @@ struct Stashed {
     base: Option<Document>,
     edit: Option<EditDoc>,
     page_keys: Vec<u64>,
+    content_keys: Vec<u64>,
     name: String,
     saved: u64,
     layout: Layout,
@@ -173,6 +183,7 @@ impl Default for Stashed {
             base: None,
             edit: None,
             page_keys: Vec::new(),
+            content_keys: Vec::new(),
             name: String::new(),
             saved: 0,
             layout: Layout::default(),
@@ -216,6 +227,8 @@ pub struct MobileView {
     base: Option<Document>,
     edit: Option<EditDoc>,
     page_keys: Vec<u64>,
+    /// `page_keys` without annotations: recognised words stay good while a page's key does.
+    content_keys: Vec<u64>,
     name: String,
     saved: u64,
     layout: Layout,
@@ -263,6 +276,9 @@ pub struct MobileView {
     pub insets: [f32; 4],
     pub brand: String,
     pub progress: Option<String>,
+    /// A host that recognises text in scans sets this (the browser's worker, `ocr.rs`).
+    pub recognizes: bool,
+    ocr: ocr::Ocr,
     pub whats_new: reader_view_core::releases::WhatsNew,
     sheet_offset: f32,
     grid: usize,
@@ -294,6 +310,7 @@ impl MobileView {
             base: None,
             edit: None,
             page_keys: Vec::new(),
+            content_keys: Vec::new(),
             name: String::new(),
             saved: 0,
             layout: Layout::default(),
@@ -338,6 +355,8 @@ impl MobileView {
             insets: [0.; 4],
             brand: String::new(),
             progress: None,
+            recognizes: false,
+            ocr: Default::default(),
             whats_new: Default::default(),
             sheet_offset: 0.,
             grid: 0,
@@ -368,6 +387,7 @@ impl MobileView {
             base: self.base.take(),
             edit: self.edit.take(),
             page_keys: std::mem::take(&mut self.page_keys),
+            content_keys: std::mem::take(&mut self.content_keys),
             name: std::mem::take(&mut self.name),
             saved: std::mem::take(&mut self.saved),
             layout: std::mem::take(&mut self.layout),
@@ -409,6 +429,7 @@ impl MobileView {
         self.base = st.base;
         self.edit = st.edit;
         self.page_keys = st.page_keys;
+        self.content_keys = st.content_keys;
         self.name = st.name;
         self.saved = st.saved;
         self.layout = st.layout;
@@ -1259,6 +1280,7 @@ impl MobileView {
         } else {
             self.thumbs.clear();
         }
+        self.carry_ocr(&doc);
         self.doc = Some(doc);
         if *self.layout.sizes != sizes {
             self.layout.sizes = Arc::new(sizes);
@@ -1397,6 +1419,8 @@ impl MobileView {
         let (changed, moving) = self.update(now);
         if changed || moving {
             tx.wake_after(std::time::Duration::ZERO);
+        } else if self.ocr.again {
+            tx.wake_after(std::time::Duration::from_millis(16));
         }
         changed
     }
@@ -1410,6 +1434,7 @@ impl MobileView {
         changed |= self.search_tick();
         changed |= self.prepare_reading();
         changed |= self.thumbnail_tick();
+        self.ocr_probe();
         if let Some(doc) = &self.doc {
             changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
             if self.opening.is_some() && self.visible().all(|page| self.paint.preview_ready(doc, &self.layout, page, self.page_theme())) {

@@ -3,9 +3,9 @@ mod recovery;
 mod recents;
 
 use crate::{boot, brand, chrome, drive, ocr, pwa};
-use reader_mobile_view::{Appearance, Host, MobileView, Request};
+use reader_mobile_view::{Appearance, Host, MobileView, Request, WebOcrPrompt};
 use rune::{AppSpec, Cx, El, Tx};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -24,7 +24,7 @@ export function mobileTablet() {
     return touch && screenMin >= 600;
   } catch { return false; }
 }
-let probe, dirty = false, gestureInset = 0;
+let probe, dirty = false, gestureInset = 0, back = false;
 let scheme, appearanceKey, darkPagesKey;
 export function mobileInit() {
   scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -56,6 +56,10 @@ export function mobileSetDarkPages(value) {
   try { localStorage.setItem(darkPagesKey, String(value)); } catch {}
 }
 export function mobileWatch(wake) {
+  // The page came back, or another tab (the desktop view's Settings) wrote storage.
+  const again = () => { back = true; wake(); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) again(); });
+  window.addEventListener('storage', again);
   scheme.addEventListener('change', wake);
   window.addEventListener('resize', wake);
   window.addEventListener('orientationchange', wake);
@@ -76,6 +80,7 @@ export function mobileInsets(changed) {
   else insets[2] = covered + gestureInset;
   return insets;
 }
+export function mobileCameBack() { const was = back; back = false; return was; }
 export function mobileQuery() {return location.search;}
 export async function mobileAction(kind,name,bytes,id,keys,exported,user) {
   try {
@@ -157,6 +162,8 @@ extern "C" {
     fn watch(callback: &JsValue);
     #[wasm_bindgen(js_name=mobileInsets)]
     fn insets(dirty: bool) -> Vec<f32>;
+    #[wasm_bindgen(js_name=mobileCameBack)]
+    fn came_back() -> bool;
     #[wasm_bindgen(js_name=mobileQuery)]
     fn query() -> String;
     #[wasm_bindgen(js_name=mobileAction)]
@@ -176,13 +183,15 @@ struct Browser {
     events: Rc<RefCell<Vec<ResultEvent>>>,
     launch: Option<drive::Launch>,
     worker: Option<ocr::Ocr>,
-    recognizing: Option<u64>,
+    /// Documents handed to the recogniser, forgotten there once no tab holds them.
+    ocr_docs: HashSet<u64>,
     signatures_gen: u64,
     recovery: recovery::Recovery,
     recents: recents::Store,
     appearance: Appearance,
     tab_layout: reader_core::tabs::TabLayout,
     dark_pages_default: bool,
+    keep_recents: bool,
 }
 impl Host for Browser {
     fn mobile(&mut self) -> &mut MobileView {
@@ -203,6 +212,10 @@ fn init() -> Browser {
     let dark_pages_default = dark_pages_default();
     reader.set_dark_pages_default(dark_pages_default);
     reader.whats_new = crate::whats_new::launch();
+    reader.recognizes = true;
+    // The desktop view's Keep recent files: off, what an earlier visit kept goes too.
+    let keep_recents = crate::recents::enabled();
+    reader.set_keep_recents(keep_recents);
     let launch = drive::launch(&query());
     if matches!(launch, Some(drive::Launch::Open { .. })) {
         reader.request(Request::DriveOpen);
@@ -216,13 +229,14 @@ fn init() -> Browser {
         events: Default::default(),
         launch,
         worker: None,
-        recognizing: None,
+        ocr_docs: HashSet::new(),
         signatures_gen: crate::store::blobs_generation(),
         recovery: Default::default(),
         recents: Default::default(),
         appearance: chosen,
         tab_layout,
         dark_pages_default,
+        keep_recents,
     }
 }
 fn setup(_: &mut Browser, w: rune::Waker) {
@@ -265,6 +279,20 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         b.dark_pages_default = s.dark_pages_default();
         save_dark_pages_default(b.dark_pages_default);
         changed = true;
+    }
+    // The switch turned here is written first, so a reload in the same poll reads it back.
+    if s.keep_recents() != b.keep_recents {
+        b.keep_recents = s.keep_recents();
+        crate::recents::save_enabled(b.keep_recents);
+        changed = true;
+    }
+    // Settings changed in another tab (the desktop view) while this one was away.
+    if came_back() && crate::config::reload() {
+        b.keep_recents = crate::recents::enabled();
+        if s.keep_recents() != b.keep_recents {
+            s.set_keep_recents(b.keep_recents);
+            changed = true;
+        }
     }
     let rev = crate::store::blobs_generation();
     if b.signatures_gen != rev {
@@ -335,8 +363,30 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
                 continue;
             }
             Request::Ocr(doc) => {
-                b.recognizing = Some(doc.id());
+                b.ocr_docs.insert(doc.id());
                 b.worker.get_or_insert_with(Default::default).recognize_document(doc);
+                continue;
+            }
+            Request::OcrCancel => {
+                if let Some(ocr) = &mut b.worker {
+                    if matches!(ocr.prompt(), Some(WebOcrPrompt::Downloading { .. })) {
+                        ocr.stop_download();
+                    } else {
+                        ocr.stop_batch();
+                    }
+                }
+                continue;
+            }
+            Request::OcrRetry => {
+                if let Some(ocr) = &mut b.worker {
+                    ocr.retry(s.document().cloned());
+                }
+                continue;
+            }
+            Request::OcrDismiss => {
+                if let Some(ocr) = &mut b.worker {
+                    ocr.dismiss();
+                }
                 continue;
             }
         };
@@ -370,28 +420,22 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
             boot::wake();
         });
     }
-    if let (Some(id), Some(ocr)) = (b.recognizing, &mut b.worker) {
-        if !s.document().is_some_and(|doc| doc.id() == id) {
+    // Text in scans, as the desktop view recognises it: the view names the pages on screen once
+    // one is a scan, so a text PDF never loads the recogniser or fetches its models.
+    if let Some((doc, pages)) = s.ocr_pages() {
+        b.ocr_docs.insert(doc.id());
+        b.worker.get_or_insert_with(Default::default).view(doc, pages);
+    }
+    if let Some(ocr) = &mut b.worker {
+        // Closed, or replaced by an edit (whose pages kept their words): its queued pages go.
+        let open = s.document_ids();
+        for id in b.ocr_docs.extract_if(|id| !open.contains(id)) {
             ocr.forget(id);
-            b.recognizing = None;
-            s.progress = None;
-        } else {
-            changed |= !ocr.advance().is_empty();
-            let progress = match ocr.progress() {
-                Ok(value) => value,
-                Err(e) => {
-                    s.report(e);
-                    None
-                }
-            };
-            changed |= s.progress != progress;
-            s.progress = progress;
-            if s.progress.is_none() {
-                b.recognizing = None;
-            } else {
-                tx.wake_after(Duration::from_millis(30));
-            }
         }
+        // The bridge wakes the app (`ocr::set_waker`) whenever it has news.
+        let recognised = ocr.advance();
+        changed |= s.ocr_recognised(&recognised);
+        changed |= s.set_ocr_prompt(ocr.prompt());
     }
     if s.reading && s.serif && crate::reading::serif_gen() == 0 {
         crate::edit::text_fonts::fetch_serif();

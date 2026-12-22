@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 mod bars;
 mod forms;
 mod loupe;
+mod ocr;
 mod reading;
 pub(super) use reading::ReadingPage;
 mod sheets;
@@ -86,7 +87,10 @@ impl<H: Host> Ui<'_, H> {
         if let Some(sheet) = s.sheet {
             root = self.sheet(root, sheet);
         }
-        if let Some(msg) = s.error.as_ref().or(s.progress.as_ref()) {
+        let message = s.error.as_ref().or(s.progress.as_ref());
+        let recognition = s.ocr_prompt().filter(|_| !opening);
+        let toast = s.whats_new.notice && s.sheet.is_none();
+        if message.is_some() || recognition.is_some() {
             let [_, right, bottom, left] = s.view_insets();
             let width = (w - left - right - 32.).clamp(1., 560.);
             let above_dock = if s.doc.is_some() && !opening && s.chrome && s.tool.is_none() && !s.reading {
@@ -94,49 +98,54 @@ impl<H: Host> Ui<'_, H> {
             } else {
                 84.
             };
-            let mut pill = row()
-                .pin(
-                    Some(left + (w - left - right - width) / 2.),
-                    None,
-                    None,
-                    Some(bottom + above_dock),
-                )
+            // One stack, whatever their heights: What's new, then recognition, then an error.
+            let mut pills = col()
+                .key("mobile-pills")
+                .pin(Some(left + (w - left - right - width) / 2.), None, None, Some(bottom + above_dock))
                 .w(width)
-                .min_h(56.)
-                .center_y()
-                .px(8.)
-                .radius(28.)
-                .fill(self.k.c.bg_base)
-                .border(1., self.k.c.border_base)
-                .role("alert");
-            if s.error.is_some() {
-                pill = pill.child(icon(&ic::CIRCLE_EXCLAMATION, 20.).color(self.k.c.danger.fg));
-            }
-            pill = pill.child(
-                text(msg.clone())
-                    .font(self.k.ty.ui)
-                    .color(self.k.c.text_base)
-                    .wrap()
-                    .grow(1.)
-                    .min_w(0.)
-                    .px(8.),
-            );
-            if s.error.is_some() {
-                if let Some(retry) = s.retry {
-                    pill = pill.child(self.word(t::drive_try_again(), move |s| {
+                .gap(8.)
+                .children(toast.then(|| self.whats_new_card(width)))
+                .children(recognition.map(|prompt| self.ocr_pill(prompt, width)));
+            if let Some(msg) = message {
+                let mut pill = row()
+                    .key("mobile-message")
+                    .w(width)
+                    .min_h(56.)
+                    .center_y()
+                    .px(8.)
+                    .radius(28.)
+                    .fill(self.k.c.bg_base)
+                    .border(1., self.k.c.border_base)
+                    .role("alert");
+                if s.error.is_some() {
+                    pill = pill.child(icon(&ic::CIRCLE_EXCLAMATION, 20.).color(self.k.c.danger.fg));
+                }
+                pill = pill.child(
+                    text(msg.clone())
+                        .font(self.k.ty.ui)
+                        .color(self.k.c.text_base)
+                        .wrap()
+                        .grow(1.)
+                        .min_w(0.)
+                        .px(8.),
+                );
+                if s.error.is_some() {
+                    if let Some(retry) = s.retry {
+                        pill = pill.child(self.word(t::drive_try_again(), move |s| {
+                            s.error = None;
+                            s.retry = None;
+                            retry(s);
+                        }));
+                    }
+                    pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| {
                         s.error = None;
                         s.retry = None;
-                        retry(s);
                     }));
                 }
-                pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| {
-                    s.error = None;
-                    s.retry = None;
-                }));
+                pills = pills.child(pill);
             }
-            root = root.child(pill);
-        }
-        if s.whats_new.notice && s.sheet.is_none() {
+            root = root.child(pills);
+        } else if toast {
             root = self.whats_new_toast(root);
         }
         if s.whats_new.open {
