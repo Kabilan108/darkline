@@ -103,7 +103,7 @@ impl Canvas for RenderContext {
     fn stroke_path(&mut self, p: &BezPath) { RenderContext::stroke_path(self, p) }
     fn fill_rect(&mut self, r: &Rect) { RenderContext::fill_rect(self, r) }
     fn push_clip_path(&mut self, p: &BezPath) { RenderContext::push_clip_path(self, p) }
-    fn push_clip_rect(&mut self, r: &Rect) { RenderContext::push_clip_rect(self, r) }
+    fn push_clip_rect(&mut self, r: &Rect) { push_pixel_clip(self, r) }
     fn pop_clip(&mut self) { RenderContext::pop_clip(self) }
     fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<BlendMode>, opacity: Option<f32>, mask: Option<Mask>, filter: Option<Filter>) {
         RenderContext::push_layer(self, clip, blend, opacity, mask, filter)
@@ -116,6 +116,20 @@ impl Canvas for RenderContext {
     fn render_settings(&self) -> &RenderSettings { RenderContext::render_settings(self) }
     fn flush(&mut self) { RenderContext::flush(self) }
     fn render_to(&mut self, pix: &mut Pixmap, res: &mut Resources) { RenderContext::render(self, pix, res) }
+}
+
+/// A rectangular clip on whole device pixels where it's axis-aligned (`crate::display::pixel_clip`,
+/// which the GPU's scenes use too).
+fn push_pixel_clip(ctx: &mut RenderContext, r: &Rect) {
+    let t = *ctx.transform();
+    match crate::display::pixel_clip(t, *r) {
+        Some(device) => {
+            ctx.set_transform(Affine::IDENTITY);
+            ctx.push_clip_rect(&device);
+            ctx.set_transform(t);
+        }
+        None => ctx.push_clip_rect(r),
+    }
 }
 
 /// A `RenderContext` that remembers its open clips and layers, so a render stopped part-way
@@ -158,7 +172,7 @@ impl Canvas for Tracked<'_> {
     fn stroke_path(&mut self, p: &BezPath) { self.ctx.stroke_path(p) }
     fn fill_rect(&mut self, r: &Rect) { self.ctx.fill_rect(r) }
     fn push_clip_path(&mut self, p: &BezPath) { self.open.push(false); self.ctx.push_clip_path(p) }
-    fn push_clip_rect(&mut self, r: &Rect) { self.open.push(false); self.ctx.push_clip_rect(r) }
+    fn push_clip_rect(&mut self, r: &Rect) { self.open.push(false); push_pixel_clip(self.ctx, r) }
     fn pop_clip(&mut self) { self.open.pop(); self.ctx.pop_clip() }
     fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<BlendMode>, opacity: Option<f32>, mask: Option<Mask>, filter: Option<Filter>) {
         self.open.push(true);

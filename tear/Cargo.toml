@@ -34,6 +34,7 @@ reader-mobile-view = { debug = "line-tables-only" }
 reader-ocr = { debug = "line-tables-only" }
 reader-ops = { debug = "line-tables-only" }
 reader-render-3d = { debug = "line-tables-only" }
+reader-render-gpu = { debug = "line-tables-only" }
 reader-rune-view = { debug = "line-tables-only" }
 reader-scan = { debug = "line-tables-only" }
 reader-sign = { debug = "line-tables-only" }
@@ -51,6 +52,8 @@ reader-3d = { path = "../crates/pdf3d" }
 # Live handwriting frames, CPU/GPU material ink and its readback in the ink-materials suite.
 reader-ink = { path = "../crates/ink" }
 reader-ink-gpu = { path = "../crates/ink-gpu" }
+# The GPU page renderer (vello on wgpu) night-mode draws its pages with, with READER_TEAR_GPU=1.
+reader-render-gpu = { path = "../crates/render-gpu" }
 wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["metal-backend"] }
 # The phones' C interface (its library is `reader`).
 reader-ffi = { path = "../crates/ffi" }
@@ -84,6 +87,8 @@ hayro-interpret = "0.9.0"
 [patch.crates-io]
 vello_common = { path = "../vendor/vello_common" }
 vello_cpu = { path = "../vendor/vello_cpu" }
+vello = { path = "../vendor/vello" }
+vello_shaders = { path = "../vendor/vello_shaders" }
 hayro-syntax = { path = "../vendor/hayro-syntax" }
 hayro-interpret = { path = "../vendor/hayro-interpret" }
 hayro-font = { path = "../vendor/hayro-font" }

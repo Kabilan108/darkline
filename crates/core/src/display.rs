@@ -57,6 +57,34 @@ pub trait Sink {
     fn pop_layer(&mut self);
 }
 
+/// Where an axis-aligned rectangular clip drawn with `t` lands, on whole device pixels: every pixel
+/// it covers, as PDFium clips to rectangles, so the edges are those of what's drawn inside. An
+/// antialiased clip covers only its part of an edge pixel, so content clipped on both sides of a
+/// shared fractional edge left paper showing between them (images placed edge to edge, each
+/// clipped to its own rectangle: a light line at every join, up to 164 on gray 48); now the later
+/// covers the pixel, as without the clips. Rounded to the nearest boundary instead, a stroke along
+/// the clip's edge could round away (a map's frame on pdf.js's issue1905.pdf). Across less than a
+/// pixel a clip keeps its edges: snapped, underlines 0.4 px tall, each clipped to its own height
+/// and widened to the thinnest stroke drawn, came out at full strength (bug1978317.pdf). `None` for
+/// a clip that isn't axis-aligned there.
+pub fn pixel_clip(t: Affine, r: Rect) -> Option<Rect> {
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+        return None;
+    }
+    let r = t.transform_rect_bbox(r);
+    if ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // A pixel covered less than 1/255 stays out: a whole-pixel edge worked out in floating point
+    // (72 * 1.3333) must not take in the next pixel's column.
+    const LEAST: f64 = 1.0 / 255.0;
+    // A pixel wide or wider by the same allowance, so a one-pixel clip snaps wherever it lands.
+    let axis = |lo: f64, hi: f64| if hi - lo < 1.0 - LEAST { (lo, hi) } else { ((lo + LEAST).floor(), (hi - LEAST).ceil()) };
+    let ((x0, x1), (y0, y1)) = (axis(r.x0, r.x1), axis(r.y0, r.y1));
+    Some(Rect::new(x0, y0, x1, y1))
+}
+
 /// A recorded page. Cheap to clone, `Send + Sync`.
 #[derive(Clone)]
 pub struct PageList {

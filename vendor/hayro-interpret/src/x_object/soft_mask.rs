@@ -106,12 +106,21 @@ impl<'a> SoftMask<'a> {
             .map(TransferFunction::new);
         let (mask_type, background) = match dict.get::<Name<'_>>(S)?.deref() {
             LUMINOSITY => {
-                let cs = ColorSpace::new(
-                    group.dict.get::<Dict<'_>>(GROUP)?.get::<Object<'_>>(CS)?,
-                    &context.interpreter_cache.object_cache,
-                )?;
-                let color = dict
-                    .get::<ColorComponents>(BC)
+                // Patched: a group without a usable /CS dropped the whole mask (its fades drew
+                // solid). /CS is required there, but published files leave it out; it only says
+                // how to read /BC, so take the space from /BC's component count instead.
+                let bc = dict.get::<ColorComponents>(BC);
+                let cs = group
+                    .dict
+                    .get::<Dict<'_>>(GROUP)
+                    .and_then(|g| g.get::<Object<'_>>(CS))
+                    .and_then(|cs| ColorSpace::new(cs, &context.interpreter_cache.object_cache))
+                    .unwrap_or_else(|| match bc.as_ref().map(|c| c.len()) {
+                        Some(3) => ColorSpace::device_rgb(),
+                        Some(4) => ColorSpace::device_cmyk(),
+                        _ => ColorSpace::device_gray(),
+                    });
+                let color = bc
                     .map(|c| Color::new(cs, c, 1.0))
                     .unwrap_or(Color::new(ColorSpace::device_gray(), smallvec![0.0], 1.0));
 

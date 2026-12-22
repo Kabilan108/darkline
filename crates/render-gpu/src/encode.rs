@@ -70,6 +70,25 @@ fn tinted(px: &Pixmap, t: Tint) -> Vec<u8> {
     out
 }
 
+/// The device pixels vello_cpu covers filling `r` with `t` aliased at `threshold`: those whose
+/// coverage, rounded to 8 bits, reaches it. `None` where `t` turns it off the axes, or it's thinner
+/// than a pixel (both edges can fall in one pixel, which then covers less than either edge says:
+/// those stay antialiased).
+fn aliased_rect(t: Affine, r: Rect, threshold: u8) -> Option<Rect> {
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+        return None;
+    }
+    let r = t.transform_rect_bbox(r);
+    if !(r.width() >= 1.0 && r.height() >= 1.0) {
+        return None;
+    }
+    let least = ((f64::from(threshold) - 0.5) / 255.0).max(0.0);
+    let snapped = Rect::new((r.x0 + least).floor(), (r.y0 + least).floor(), (r.x1 - least).ceil(), (r.y1 - least).ceil());
+    let finite = [snapped.x0, snapped.y0, snapped.x1, snapped.y1].iter().all(|v| v.is_finite());
+    (finite && snapped.x1 > snapped.x0 && snapped.y1 > snapped.y0).then_some(snapped)
+}
+
 /// A layer open in the scene: a clip (its fill rule, transform and shape, to open it again) or
 /// a group.
 enum Open {
@@ -94,6 +113,7 @@ pub(crate) struct Encoder<'a> {
     stroke: Stroke,
     blend: BlendMode,
     tint: Option<Tint>,
+    aliasing: Option<u8>,
     /// The layers open now, innermost last.
     open: Vec<Open>,
     /// Draws vello can't do and dropped (external images).
@@ -122,6 +142,7 @@ impl<'a> Encoder<'a> {
             stroke: Stroke::default(),
             blend: BlendMode::default(),
             tint: None,
+            aliasing: None,
             open: Vec::new(),
             dropped: 0,
         }
@@ -248,8 +269,8 @@ impl Sink for Encoder<'_> {
             self.brush = None;
         }
     }
-    fn set_aliasing_threshold(&mut self, _a: Option<u8>) {
-        // vello anti-aliases everything; only image stencils ask for aliased edges.
+    fn set_aliasing_threshold(&mut self, a: Option<u8>) {
+        self.aliasing = a;
     }
     fn reset_state(&mut self) {
         self.transform = Affine::IDENTITY;
@@ -260,6 +281,7 @@ impl Sink for Encoder<'_> {
         self.stroke = Stroke::default();
         self.blend = BlendMode::default();
         self.tint = None;
+        self.aliasing = None;
     }
     fn fill_path(&mut self, p: &BezPath) {
         self.draw(p, false);
@@ -268,15 +290,29 @@ impl Sink for Encoder<'_> {
         self.draw(p, true);
     }
     fn fill_rect(&mut self, r: &Rect) {
-        self.draw(r, false);
+        // vello anti-aliases everything. Where the CPU draws a rectangle aliased (images), it
+        // covers every pixel it touches: fill those pixels' rectangle, so images placed edge to
+        // edge overlap by the shared pixel rather than each covering part of it over paper (a
+        // light line at every join).
+        let t = self.t();
+        let local = self.aliasing.and_then(|a| aliased_rect(t, *r, a)).map(|device| t.inverse().transform_rect_bbox(device));
+        match local.filter(|l| [l.x0, l.y0, l.x1, l.y1].iter().all(|v| v.is_finite())) {
+            Some(local) => self.draw(&local, false),
+            None => self.draw(r, false),
+        }
     }
     fn push_clip_path(&mut self, p: &BezPath) {
         self.scene.push_clip_layer(self.fill, self.t(), p);
         self.open.push(Open::Clip(self.fill, self.t(), p.clone()));
     }
     fn push_clip_rect(&mut self, r: &Rect) {
-        self.scene.push_clip_layer(Fill::NonZero, self.t(), r);
-        self.open.push(Open::Clip(Fill::NonZero, self.t(), r.to_path(0.01)));
+        // On whole pixels of the list, as the CPU clips (every pixel it covers).
+        let (t, r) = match reader_core::display::pixel_clip(self.t(), *r) {
+            Some(device) => (Affine::IDENTITY, device),
+            None => (self.t(), *r),
+        };
+        self.scene.push_clip_layer(Fill::NonZero, t, &r);
+        self.open.push(Open::Clip(Fill::NonZero, t, r.to_path(0.01)));
     }
     fn pop_clip(&mut self) {
         self.scene.pop_layer();

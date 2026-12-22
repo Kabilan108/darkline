@@ -330,3 +330,88 @@ fn knockout_groups_and_empty_text_clips_draw_as_on_the_cpu() {
         }
     }
 }
+/// A `width` x `height` RGBA readback of `texture`.
+fn readback(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
+    let row = (width * 4).div_ceil(256) * 256;
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+        texture.size(),
+    );
+    gpu.queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mapped = slice.get_mapped_range().unwrap();
+    mapped.chunks(row as usize).flat_map(|r| &r[..(width * 4) as usize]).copied().collect()
+}
+
+/// Gray-48 images placed edge to edge at x = 4 + 13.3 i (#642): vello antialiased each one's edges,
+/// so a join inside a pixel let paper show through (59 to 100 on gray 48), and with each image
+/// clipped to its own rectangle the clip's edge again (up to 164). And a luminosity mask whose
+/// group has no /CS fades rather than drawing solid (#643; the GPU draws such a page from the CPU's
+/// bitmap).
+#[test]
+fn touching_images_meet_and_a_mask_without_a_colour_space_fades() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+    let mut draw = |doc: &Document, scale: f32, list: bool| {
+        let scene = PageScene::build_with(doc, 0, scale, ListOptions::default()).unwrap();
+        assert_eq!(scene.fallback().is_none(), list);
+        let size = (64.0 * scale).ceil() as u32;
+        let target = target_texture(&gpu.device, size, size);
+        let view = target.create_view(&Default::default());
+        let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+        renderer.render_complete(&gpu, &view, size, size, Color::WHITE, &[placement]).unwrap();
+        (readback(&gpu, &target, size, size), size as usize)
+    };
+
+    for side in [64, 2] {
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >> stream\n{}>\nendstream",
+            side * side * 2 + 1,
+            "30".repeat(side * side)
+        );
+        let content: String = (0..4)
+            .map(|i| {
+                let x = 4.0 + 13.3 * f64::from(i);
+                format!("q 13.3 0 0 24 {x:.1} 36 cm /I Do Q q {x:.1} 4 13.3 24 re W n 13.3 0 0 24 {x:.1} 4 cm /I Do Q\n")
+            })
+            .collect();
+        let doc = page_pdf("/XObject << /I 5 0 R >>", &content, &[&image]);
+        for scale in [1.0f32, 1.3333, 1.64, 2.58] {
+            let (px, width) = draw(&doc, scale, true);
+            let s = f64::from(scale);
+            let mut lightest = 0;
+            for (top, bottom) in [(4.0, 28.0), (36.0, 60.0)] {
+                for y in (top * s).ceil() as usize + 1..(bottom * s).floor() as usize - 1 {
+                    for x in (4.0 * s).ceil() as usize + 1..(57.2 * s).floor() as usize - 1 {
+                        lightest = lightest.max(px[4 * (y * width + x)]);
+                    }
+                }
+            }
+            assert!(lightest <= 49, "{side} px images at {scale}x: a join shows {lightest}");
+        }
+    }
+
+    let fade = "<< /Type /XObject /Subtype /Form /BBox [0 0 64 64] /Group << /S /Transparency >> /Resources << /Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [4 0 60 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >> /Length 5 >> stream\n/S sh\nendstream";
+    let doc = page_pdf("/ExtGState << /M << /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >> >>", "/M gs 1 0 0 rg 4 20 56 24 re f", &[fade]);
+    let (px, width) = draw(&doc, 1.0, false);
+    let at = |x: usize| &px[4 * (32 * width + x)..][..3];
+    assert!(at(32).iter().zip([255, 127, 127]).all(|(g, w)| g.abs_diff(w) <= 4), "half way: {:?}", at(32));
+    assert!(at(8)[1] > 200 && at(56)[1] < 40, "fades: {:?} .. {:?}", at(8), at(56));
+}

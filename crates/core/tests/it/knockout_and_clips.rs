@@ -5,13 +5,15 @@
 //! whose glyphs have no outline, as a recursive composite glyph hasn't, was dropped and the fill
 //! after it covered the page (recursiveCompositGlyf.pdf, #465); and a small image with a huge
 //! 1-bit soft mask drawn many times, its mask decoded for every draw (issue16263.pdf, #468: a
-//! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size.
+//! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size. A luminosity
+//! mask whose group has no `/CS` was dropped (#643), and images placed edge to edge showed a light
+//! line at each join inside a pixel, worse with each clipped to its own rectangle (#642).
 
 use reader_core::display::Sink;
 use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
 use reader_core::display::vello_cpu::peniko::{BlendMode, Fill, ImageQuality};
 use reader_core::display::vello_cpu::{ImageSource, PaintType, Pixmap, Tint};
-use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
+use reader_core::{Bitmap, CancelToken, Document, PixelRect, RenderRequest};
 use std::sync::Arc;
 
 fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
@@ -518,4 +520,104 @@ fn a_zero_length_stroke_paints_only_a_round_cap() {
     assert_eq!(px(&b, 100, 80), RED);
     assert_eq!(px(&b, 108, 88), [255; 3]);
     assert_eq!(px(&b, 160, 80), [255; 3]);
+}
+
+/// The same red bar twice under a soft mask fading from left to right: the upper mask's group
+/// has `/CS`, the lower one's has none (`lower_bc` its `/BC`, if any). The shading is clipped to
+/// x 0..150, so the backdrop shows right of it.
+fn faded_bars(lower_bc: &str) -> Vec<u8> {
+    let group = |cs: &str| {
+        stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 200 160] /Group << /S /Transparency {cs} >> /Resources << /Shading << /S 7 0 R >> >>"),
+            b"0 0 150 160 re W n /S sh",
+        )
+    };
+    page(
+        "/ExtGState << /A 5 0 R /B 6 0 R >>",
+        "q /A gs 1 0 0 rg 10 100 180 40 re f Q q /B gs 1 0 0 rg 10 20 180 40 re f Q",
+        vec![
+            obj("<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >>"),
+            obj(&format!("<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 9 0 R {lower_bc} >> >>")),
+            obj("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [10 0 150 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"),
+            group("/CS /DeviceGray"),
+            group(""),
+        ],
+    )
+}
+
+// #643: a luminosity mask whose group has no /CS (required, but published files leave it out)
+// was dropped, so its fade drew solid. /CS only says how to read /BC: without it /BC's
+// component count picks the space (three: RGB), and without /BC the backdrop is black.
+#[test]
+fn a_luminosity_mask_without_a_colour_space_still_fades() {
+    let b = render(faded_bars(""));
+    for x in [20, 45, 80, 115, 140] {
+        assert!(near(px(&b, x, 40), px(&b, x, 120)), "at x {x}: lower {:?}, upper {:?}", px(&b, x, 40), px(&b, x, 120));
+    }
+    assert!(near(px(&b, 80, 40), [255, 127, 127]), "half way: {:?}", px(&b, 80, 40));
+    // Right of the shading: the black backdrop hides the bar.
+    assert_eq!(px(&b, 170, 40), [255; 3]);
+    // A white /BC in RGB shows it there instead.
+    let b = render(faded_bars("/BC [1 1 1]"));
+    assert!(near(px(&b, 80, 40), [255, 127, 127]), "half way: {:?}", px(&b, 80, 40));
+    assert!(near(px(&b, 170, 40), RED), "white backdrop: {:?}", px(&b, 170, 40));
+}
+
+/// Four `side` x `side` gray-48 images placed edge to edge at x = 20 + 40.3 i, above (y 95..135)
+/// the same four each clipped to its own rectangle (y 15..55), as figures made of panels are.
+fn touching_images(side: usize) -> Vec<u8> {
+    let image = stream(&format!("/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8"), &vec![48; side * side]);
+    let content: String = (0..4)
+        .map(|i| {
+            let x = 20.0 + 40.3 * f64::from(i);
+            format!("q 40.3 0 0 40 {x:.1} 95 cm /I Do Q q {x:.1} 15 40.3 40 re W n 40.3 0 0 40 {x:.1} 15 cm /I Do Q\n")
+        })
+        .collect();
+    page("/XObject << /I 5 0 R >>", &content, vec![image])
+}
+
+/// The lightest gray inside both rows of `touching_images` drawn at `scale` (48 where no join
+/// shows; `data` is RGBA, `width` pixels wide).
+fn lightest_join(data: &[u8], width: usize, scale: f64) -> u8 {
+    let (x0, x1) = ((20.0 * scale).ceil() as usize + 1, (181.2 * scale).floor() as usize - 1);
+    let mut lightest = 0;
+    for (top, bottom) in [(25.0, 65.0), (105.0, 145.0)] {
+        for y in (top * scale).ceil() as usize + 1..(bottom * scale).floor() as usize - 1 {
+            for x in x0..x1 {
+                lightest = lightest.max(data[4 * (y * width + x)]);
+            }
+        }
+    }
+    lightest
+}
+
+// #642: where a join fell inside a pixel, each side covered only its part of it and paper showed
+// through: with each image clipped to its own rectangle on the CPU, and on the GPU (whose image
+// edges were antialiased too) also without. Reduced (200 px) and enlarged (2 px) images, the
+// page and its tiles; the GPU's scenes in reader-render-gpu's tests.
+#[test]
+fn images_placed_edge_to_edge_leave_no_light_line_where_they_meet() {
+    for side in [200, 2] {
+        let doc = Document::from_bytes(touching_images(side), None).unwrap();
+        for scale in [1.0, 1.3333, 1.64, 2.58] {
+            let req = RenderRequest::page(0, scale);
+            let b = doc.render(&req, &CancelToken::new()).unwrap();
+            let page = lightest_join(&b.data, b.width as usize, f64::from(scale));
+            assert_eq!(page, 48, "{side} px images at {scale}x: a join shows {page}");
+            // In 96-pixel tiles from the display list, as the views draw.
+            let mut tiled = vec![0; b.data.len()];
+            for ty in (0..b.height).step_by(96) {
+                for tx in (0..b.width).step_by(96) {
+                    let (w, h) = (96.min(b.width - tx), 96.min(b.height - ty));
+                    let t = doc.render(&req.region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
+                    for row in 0..h {
+                        let at = 4 * ((ty + row) * b.width + tx) as usize;
+                        tiled[at..at + 4 * w as usize].copy_from_slice(&t.data[4 * (row * t.width) as usize..][..4 * w as usize]);
+                    }
+                }
+            }
+            let tiles = lightest_join(&tiled, b.width as usize, f64::from(scale));
+            assert_eq!(tiles, 48, "{side} px images at {scale}x in tiles: a join shows {tiles}");
+        }
+    }
 }

@@ -218,7 +218,7 @@ impl Drop for InkMaterialsApp {
     }
 }
 
-fn gpu_requested() -> bool {
+pub(crate) fn gpu_requested() -> bool {
     let on = |k: &str| {
         std::env::var(k)
             .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false" | "off" | "no"))
@@ -538,7 +538,7 @@ struct Gpu {
     renderer: reader_ink_gpu::Renderer,
 }
 
-fn poll_once<F: Future>(future: F) -> Option<F::Output> {
+pub(crate) fn poll_once<F: Future>(future: F) -> Option<F::Output> {
     let mut future = std::pin::pin!(future);
     let mut cx = Context::from_waker(Waker::noop());
     match future.as_mut().poll(&mut cx) {

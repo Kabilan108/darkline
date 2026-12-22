@@ -1567,7 +1567,9 @@ mod sequential {
         }
         fn push_clip_rect(&mut self, rect: &Rect) {
             self.valid &= self.clip.is_none();
-            self.clip = Some(rect.abs().intersect(self.target));
+            // On whole pixels, as the canvas clips (`crate::display::pixel_clip`).
+            let rect = crate::display::pixel_clip(Affine::IDENTITY, *rect).unwrap_or(rect.abs());
+            self.clip = Some(rect.intersect(self.target));
             self.r.global.guard.account(5, 0);
         }
         fn pop_clip(&mut self) {

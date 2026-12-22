@@ -103,7 +103,9 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # in a knockout group (they blended, #463); a text clip of glyphs without an outline clips
 # everything away (it was dropped, #465); whether a raster image's decode can be kept for
 # another draw (#468); calculator functions lowered over pixel spans with typed logical
-# results and PostScript half ties; preserve actual zero dash lengths for subpixel coverage.
+# results and PostScript half ties; preserve actual zero dash lengths for subpixel coverage; a
+# luminosity soft mask whose group has no /CS reads /BC by its component count (it was dropped:
+# fades drew solid, #643).
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as

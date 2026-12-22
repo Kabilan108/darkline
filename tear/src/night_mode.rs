@@ -1,5 +1,14 @@
 //! Switch page colours independently in a desktop tab and on a phone sharing the same PDF.
 //! The planted regression looks up a daylight preview after switching to night.
+//!
+//! In both colours and at whole and fractional zooms, every step also draws two pages the way the
+//! views do (the page, its tiles from the display list, the phone's page, and with
+//! READER_TEAR_GPU=1 the GPU's scene): images placed edge to edge, also each clipped to its own
+//! rectangle, show no lighter line where they meet (#642), and a luminosity soft mask whose group
+//! has no /CS fades as the same mask with one does (#643). --bug-name plants one of the faults in
+//! the file instead: `seams-antialiased-clip` clips the images to rectangles drawn as paths (a point
+//! mid-edge), which clip antialiased as every rectangle did before #642; `mask-dropped` leaves
+//! the second bar's mask out, as a mask without /CS was before #643.
 use crate::common;
 use reader_core::{Bitmap, CancelToken, Document, PageTheme, PixelRect, RenderRequest, TileKey, display::ListOptions};
 use reader_desktop::{app::App, tab::Tab, tiles};
@@ -7,18 +16,25 @@ use reader_mobile_view::MobileView;
 use reader_rune_view::{Layout, View};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, OnceLock};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "night-mode";
 const BUG: &str = "daylight-preview";
+const SEAMS_BUG: &str = "seams-antialiased-clip";
+const MASK_BUG: &str = "mask-dropped";
 const VIEWPORT: [f32; 2] = [320., 320.];
+/// The pages `pages` adds for #642 and #643.
+const SEAMS_PAGE: usize = 3;
+const MASK_PAGE: usize = 4;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Action {
     Desktop(bool),
     Phone(bool),
     SystemDark(bool),
-    Zoom(u8),
+    /// Percent.
+    Zoom(u16),
     ReopenPhone,
 }
 
@@ -54,8 +70,10 @@ impl Test for Suite {
             Choice::exact(Desktop(!w.state.desktop)).weight(4),
             Choice::exact(Phone(!w.state.phone)).weight(3),
             Choice::exact(SystemDark(!w.state.system)),
-            Choice::exact(Zoom(1)),
-            Choice::exact(Zoom(2)),
+            Choice::exact(Zoom(100)),
+            Choice::exact(Zoom(200)),
+            Choice::exact(Zoom(164)),
+            Choice::exact(Zoom(258)),
             Choice::exact(ReopenPhone),
         ]
     }
@@ -87,13 +105,14 @@ impl Host for Suite {
     fn open(&self, ctx: &HostCtx) -> Result<Runner, Failure> {
         let dir = common::trial_dir(ctx, HOST)?;
         let bug = ctx.bug.as_deref() == Some(BUG);
+        let plant = ctx.bug.clone().filter(|b| [SEAMS_BUG, MASK_BUG].contains(&b.as_str()));
         let (tx, requests) = channel();
         let (replies, rx) = channel();
         let thread = std::thread::Builder::new().name(HOST.into()).spawn(move || {
             // SAFETY: tear runs one trial at a time, as in desktop_ui.
             unsafe { std::env::set_var("RUNE_DIRS_ROOT", dir.join("dirs")) };
             reader_desktop::init_headless_process();
-            let mut trial = match Trial::open() {
+            let mut trial = match Trial::open(plant.as_deref()) {
                 Ok(t) => t,
                 Err(e) => {
                     let _ = replies.send(Err(e));
@@ -132,8 +151,8 @@ struct Trial {
 }
 
 impl Trial {
-    fn open() -> Result<Self, String> {
-        let bytes = pages();
+    fn open(plant: Option<&str>) -> Result<Self, String> {
+        let bytes = pages(plant);
         let doc = Document::from_bytes(bytes.clone(), None).map_err(|e| e.to_string())?;
         let mut phone = MobileView::new();
         phone.open_document("book.pdf", doc.clone())?;
@@ -160,7 +179,7 @@ impl Trial {
             Action::Phone(on) => self.phone.set_dark_pages(on),
             Action::SystemDark(on) => { self.phone.set_system_dark(on); }
             Action::ReopenPhone => self.phone.open_bytes("copy.pdf", self.bytes.clone())?,
-            Action::Zoom(z) => self.desktop.set_zoom(z.into(), None),
+            Action::Zoom(z) => self.desktop.set_zoom(f32::from(z) / 100., None),
         }
         Ok(())
     }
@@ -217,14 +236,157 @@ impl Trial {
         if self.phone.save_bytes()? != self.bytes {
             return Err("a view change altered the saved bytes".into());
         }
+
+        // The phone's pages, and the desktop's at its zoom: whole, in tiles from the display list
+        // (a tile's edge across a join), and on the GPU.
+        let phone = self.phone.document().ok_or("phone lost the document")?;
+        let desktop = self.desktop.tabs[0].doc.as_ref().ok_or("desktop lost the document")?;
+        let zoom = self.desktop.tabs[0].view.layout.zoom;
+        for (who, doc, theme, scale) in [("phone", phone, phone_theme, 1.), ("desktop", desktop, theme, zoom)] {
+            for (page, check) in [(SEAMS_PAGE, joins as fn(&[u8], u32, f32) -> Result<(), String>), (MASK_PAGE, fades)] {
+                let request = RenderRequest { theme, ..RenderRequest::page(page, scale) };
+                let whole = doc.render(&request, &cancel).map_err(|e| e.to_string())?;
+                check(&whole.data, whole.width, scale).map_err(|e| format!("{who} page {} at {scale}, {theme:?}: {e}", page + 1))?;
+                // The tile's edge on the middle join's pixel.
+                let split = (58.6 * scale) as u32;
+                let mut tiled = vec![0; whole.data.len()];
+                for (x, w) in [(0, split), (split, whole.width - split)] {
+                    let tile = doc.render(&request.region(PixelRect::new(x, 0, w, whole.height)), &cancel).map_err(|e| e.to_string())?;
+                    if (tile.width, tile.height, tile.data.len()) != (w, whole.height, 4 * (w * whole.height) as usize) {
+                        return Err(format!("{who} page {} at {scale}: a {w} x {} tile came back {} x {}", page + 1, whole.height, tile.width, tile.height));
+                    }
+                    for (row, line) in tile.data.chunks_exact(4 * tile.width as usize).enumerate() {
+                        let at = 4 * (row * whole.width as usize + x as usize);
+                        tiled[at..at + line.len()].copy_from_slice(line);
+                    }
+                }
+                check(&tiled, whole.width, scale).map_err(|e| format!("{who} page {} at {scale} in tiles, {theme:?}: {e}", page + 1))?;
+                if let Some(gpu) = page_gpu()? {
+                    let (data, width) = gpu.lock().map_err(|_| "GPU poisoned")?.draw(doc, page, scale, theme)?;
+                    check(&data, width, scale).map_err(|e| format!("{who} page {} at {scale} on the GPU, {theme:?}: {e}", page + 1))?;
+                }
+            }
+        }
         Ok(())
+    }
+}
+
+/// Page 4: four images of one gray placed edge to edge at x = 4 + 27.3 i (joins inside a pixel at
+/// most zooms), above (top-down y 4..28) the same four each clipped to its own rectangle (y 36..60).
+/// Both rows are drawn, alike, and every pixel across a row is the images' colour: no lighter line
+/// where two meet.
+fn joins(data: &[u8], width: u32, scale: f32) -> Result<(), String> {
+    let s = f64::from(scale);
+    let at = |x: u32, y: u32| &data[4 * (y * width + x) as usize..][..3];
+    let (left, right) = ((4. * s).ceil() as u32 + 1, (113.2 * s).floor() as u32 - 1);
+    let (paper, images) = (at(1, (16. * s) as u32), at(left + 2, (16. * s) as u32));
+    if paper.iter().zip(images).all(|(a, b)| a.abs_diff(*b) < 20) {
+        return Err(format!("the images aren't drawn: {images:?} on paper {paper:?}"));
+    }
+    for (row, top, bottom) in [("images", 4., 28.), ("clipped images", 36., 60.)] {
+        let (y0, y1) = ((top * s).ceil() as u32 + 1, (bottom * s).floor() as u32 - 1);
+        let inside = at(left + 2, (y0 + y1) / 2);
+        if inside.iter().zip(images).any(|(a, b)| a.abs_diff(*b) > 2) {
+            return Err(format!("{row} are {inside:?}, the images above {images:?}"));
+        }
+        for y in [y0, (y0 + y1) / 2, y1 - 1] {
+            for x in left..right {
+                let p = at(x, y);
+                if p.iter().zip(inside).any(|(a, b)| a.abs_diff(*b) > 2) {
+                    return Err(format!("{row}: {p:?} at x {:.1} pt where they're {inside:?}", f64::from(x) / s));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Page 5: one red bar under a luminosity mask fading left to right whose group has /CS (top-down
+/// y 8..28), another under the same mask without it (y 36..56). Both fade, alike.
+fn fades(data: &[u8], width: u32, scale: f32) -> Result<(), String> {
+    let s = f64::from(scale);
+    let at = |x: f64, y: f64| &data[4 * ((y * s) as u32 * width + (x * s) as u32) as usize..][..3];
+    for x in [10., 34., 64., 94., 118.] {
+        let (with, without) = (at(x, 18.), at(x, 46.));
+        if with.iter().zip(without).any(|(a, b)| a.abs_diff(*b) > 3) {
+            return Err(format!("at x {x} pt the bar whose mask has no /CS is {without:?}, the other {with:?}"));
+        }
+    }
+    let (faint, full) = (at(10., 46.), at(118., 46.));
+    if faint.iter().zip(full).all(|(a, b)| a.abs_diff(*b) < 100) {
+        return Err(format!("the bars don't fade: {faint:?} at the left end, {full:?} at the right"));
+    }
+    Ok(())
+}
+
+/// The GPU renderer the views use (reader-render-gpu: the display list replayed by vello), for
+/// trials run with READER_TEAR_GPU=1; one for the process.
+struct PageGpu {
+    gpu: reader_render_gpu::Gpu,
+    renderer: reader_render_gpu::Renderer,
+}
+
+fn page_gpu() -> Result<Option<&'static Mutex<PageGpu>>, String> {
+    static GPU: OnceLock<Result<Mutex<PageGpu>, String>> = OnceLock::new();
+    if !crate::ink_materials::gpu_requested() {
+        return Ok(None);
+    }
+    GPU.get_or_init(|| PageGpu::new().map(Mutex::new)).as_ref().map(Some).map_err(Clone::clone)
+}
+
+impl PageGpu {
+    fn new() -> Result<Self, String> {
+        use reader_render_gpu::wgpu;
+        reader_desktop::rune::gpu::register_wgsl_compiler();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = crate::ink_materials::poll_once(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .ok_or("GPU adapter request didn't finish")?
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = crate::ink_materials::poll_once(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .ok_or("GPU device request didn't finish")?
+            .map_err(|e| format!("no GPU device: {e}"))?;
+        let renderer = reader_render_gpu::Renderer::new(&device).map_err(|e| e.to_string())?;
+        Ok(Self { gpu: reader_render_gpu::Gpu { device, queue, adapter: adapter.get_info().name }, renderer })
+    }
+
+    /// `page` drawn at `scale` over its paper, RGBA rows, and their width.
+    fn draw(&mut self, doc: &Document, page: usize, scale: f32, theme: PageTheme) -> Result<(Vec<u8>, u32), String> {
+        use reader_core::display::vello_cpu::{kurbo::Affine, peniko::Color};
+        use reader_render_gpu::{PageScene, Placement, wgpu};
+        let scene = PageScene::build_with(doc, page, scale, ListOptions { theme, ..Default::default() }).map_err(|e| e.to_string())?;
+        let size = doc.page_size(page).map_err(|e| e.to_string())?;
+        let (width, height) = RenderRequest::full_pixels(size, scale);
+        let device = &self.gpu.device;
+        let target = reader_render_gpu::target_texture(device, width, height);
+        let view = target.create_view(&Default::default());
+        let [r, g, b, a] = theme.paper();
+        let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+        self.renderer.render_complete(&self.gpu, &view, width, height, Color::from_rgba8(r, g, b, a), &[placement]).map_err(|e| e.to_string())?;
+        let row = (width * 4).div_ceil(256) * 256;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * height), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            target.size(),
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let mapped = buffer.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
+        Ok((mapped.chunks(row as usize).flat_map(|r| &r[..(width * 4) as usize]).copied().collect(), width))
     }
 }
 
 // A 128 × 64 page: unpainted paper, a black H, black ink on a white fill, and an
 // opaque RGB image covering half the page. Then a gray scan, and a cream scan in
-// narrow bands with a transparent black diagram on top (including the hole in it).
-fn pages() -> Vec<u8> {
+// narrow bands with a transparent black diagram on top (including the hole in it). Then
+// `joins`' and `fades`' pages, with `plant`'s fault if any.
+fn pages(plant: Option<&str>) -> Vec<u8> {
     let stream = |dict: &str, s: &str| format!("<< {dict} /Length {} >>\nstream\n{s}\nendstream", s.len());
     let image = |space: &str, row: &str| stream(
         &format!("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /{space} /BitsPerComponent 8 /Filter /ASCIIHexDecode"),
@@ -232,7 +394,7 @@ fn pages() -> Vec<u8> {
     );
     common::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R] /Count 3 /MediaBox [0 0 128 64] >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R 15 0 R 18 0 R] /Count 5 /MediaBox [0 0 128 64] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R >> /XObject << /Photo 6 0 R >> >> /Contents 7 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 8 0 R >> >> /Contents 9 0 R >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
@@ -245,6 +407,24 @@ fn pages() -> Vec<u8> {
         stream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /SMask 13 0 R /BitsPerComponent 8 /Filter /ASCIIHexDecode", &format!("{}>", "00".repeat(64))),
         image("DeviceGray", "FFFFFFFF00000000"),
         stream("", "q 128 0 0 16 0 0 cm /Band Do Q q 128 0 0 16 0 16 cm /Band Do Q q 128 0 0 16 0 32 cm /Band Do Q q 128 0 0 16 0 48 cm /Band Do Q q 32 0 0 32 36 16 cm /Ink Do Q"),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /I 16 0 R >> >> /Contents 17 0 R >>".into(),
+        image("DeviceGray", "3030303030303030"),
+        stream("", &(0..4).map(|i| {
+            let x = 4. + 27.3 * f64::from(i);
+            let clip = if plant == Some(SEAMS_BUG) {
+                format!("{x:.1} 4 m {:.1} 4 l {:.1} 28 l {:.2} 28 l {x:.1} 28 l h", x + 27.3, x + 27.3, x + 13.65)
+            } else {
+                format!("{x:.1} 4 27.3 24 re")
+            };
+            format!("q 27.3 0 0 24 {x:.1} 36 cm /I Do Q q {clip} W n 27.3 0 0 24 {x:.1} 4 cm /I Do Q\n")
+        }).collect::<String>()),
+        "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /A 19 0 R /B 20 0 R >> >> /Contents 21 0 R >>".into(),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 22 0 R >> >>".into(),
+        if plant == Some(MASK_BUG) { "<< /Type /ExtGState >>".into() } else { "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 23 0 R >> >>".into() },
+        stream("", "q /A gs 1 0 0 rg 4 36 120 20 re f Q q /B gs 1 0 0 rg 4 8 120 20 re f Q"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 128 64] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Shading << /S 24 0 R >> >>", "/S sh"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 128 64] /Group << /S /Transparency >> /Resources << /Shading << /S 24 0 R >> >>", "/S sh"),
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [4 0 124 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>".into(),
     ])
 }
 
