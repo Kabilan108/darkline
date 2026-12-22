@@ -37,6 +37,7 @@ pub mod search;
 pub mod store;
 pub mod selection;
 pub mod sound;
+pub mod synctex;
 pub mod tabs;
 pub mod text;
 pub mod text_index;

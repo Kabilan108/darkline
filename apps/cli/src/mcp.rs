@@ -77,7 +77,7 @@ const AS_DOCUMENT_TOOLS: &[&str] = &[
 /// Worker threads are the server's to set (`mcp --threads`), not each call's.
 const SKIP_ARGS: &[&str] = &["help", "version", "json", "quiet", "password_stdin", "threads"];
 /// The most a call may print (16 MiB); over it the call fails and says so.
-const MAX_RESULT: usize = 16 << 20;
+pub(crate) const MAX_RESULT: usize = 16 << 20;
 /// Tools that describe the CLI rather than read documents.
 const NOT_DOCUMENTS: &[&str] = &["commands", "schema"];
 
@@ -161,7 +161,7 @@ fn tool_list(signing: Option<&Signing>) -> Vec<Tool> {
         // `scan` is its subcommands and session steps (below): a scan outlasts a tool call.
         // A document tool of the same name (annotations, forms) takes the command's place: a call
         // by that name runs it (`call`), so the command listed as well would be unreachable.
-        .filter(|c| !SKIP.contains(&c.get_name()) && c.get_name() != "scan" && !AS_DOCUMENT_TOOLS.contains(&c.get_name()) && !pdf::TOOLS.contains(&c.get_name()))
+        .filter(|c| !SKIP.contains(&c.get_name()) && c.get_name() != "scan" && c.get_name() != "synctex" && !AS_DOCUMENT_TOOLS.contains(&c.get_name()) && !pdf::TOOLS.contains(&c.get_name()))
         .map(|c| {
             if matches!(c.get_name(), "signatures" | "verify") {
                 let mut input = input_schema(c, &[]);
@@ -193,6 +193,7 @@ fn tool_list(signing: Option<&Signing>) -> Vec<Tool> {
         })
         .collect();
     tools.extend(crate::cmd::scan::mcp_tools());
+    tools.extend(crate::cmd::synctex::mcp_tools());
     tools.extend(pdf::tools(Kind::File));
     if let Some(signing) = signing {
         tools.push(Tool::new("certs", "List the public certificate configured for this server.", json!({"type": "object", "properties": {}, "additionalProperties": false}), false, false));
@@ -295,6 +296,9 @@ fn error_result(f: Fail) -> Reply {
 
 fn call(name: &str, args: &serde_json::Map<String, Value>, signing: Option<&Signing>) -> Reply {
     if let Some(r) = crate::cmd::scan::mcp_call(name, args) {
+        return r;
+    }
+    if let Some(r) = crate::cmd::synctex::mcp_call(name, args) {
         return r;
     }
     if name == "commands" {

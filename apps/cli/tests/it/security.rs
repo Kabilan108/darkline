@@ -594,3 +594,41 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+// Security review of #550 (M2): the SyncTeX tools named `Input:` files outside an agent's roots,
+// and matched a source outside them.
+#[test]
+fn mcp_synctex_stays_inside_the_root() {
+    let dir = tmp("sec-synctex");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (secret, main) = (dir.join("secret.tex"), root.join("main.tex"));
+    let synctex = |d: &Path, input: &Path| {
+        std::fs::write(d.join("doc.pdf"), b"%PDF-1.4\n%%EOF\n").unwrap();
+        std::fs::write(input, b"x").unwrap();
+        let body = format!("SyncTeX Version:1\nInput:1:{}\nContent:\n{{1\n(1,8:0,6578176:6578176,657818,0\nx1,8:0,6578176\n)\n}}1\n", input.display());
+        std::fs::write(d.join("doc.synctex"), body).unwrap();
+    };
+    synctex(&root, &secret);
+    synctex(&dir, &main);
+    let mut m = Mcp::start(&[], &root);
+    let r = m.call("synctex_info", json!({"pdf": s(&dir.join("doc.pdf"))})).expect("a reply");
+    assert_eq!(r["isError"], true, "read a SyncTeX file outside the root: {r}");
+    let r = m.call("synctex_inverse", json!({"pdf": s(&root.join("doc.pdf")), "page": 1, "x": 10, "y": 95})).expect("a reply");
+    assert_eq!(r["isError"], true, "named a source outside the root: {r}");
+    assert!(!r.to_string().contains("secret"), "named a source outside the root: {r}");
+    let r = m.call("synctex_forward", json!({"pdf": s(&root.join("doc.pdf")), "source": s(&secret), "line": 8})).expect("a reply");
+    assert_eq!(r["isError"], true, "searched for a source outside the root: {r}");
+    // Named without `.tex` (TeX's spelling): the same file.
+    let r = m.call("synctex_forward", json!({"pdf": s(&root.join("doc.pdf")), "source": s(&dir.join("secret")), "line": 8})).expect("a reply");
+    assert_eq!(r["isError"], true, "searched for a source outside the root: {r}");
+    let r = m.call("synctex_info", json!({"pdf": s(&root.join("doc.pdf"))})).expect("a reply");
+    assert!(!r.to_string().contains("secret"), "listed a source outside the root: {r}");
+    // One that isn't there (or can't be read) is outside all the same.
+    std::fs::remove_file(&secret).unwrap();
+    let r = m.call("synctex_inverse", json!({"pdf": s(&root.join("doc.pdf")), "page": 1, "x": 10, "y": 95})).expect("a reply");
+    assert!(r["isError"] == true && !r.to_string().contains("secret"), "named a source outside the root: {r}");
+    std::fs::write(root.join("doc.synctex"), format!("SyncTeX Version:1\nInput:1:{}\nContent:\n{{1\n(1,8:0,6578176:6578176,657818,0\nx1,8:0,6578176\n)\n}}1\n", main.display())).unwrap();
+    let r = m.call("synctex_inverse", json!({"pdf": s(&root.join("doc.pdf")), "page": 1, "x": 10, "y": 95})).expect("a reply");
+    assert_eq!(r["isError"], false, "{r}");
+}

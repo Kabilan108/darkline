@@ -104,7 +104,7 @@ pub fn file_args(extra: &[String]) -> Vec<&str> {
     let mut files = Vec::new();
     let mut args = extra[..end].iter();
     while let Some(a) = args.next() {
-        if a.strip_prefix('-').is_some_and(|f| f.starts_with(|c: char| c.is_ascii_uppercase())) {
+        if a == "--synctex-forward" || a.strip_prefix('-').is_some_and(|f| f.starts_with(|c: char| c.is_ascii_uppercase())) {
             args.next();
         } else if !a.starts_with("--") {
             files.push(a.as_str());
@@ -127,7 +127,9 @@ fn file_uri(arg: &std::ffi::OsStr) -> bool {
 /// that arrive before the window registers its argument handler.
 #[cfg(any(windows, target_os = "linux"))]
 pub fn primary() -> bool {
-    if rune::is_headless() || std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a.as_encoded_bytes().starts_with(b"--")) {
+    // An editor's forward search goes to the window that's open, as a file does.
+    let tool = |a: &std::ffi::OsString| a.as_encoded_bytes().starts_with(b"--") && !a.as_encoded_bytes().starts_with(b"--synctex-");
+    if rune::is_headless() || std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| tool(&a)) {
         return true;
     }
     let id = crate::brand::BUNDLE_ID;
@@ -142,16 +144,22 @@ pub fn primary() -> bool {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) {
+pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) -> bool {
     let cwd = launch.cwd.unwrap_or_default();
+    let background = launch.args.iter().take_while(|a| *a != "--").any(|a| a == "--synctex-background");
+    let handled_synctex = crate::synctex::handle_launch_args(&launch.args, &cwd);
     let mut files = false;
-    for arg in launch.args {
+    let mut iter = launch.args.into_iter();
+    while let Some(arg) = iter.next() {
         if !files && arg == "--" {
             files = true;
+        } else if !files && arg == "--synctex-forward" {
+            let _ = iter.next();
         } else if !file_uri(&arg) && (files || !arg.as_encoded_bytes().starts_with(b"--")) {
             app.open_path(cwd.join(arg));
         }
     }
+    !handled_synctex || !background
 }
 
 /// Called first thing in `main` (not for headless runs, which open synchronously).

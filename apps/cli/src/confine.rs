@@ -70,15 +70,25 @@ pub fn write(path: &str) -> Result<(), Fail> {
         return Ok(());
     }
     let abs = std::path::absolute(path).map_err(|e| Fail::io(format!("{path}: {e}")))?;
-    let mut base = abs.as_path();
+    if resolves_inside(&abs) { Ok(()) } else { Err(outside(path, "write")) }
+}
+
+/// Whether `abs` is inside the roots: the part of it that exists resolved, links and all, the
+/// rest not climbing out with `..`.
+fn resolves_inside(abs: &Path) -> bool {
+    let mut base = abs;
     while std::fs::symlink_metadata(base).is_err() {
-        base = base.parent().ok_or_else(|| outside(path, "write"))?;
+        let Some(up) = base.parent() else { return false };
+        base = up;
     }
     let climbs = abs.strip_prefix(base).map(|t| t.components().any(|c| matches!(c, Component::ParentDir))).unwrap_or(true);
-    match base.canonicalize() {
-        Ok(p) if !climbs && inside(&p) => Ok(()),
-        _ => Err(outside(path, "write")),
-    }
+    !climbs && base.canonicalize().is_ok_and(|p| inside(&p))
+}
+
+/// Whether a path a document names (not one the caller gave: there's nothing to refuse) is inside
+/// the roots, as `write` decides, whether it exists or not. Always, unconfined.
+pub fn contains(path: &Path) -> bool {
+    !agent() || std::path::absolute(path).is_ok_and(|abs| resolves_inside(&abs))
 }
 
 /// A `file://` URI as a path (MCP's roots); `None` for another host or scheme.

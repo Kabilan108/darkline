@@ -50,3 +50,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 [target.'cfg(unix)'.dependencies]
 # The password file must be this user own (secret.rs).
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Verify the SyncTeX named-pipe server runs as this user (cmd/synctex.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading"] }

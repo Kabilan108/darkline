@@ -126,6 +126,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
                 e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
+            let e = crate::synctex::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
             let e = crate::snapshot::overlay(app, i, z, k, e);
             crate::plugins::overlay::page(app, v, i, k, e)
@@ -182,6 +183,10 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let (p, pt) = hit(tab, d.x, d.y);
     let grid = tab.view.layout.arrange.grid();
+    // Cmd+Shift+Click (macOS) / Ctrl+Shift+Click (Linux/Windows): SyncTeX inverse search.
+    if !grid && d.phase == Phase::Down && d.clicks <= 1 && mods.cmd && mods.shift && crate::synctex::inverse_click(s, p, pt.x, pt.y) {
+        return;
+    }
     // A press on the pages lets go of the pages selected in the sidebar (and their strip).
     if !grid
         && d.phase == Phase::Down
@@ -868,7 +873,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let below: Vec<El> = [
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
-        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
+        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
     over.extend(crate::snapshot::bar(app, k));

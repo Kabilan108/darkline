@@ -108,6 +108,11 @@ pub mod sounds;
 pub mod split;
 pub mod start;
 pub mod store;
+#[cfg(feature = "fs")]
+pub mod synctex;
+#[cfg(not(feature = "fs"))]
+#[path = "off/synctex.rs"]
+pub mod synctex;
 #[cfg(feature = "updates")]
 pub mod updater;
 // The browser's: a new build of the page, through its service worker.
@@ -266,6 +271,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     js::dialogs(s, k, &mut layer);
     // A document link's question: a file outside the folder, or the file to choose.
     chrome::gotor_dialog(s, k, &mut layer);
+    synctex::dialog(s, k, &mut layer);
     about::dialog(s, k, &mut layer);
     whats_new::dialog(s, k, &mut layer);
     // Connect OpenCode, as it goes (agents/connect.rs).
@@ -392,6 +398,11 @@ pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
         std::process::exit(agents::local::bridge());
     }
+    // Direct `--synctex-forward` handed to an already-running instance over `synctex.sock` before
+    // any GPU/AppKit initialization, or saved for jump-on-open if launching cold.
+    if synctex::handle_cli_early() {
+        return;
+    }
     #[cfg(any(windows, target_os = "linux"))]
     if !boot::primary() {
         return;
@@ -502,6 +513,7 @@ pub fn run() {
             reopen();
         })
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
+            synctex::stop();
             s.plugins.entries.clear();
             s.save_session(true);
             recovery::flush(s);
@@ -546,8 +558,9 @@ pub fn run() {
     let app = app.on_visibility(rest::on_visibility);
     #[cfg(any(windows, target_os = "linux"))]
     let app = app.on_open_args(|app, launch, _| {
-        boot::open_args(app, launch);
-        reopen();
+        if boot::open_args(app, launch) {
+            reopen();
+        }
     });
     let _ = WINDOW_HANDLE.set(app.handle());
     app.run();

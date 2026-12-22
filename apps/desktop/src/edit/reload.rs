@@ -172,6 +172,7 @@ impl Reload {
         if i == s.active {
             super::sync_panel(s);
         }
+        crate::synctex::on_doc_reloaded(s, tab_id);
         s.mark_dirty();
         crate::tiles::sync(s);
     }

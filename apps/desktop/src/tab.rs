@@ -83,6 +83,8 @@ pub struct Tab {
     /// Files outside this document's folder that the reader let a /GoToR link open: this tab's
     /// session only, never kept.
     pub approved_gotor: HashSet<std::path::PathBuf>,
+    /// SyncTeX per-tab index presence, disk stamp, and forward-search highlight overlay.
+    pub synctex: crate::synctex::TabState,
 }
 
 impl Tab {
@@ -118,6 +120,7 @@ impl Tab {
             scene3d: Default::default(),
             pending_remote_dest: None,
             approved_gotor: HashSet::new(),
+            synctex: Default::default(),
         }
     }
 

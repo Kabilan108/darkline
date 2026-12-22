@@ -5076,3 +5076,24 @@ sig-diff-locked = Locked fields changed
 sig-diff-content = Page content
 sig-diff-evidence = Validation evidence
 sig-diff-other = Other changes
+
+# SyncTeX forward/inverse search and auto-reload (desktop Settings and page menu).
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX integration
+synctex-enabled-about = Allow LaTeX editors to jump to lines in this PDF and jump back to source.
+synctex-editor = TeX editor
+synctex-editor-about = Opens the source line behind a spot on the page.
+synctex-editor-args = Editor arguments
+synctex-editor-args-about = %file, %line and %column stand for the source; %file must be an argument of its own.
+synctex-jump-to-source = Jump to TeX source
+synctex-no-editor = Couldn’t open the source: no TeX editor is chosen.
+synctex-editor-failed = Couldn’t open the source in your TeX editor.
+synctex-no-match = No TeX source matches that spot on the page.
+synctex-editor-choose = Choose…
+synctex-editor-other = Other…
+synctex-editor-program = Editor program
+synctex-editor-program-about = Its name, or the path to it.
+synctex-choose-editor = Choose editor
+synctex-confirm-title = Open { $name } in your TeX editor?
+synctex-confirm-body = { $name } is outside this document’s folder.
+synctex-confirm-open = Open in editor

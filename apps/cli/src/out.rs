@@ -245,7 +245,7 @@ pub fn log_failure(f: &Fail) {
         return;
     }
     let file = f.file.as_deref().map(|f| format!("{f}: ")).unwrap_or_default();
-    tracing::warn!("{}: error[{}]: {file}{}", command_line(std::env::args()), f.code, f.message);
+    tracing::warn!("{}: error[{}]: {file}{}", command_line(std::env::args_os().map(|a| a.to_string_lossy().into_owned())), f.code, f.message);
 }
 
 /// Timestamp services can carry credentials in the URL path or query.

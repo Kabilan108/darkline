@@ -70,6 +70,12 @@ const KNOWN: &[(&str, Kind)] = &[
     ("updates.download", Kind::Switch),
     // `quit`, `ask` or `now`: when a downloaded update installs (src/updater).
     ("updates.install", Kind::Text),
+    // SyncTeX (src/synctex): editors' forward search and the socket it comes over; inverse
+    // search's editor (a preset's id or `custom`), and a custom one's program and arguments.
+    ("synctex.enabled", Kind::Switch),
+    ("synctex.editor", Kind::Text),
+    ("synctex.editor-program", Kind::Text),
+    ("synctex.editor-args", Kind::List),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

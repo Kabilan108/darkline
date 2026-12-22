@@ -132,6 +132,7 @@ fn general(s: &App, k: &Kit) -> El {
         .gap(24.0)
         .child(section(k, "general", None, rows))
         .child(section(k, "active-content", Some(t::settings_active_content()), active))
+        .children(crate::synctex::settings(s, k))
         .children(crate::updater::view::settings(s, k))
         .child(crate::edit::stamping::settings(s, k))
 }

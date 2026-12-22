@@ -138,7 +138,7 @@ fn report(shown: Option<u128>) {
     }
     let load = loadavg();
     let label = std::env::var(brand::env_var("LAUNCH_LABEL")).unwrap_or_default();
-    let line = format!("{{\"file\":\"{}\",\"label\":\"{label}\",\"loadavg\":\"{}\",\"marks\":{{{}}}}}\n", std::env::args().nth(1).unwrap_or_default(), load, parts.join(","));
+    let line = format!("{{\"file\":\"{}\",\"label\":\"{label}\",\"loadavg\":\"{}\",\"marks\":{{{}}}}}\n", std::env::args_os().nth(1).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default(), load, parts.join(","));
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = f.write_all(line.as_bytes());

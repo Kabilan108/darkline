@@ -9,7 +9,7 @@
 pub use reader_core::url::{allowed, display, display_full, display_host};
 
 fn dry() -> bool {
-    std::env::args().any(|a| matches!(a.as_str(), "--script" | "--window-script" | "--snap"))
+    std::env::args_os().any(|a| matches!(a.to_str(), Some("--script" | "--window-script" | "--snap")))
 }
 
 /// Open `uri` (one [`allowed`] says yes to) with the system's handler.

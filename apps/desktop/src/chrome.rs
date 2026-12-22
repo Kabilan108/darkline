@@ -922,9 +922,11 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
         // An image copied here goes where the page was pressed (edit/picture.rs).
         let paste = edit_at.is_some() && s.edit.pi.clip.is_some();
+        let has_synctex = edit_at.is_some() && crate::synctex::has_index(tab);
         rows = rows
             .group()
             .item_if(paste, Item::new("paste-image", t::paste()).icon(&ic::PHOTO))
+            .item_if(has_synctex, Item::new("synctex-inverse", t::synctex_jump_to_source()).icon(&ic::CODE))
             .item_if(editable, Item::new("edit-text-here", t::markup_edit_text()).icon(&crate::edit::text_edit::ICON).shortcut_of("edit-text"))
             .item(Item::new("take-snapshot", t::take_snapshot()).icon(&crate::tools::SNAPSHOT).shortcut_of("take-snapshot"))
             .group()
@@ -958,6 +960,11 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
             "take-snapshot" => crate::snapshot::open(s),
             "width" => s.fit(Fit::Width),
             "page" => s.fit(Fit::Page),
+            "synctex-inverse" => {
+                if let Some((page, pt)) = edit_at {
+                    crate::synctex::inverse_click(s, page, pt[0] as f32, pt[1] as f32);
+                }
+            }
             "edit-text-here" => {
                 if let Some((page, pt)) = edit_at {
                     crate::edit::markup::edit_text_at(s, page, pt);

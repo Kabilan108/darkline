@@ -213,7 +213,7 @@ impl Ocr {
         if std::mem::replace(&mut self.warm_up_asked, true) {
             return;
         }
-        let scripted = std::env::args().any(|a| matches!(a.as_str(), "--script" | "--window-script" | "--snap"));
+        let scripted = std::env::args_os().any(|a| matches!(a.to_str(), Some("--script" | "--window-script" | "--snap")));
         if !cfg!(target_os = "macos") || headless || scripted {
             return;
         }

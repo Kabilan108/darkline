@@ -43,7 +43,8 @@ impl Stamp {
 #[derive(Default)]
 pub(crate) struct Inbox {
     ready: AtomicBool,
-    latest: Mutex<Option<Reload>>,
+    latest: Mutex<Option<(Reload, Stamp)>>,
+    applied: Mutex<Option<Stamp>>,
 }
 
 struct File {
@@ -74,7 +75,7 @@ impl Watcher {
                 self.0.insert(tx)
             }
         };
-        let inbox = Arc::new(Inbox::default());
+        let inbox = Arc::new(Inbox { ready: AtomicBool::new(false), latest: Mutex::new(None), applied: Mutex::new(stamp) });
         let file = File { path: tab.path.clone(), seen: stamp, pending: stamp, failed: None, inbox: Arc::downgrade(&inbox) };
         if tx.send(file).is_ok() {
             tab.inbox = Some(inbox);
@@ -122,7 +123,7 @@ impl File {
             match Reload::read(&self.path) {
                 Ok(reload) if Stamp::read(&self.path) == Some(stamp) => {
                     self.seen = Some(stamp);
-                    *inbox.latest.lock().unwrap() = Some(reload);
+                    *inbox.latest.lock().unwrap() = Some((reload, stamp));
                     inbox.ready.store(true, Ordering::Release);
                     crate::boot::wake();
                 }
@@ -142,47 +143,106 @@ impl File {
     }
 }
 
+fn globally_blocked(s: &App, tx: &rune::Tx) -> bool {
+    crate::keymap::document_blocked(s, tx)
+        || crate::scan::scanning(s)
+        || s.edit.ol.renaming.is_some()
+        || s.edit.nt.editing.is_some()
+        || s.edit.drag.is_some()
+}
+
+fn tab_blocked(s: &App, i: usize) -> bool {
+    let tab = &s.tabs[i];
+    let active_drag = i == s.active
+        && (edit::markup::dragging(s)
+            || edit::sign::grabbing(s)
+            || edit::stamping::turning(s)
+            || edit::picture::grabbing(s));
+    tab.edit.untitled
+        || s.edit.rd.marked(tab.id)
+        || (i == s.active && s.edit.cr.on)
+        || active_drag
+        || edit::sign::cert_busy(s, tab.id)
+        || tab.edit.has_signing_retry()
+}
+
+/// Apply an already-prepared external `Reload` to tab `i` through the same dirty, uncommitted-edit,
+/// active-drag, and signing guards used by the background watcher. Returns `true` iff the tab was
+/// reloaded; a matching stamp is a no-op so post-save requests never wipe undo/form/signed state.
+pub(crate) fn apply_external(s: &mut App, tx: &rune::Tx, i: usize, reload: Reload, stamp: Stamp) -> bool {
+    let Some(tab) = s.tabs.get(i) else { return false };
+    if tab.doc.is_none() || tab.inbox.as_ref().is_some_and(|ib| *ib.applied.lock().unwrap() == Some(stamp)) {
+        return false;
+    }
+    // Read before the file changed again (the app's own save, a newer build): not what's there.
+    if Stamp::read(&tab.path) != Some(stamp) {
+        return false;
+    }
+    if globally_blocked(s, tx) || tab_blocked(s, i) {
+        return false;
+    }
+    let dirty = tab.edit.dirty() || edit::has_uncommitted_in(s, tab.id);
+    if dirty {
+        if i == s.active {
+            crate::recovery::file_changed(s, i);
+        }
+        return false;
+    }
+    let tab = &mut s.tabs[i];
+    s.watcher.follow(tab, Some(stamp));
+    reload.apply(s, i);
+    true
+}
+
+/// If the background watcher already prepared a fresh build for tab `i`, apply it now (subject to
+/// the same guards as `poll`). Used by SyncTeX forward jumps so they land on the new build.
+pub(crate) fn drain_ready(s: &mut App, tx: &rune::Tx, i: usize) -> bool {
+    let Some(inbox) = s.tabs.get(i).and_then(|t| t.inbox.as_ref()).cloned() else { return false };
+    if !inbox.ready.load(Ordering::Acquire) || globally_blocked(s, tx) || tab_blocked(s, i) {
+        return false;
+    }
+    let tab = &s.tabs[i];
+    let dirty = tab.edit.dirty() || edit::has_uncommitted_in(s, tab.id);
+    if dirty && i != s.active {
+        return false;
+    }
+    inbox.ready.store(false, Ordering::Release);
+    let Some((reload, stamp)) = inbox.latest.lock().unwrap().take() else { return false };
+    if dirty {
+        crate::recovery::file_changed(s, i);
+        false
+    } else {
+        *inbox.applied.lock().unwrap() = Some(stamp);
+        reload.apply(s, i);
+        true
+    }
+}
+
 pub(super) fn poll(s: &mut App, tx: &rune::Tx) -> bool {
     let mut changed = false;
     for i in 0..s.tabs.len() {
-        let tab = &s.tabs[i];
-        let Some(inbox) = &tab.inbox else { continue };
+        let Some(inbox) = s.tabs[i].inbox.as_ref().cloned() else { continue };
         if !inbox.ready.load(Ordering::Acquire) {
             continue;
         }
         // Don't interrupt an operation, a choice, or typing into a sidebar row. A dirty tab
         // in the background gets its question when it becomes active, without stealing focus.
-        if crate::keymap::document_blocked(s, tx)
-            || crate::scan::scanning(s)
-            || s.edit.ol.renaming.is_some()
-            || s.edit.nt.editing.is_some()
-            || s.edit.drag.is_some()
-        {
+        if globally_blocked(s, tx) {
             break;
         }
-        let active_drag = i == s.active
-            && (edit::markup::dragging(s)
-                || edit::sign::grabbing(s)
-                || edit::stamping::turning(s)
-                || edit::picture::grabbing(s));
-        if tab.edit.untitled
-            || s.edit.rd.marked(tab.id)
-            || (i == s.active && s.edit.cr.on)
-            || active_drag
-            || edit::sign::cert_busy(s, tab.id)
-            || tab.edit.has_signing_retry()
-        {
+        if tab_blocked(s, i) {
             continue;
         }
-        let dirty = tab.edit.dirty() || edit::has_uncommitted_in(s, tab.id);
+        let dirty = s.tabs[i].edit.dirty() || edit::has_uncommitted_in(s, s.tabs[i].id);
         if dirty && i != s.active {
             continue;
         }
         inbox.ready.store(false, Ordering::Release);
-        let Some(reload) = inbox.latest.lock().unwrap().take() else { continue };
+        let Some((reload, stamp)) = inbox.latest.lock().unwrap().take() else { continue };
         if dirty {
             crate::recovery::file_changed(s, i);
         } else {
+            *inbox.applied.lock().unwrap() = Some(stamp);
             reload.apply(s, i);
         }
         changed = true;
@@ -219,8 +279,9 @@ trailer << /Root 1 0 R >>
 
     fn deliver(tab: &Tab, path: &Path) {
         let reload = Reload::read(path).expect("reload should parse");
+        let stamp = Stamp::read(path).expect("file stamp");
         let inbox = tab.inbox.as_ref().expect("tab watched");
-        *inbox.latest.lock().unwrap() = Some(reload);
+        *inbox.latest.lock().unwrap() = Some((reload, stamp));
         inbox.ready.store(true, Ordering::Release);
     }
 
@@ -290,6 +351,33 @@ trailer << /Root 1 0 R >>
             assert!(poll(s, tx));
         });
         assert_eq!(rt.state.recovery.changed, Some(id_b));
+
+        // 5. External reload helper (`apply_external`, used by SyncTeX IPC):
+        //    - same-stamp reload after a clean open/reload is a no-op (never wipes editor state);
+        //    - dirty tab prompts recovery.changed instead of silently replacing edits;
+        //    - clean tab with a fresh stamp reloads and updates watcher stamp.
+        rt.update(|s, tx| {
+            s.recovery.changed = None;
+            let reload = Reload::read(&b).unwrap();
+            let stamp = Stamp::read(&b).unwrap();
+            assert!(!apply_external(s, tx, 1, reload, stamp), "dirty tab must not reload via apply_external");
+            assert_eq!(s.recovery.changed, Some(id_b));
+
+            // Clean Tab 0 after clearing its uncommitted edit: same stamp is a no-op, new write reloads.
+            s.recovery.changed = None;
+            s.activate(0);
+            let same_stamp = Stamp::read(&a).unwrap();
+            *s.tabs[0].inbox.as_ref().unwrap().applied.lock().unwrap() = Some(same_stamp);
+            assert!(!apply_external(s, tx, 0, Reload::read(&a).unwrap(), same_stamp), "same-stamp apply_external must be a no-op");
+        });
+        std::fs::write(&a, one_page_form_pdf()).unwrap();
+        rt.update(|s, tx| {
+            let reload = Reload::read(&a).unwrap();
+            let stamp = Stamp::read(&a).unwrap();
+            assert!(apply_external(s, tx, 0, reload, stamp), "clean tab with new stamp must reload via apply_external");
+        });
+        assert_eq!(rt.state.tabs[0].doc.as_ref().unwrap().page_count(), 1);
+        assert_eq!(rt.state.recovery.changed, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

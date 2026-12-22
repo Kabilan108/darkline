@@ -156,7 +156,7 @@ pub fn beep(s: &mut App, tx: &mut Tx) {
 /// window (`--window-script`) or a hidden one plays nothing; tests and profiling runs played them
 /// out of the machine's speaker. The gate still steps, so a take and its hand-back stay paired.
 fn heard(tx: &Tx) -> bool {
-    !rune::is_headless() && tx.window_visible() && !std::env::args().any(|a| matches!(a.as_str(), "--script" | "--window-script" | "--snap"))
+    !rune::is_headless() && tx.window_visible() && !std::env::args_os().any(|a| matches!(a.to_str(), Some("--script" | "--window-script" | "--snap")))
 }
 
 /// When the agent's sounds play: the take [`SETTLE`] after it took control unless it already let

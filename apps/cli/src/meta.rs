@@ -27,6 +27,7 @@ const fn m(name: &'static str, category: &'static str, writes: bool, streams: bo
 pub const META: &[CmdMeta] = &[
     m("info", "inspect", false, false, &["info"]),
     m("standards", "inspect", false, false, &["standards"]),
+    m("synctex", "inspect", false, false, &["synctex"]),
     m("outline", "inspect", true, false, &["outline", "bookmarks", "write"]),
     m("links", "inspect", false, false, &["links"]),
     m("annotations", "inspect", false, false, &["annotations"]),
@@ -136,6 +137,7 @@ pub fn schema_of(name: &str) -> Option<Schema> {
     Some(match short {
         "info" => schema_for!(cmd::info::Info),
         "standards" => schema_for!(reader_ops::inspect::StandardsReport),
+        "synctex" => schema_for!(cmd::synctex::SynctexDoc),
         "outline" => schema_for!(cmd::inspect::OutlineDoc),
         "links" => schema_for!(cmd::inspect::LinksDoc),
         "annotations" => schema_for!(cmd::inspect::AnnotationsDoc),
@@ -193,7 +195,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "standards", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "error",
 ];
 

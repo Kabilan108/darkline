@@ -51,6 +51,8 @@ self_cell = "1"
 unicode-normalization = "0.1"
 # Search: SIMD substring search and regular expressions (src/search.rs).
 memchr = "2"
+# SyncTeX `.synctex.gz` decompression (src/synctex.rs), using the same zlib-rs backend as ops/pdf3d.
+flate2 = { version = "1", features = ["zlib-rs"] }
 regex = "1"
 # Compare: the patience diff of lines and words (src/compare).
 similar = "2"

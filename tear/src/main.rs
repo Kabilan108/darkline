@@ -56,6 +56,10 @@ mod vertical_tabs;
 mod whats_new;
 
 fn main() {
+    // Started by the app as the SyncTeX suite's editor: it writes down how, and that's all.
+    if desktop_ui::synctex::record_editor_launch() {
+        return;
+    }
     let tests = [desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
