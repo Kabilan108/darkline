@@ -3136,9 +3136,8 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
- "ed25519-dalek",
  "embed-resource",
  "js-sys",
  "kurbo",
@@ -3394,6 +3393,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-release"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "reader-render-3d"
 version = "0.1.0"
 dependencies = [
@@ -3487,6 +3500,7 @@ dependencies = [
 name = "reader-tear"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "flate2",
  "hayro-interpret",
  "hayro-syntax",
@@ -3505,6 +3519,7 @@ dependencies = [
  "reader-mobile-view",
  "reader-ops",
  "reader-plugins",
+ "reader-release",
  "reader-render-gpu",
  "reader-rune-view",
  "reader-scan",

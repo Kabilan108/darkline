@@ -106,6 +106,7 @@ pub const META: &[CmdMeta] = &[
     m("schema", "agent", false, false, &[]),
     m("batch", "agent", false, true, &["batch"]),
     m("mcp", "agent", false, false, &[]),
+    m("update", "maintenance", true, false, &["update"]),
 ];
 
 pub fn meta(name: &str) -> Option<&'static CmdMeta> {
@@ -189,6 +190,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "scan-event" => schema_for!(cmd::scan::ScanEvent),
         "scan-devices" => schema_for!(cmd::scan::DevicesDoc),
         "scan-status" => schema_for!(cmd::scan::StatusDoc),
+        "update" => schema_for!(cmd::update::UpdateDoc),
         _ => return None,
     })
 }
@@ -196,7 +198,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "error",
+    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "update", "error",
 ];
 
 /// `reader.error/1`, on stderr.
@@ -210,7 +212,7 @@ struct ErrorSchema {
 #[derive(Serialize, JsonSchema)]
 #[allow(dead_code)]
 struct ErrorBody {
-    /// Stable code: `invalid_argument`, `page_out_of_range`, `io`, `invalid_pdf`, `truncated`, `encrypted`, `render_failed`, `unsupported`, `cancelled`, `would_overwrite_input`, `write_failed`; from `mcp`, `outside_root`, `output_too_large`, `busy`, `internal`.
+    /// Stable code: `invalid_argument`, `page_out_of_range`, `io`, `invalid_pdf`, `truncated`, `encrypted`, `render_failed`, `unsupported`, `cancelled`, `would_overwrite_input`, `write_failed`; from `mcp`, `outside_root`, `output_too_large`, `busy`, `internal`; from `update`, `network`, `untrusted_release`, `not_replaceable`, `update_failed`.
     code: String,
     message: String,
     /// What to do instead, when there is something to say.
@@ -334,7 +336,7 @@ pub fn commands_doc() -> CommandsDoc {
             ExitDoc { exit: 3, codes: vec!["io"], meaning: "reading or writing a file failed" },
             ExitDoc { exit: 4, codes: vec!["invalid_pdf", "truncated"], meaning: "not a PDF the engine can read, or one cut short before any of its pages" },
             ExitDoc { exit: 5, codes: vec!["encrypted"], meaning: "PDF password missing or wrong, or signing an encrypted PDF" },
-            ExitDoc { exit: 6, codes: vec!["render_failed", "unsupported", "cancelled", "write_failed", "output_too_large", "busy", "internal"], meaning: "the operation failed" },
+            ExitDoc { exit: 6, codes: vec!["render_failed", "unsupported", "cancelled", "write_failed", "output_too_large", "busy", "internal", "network", "untrusted_release", "not_replaceable", "update_failed"], meaning: "the operation failed" },
             ExitDoc { exit: 7, codes: vec!["scanner_not_found", "scanner_busy", "scanner_offline", "no_paper", "paper_jam", "double_feed", "cover_open", "scanner_error", "no_pages"], meaning: "the scanner isn't there, is in use, or needs the person at it" },
         ],
     }

@@ -1,6 +1,6 @@
 [package]
 name = "reader-desktop"
-version = "1.5.2"
+version = "1.5.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -46,7 +46,7 @@ scanner = ["dep:reader-scan"]
 # Their scan tool drives the scanner; they open files by their paths.
 agents = ["dep:reader-mcp", "dep:base64", "scanner", "fs"]
 # Updates from Anomaly's release service (src/updater): its own thread, files on disk.
-updates = ["threads", "fs", "dep:sha2"]
+updates = ["threads", "fs", "dep:reader-release"]
 
 [dependencies]
 reader-ink = { path = "../../crates/ink" }
@@ -100,9 +100,9 @@ png = "0.18"
 base64 = { version = "0.22", optional = true }
 # Passwords wiped from memory when dropped (edit/document.rs).
 zeroize = "1"
-# Updates are checked against the manifest's SHA-256 (src/updater); the version Windows' OCR
-# models take (below).
-sha2 = { version = "0.11", optional = true }
+# Updates (src/updater): the release service's protocol, its HTTPS through the system's curl, the
+# release key's signature, and the CLI kept at the app's version on macOS.
+reader-release = { path = "../../crates/release", optional = true }
 
 
 [target.'cfg(unix)'.dependencies]
@@ -177,9 +177,6 @@ objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGC
 # Printing (src/print): the desktop portal's Print over D-Bus, parented on Wayland through
 # xdg-foreign on the window's own connection.
 [target.'cfg(target_os = "linux")'.dependencies]
-# Linux updates: the release key's signature over the release's SHA256SUMS (src/updater/linux.rs),
-# as Hex checks its Linux executables'.
-ed25519-dalek = { version = "3", default-features = false }
 # Text recognition's models (src/ocr_models.rs), as on Windows: checked against their SHA-256, and
 # put where reader-ocr reads them (`default_models_dir`).
 reader-ocr = { path = "../../crates/ocr" }

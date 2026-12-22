@@ -1,5 +1,6 @@
-//! tear tests of the shared core (crates/*), the code every app runs, and of the desktop updater's
-//! decisions (apps/desktop/src/updater's protocol.rs and state.rs): each test opens the real
+//! tear tests of the shared core (crates/*), the code every app runs, of the desktop updater's
+//! decisions (crates/release's protocol.rs and apps/desktop/src/updater's state.rs), and of the
+//! CLI's updates (crates/release's cli.rs, cli_update.rs): each test opens the real
 //! thing for a trial, takes seeded, shrinkable sequences of actions against it and checks what a
 //! person or an app would see after every step. A failure prints its shortest sequence and a
 //! replay token.
@@ -16,6 +17,7 @@
 //!   tear/run.sh --test editing --replay tpbt1_…
 
 mod agent_tools;
+mod cli_update;
 mod common;
 mod desktop_ui;
 mod mobile_open_frames;
@@ -60,7 +62,7 @@ fn main() {
     if desktop_ui::synctex::record_editor_launch() {
         return;
     }
-    let tests = [desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
+    let tests = [desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), cli_update::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);

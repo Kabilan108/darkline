@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::protocol::Target;
+use crate::protocol::Target;
 
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// How often a running download looks at its progress and whether it was cancelled.
@@ -42,10 +42,13 @@ fn curl() -> Command {
     Command::new("curl")
 }
 
-/// curl, HTTPS only (redirects too), TLS 1.2 or later, quiet but for its errors.
+/// curl, HTTPS only (redirects too), TLS 1.2 or later, quiet but for its errors. `--disable` first:
+/// no `.curlrc` of the person's turns certificate checks off (`insecure`) or fills the error pipe
+/// a download only reads at its end (`verbose`). `--globoff`: a manifest's `[` or `{` in a URL is
+/// a character, never a range of requests.
 fn https(user_agent: &str, max_time: Duration) -> Command {
     let mut c = curl();
-    c.args(["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--silent", "--show-error", "--location", "--max-redirs", "10"])
+    c.args(["--disable", "--globoff", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--silent", "--show-error", "--location", "--max-redirs", "10"])
         .arg("--max-time")
         .arg(max_time.as_secs().max(1).to_string())
         .arg("--user-agent")
@@ -157,7 +160,15 @@ pub fn download(url: &str, user_agent: &str, target: &Target, directory: &Path, 
             .spawn()
             .map_err(|e| format!("can't run curl: {e}"))?;
         let status = loop {
-            progress(size(&partial));
+            let done = size(&partial);
+            progress(done);
+            // A response of no stated length gets past --max-filesize: stopped once it's longer.
+            if done > target.size {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&partial);
+                return Err("the update download is larger than the manifest says".into());
+            }
             if canceled.load(Ordering::Acquire) {
                 let _ = child.kill();
                 let _ = child.wait();

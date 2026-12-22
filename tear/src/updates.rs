@@ -1,5 +1,6 @@
 //! The desktop updater's decisions, driven headless: the release protocol's client rules and the
-//! updater's state (apps/desktop/src/updater's protocol.rs and state.rs, included as they are),
+//! updater's state (crates/release's protocol.rs and apps/desktop/src/updater's state.rs, included
+//! as they are),
 //! called as its worker, the window and the quit call them, against releases published on the
 //! stable and dev channels (and a channel rolled back to the running build, a bad release pulled). Checks fetch, decide, download (or fail to) and stage; the person picks
 //! the channel, automatic downloads and when to install, picks Update now, Restart to update or
@@ -10,7 +11,7 @@
 //! installed once it's staged, and a release pulled (the channel rolled back to the running build)
 //! dropped at the next check, installed neither at a quit nor by Restart to update.
 
-#[path = "../../apps/desktop/src/updater/protocol.rs"]
+#[path = "../../crates/release/src/protocol.rs"]
 #[allow(dead_code)]
 mod protocol;
 #[path = "../../apps/desktop/src/updater/state.rs"]

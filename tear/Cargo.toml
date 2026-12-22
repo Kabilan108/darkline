@@ -36,6 +36,7 @@ reader-ops = { debug = "line-tables-only" }
 reader-render-3d = { debug = "line-tables-only" }
 reader-render-gpu = { debug = "line-tables-only" }
 reader-rune-view = { debug = "line-tables-only" }
+reader-release = { debug = "line-tables-only" }
 reader-scan = { debug = "line-tables-only" }
 reader-sign = { debug = "line-tables-only" }
 reader-view-core = { debug = "line-tables-only" }
@@ -64,6 +65,9 @@ reader-mcp = { path = "../crates/mcp" }
 reader-ops = { path = "../crates/ops", features = ["signing"] }
 reader-export = { path = "../crates/export", features = ["images"] }
 reader-scan = { path = "../crates/scan" }
+# The CLI's updates the cli-update suite drives: its releases signed with a key of the suite's own.
+reader-release = { path = "../crates/release" }
+ed25519-dalek = { version = "3", default-features = false }
 # The fake eSCL scanner's pages (crates/scan/dev/escl_fake.rs).
 jpeg-encoder = "0.6"
 # The plugins suite decodes the engine's straight-alpha PNG surfaces.

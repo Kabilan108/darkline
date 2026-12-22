@@ -5,12 +5,23 @@
 //! with `RENAME_SWAP`). The old bundle stays beside it until the new version launches and removes
 //! it. A read-only or translocated location links to the DMG instead of escalating.
 //! Administrators turn updates off with `DisableUpdates` in the app's defaults domain.
+//!
+//! The CLI `install.sh` put beside the app (`~/.local/bin/<cli>`, its default) follows the app:
+//! staging an update also stages the same release's CLI beside it, verified as `update` verifies
+//! one (`reader_release::cli`: the release key's signature over the checksums, Anomaly's notarized
+//! Developer ID for `<id>.cli`, this Mac's architecture), and the swap at quit renames it over the
+//! installed one. Only when that's a regular file of this user's, signed as Anomaly's CLI: never a
+//! link (Homebrew's), never another program of that name. Anything in the way (no CLI there, not
+//! this user's, newer than the app's update, its release not published yet, a check failing) leaves
+//! the CLI as it is and the app's update goes on: `update` brings the CLI up to date on its own.
 
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use reader_release::cli;
 
 use super::{Fetch, Method, Why, protocol::Target};
 use crate::brand::{BUNDLE_ID, NAME};
@@ -27,7 +38,7 @@ pub fn download_target() -> Option<&'static str> {
 
 /// Anomaly's Apple team, whose Developer ID signs the releases (as Hex's
 /// `app/update-requirement.txt` names it).
-const TEAM: &str = "5NZ4Q7NXJ4";
+const TEAM: &str = cli::macos::TEAM;
 
 /// A Developer ID application from Anomaly's team, with this bundle id, notarized.
 fn requirement() -> String {
@@ -40,18 +51,61 @@ fn prefix() -> String {
     format!(".{NAME}-update-")
 }
 
-/// An unpacked, verified bundle and the installed bundle it replaces.
+/// An unpacked, verified bundle and the installed bundle it replaces, and the same release's CLI
+/// staged beside the installed one, when there is one to keep up.
 #[derive(Clone, Debug)]
 pub struct Staged {
     update: PathBuf,
     installed: PathBuf,
+    cli: Option<cli::Staged>,
 }
 
 #[cfg(test)]
 impl Staged {
     pub fn dummy() -> Self {
-        Self { update: PathBuf::new(), installed: PathBuf::new() }
+        Self { update: PathBuf::new(), installed: PathBuf::new(), cli: None }
     }
+}
+
+/// Where `install.sh` puts the CLI by default (`READER_INSTALL`, `~/.local/bin`), under the name
+/// the release gives it: the app's, as the release service's (`release-service.sh`).
+fn cli_path() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".local/bin").join(super::app()))
+}
+
+/// The release's CLI of `version`, verified and staged beside the installed CLI, when there's one
+/// this user may replace and it's Anomaly's. Never an error: the app's update goes on without it.
+fn stage_cli(fetch: &Fetch, version: &str) -> Option<cli::Staged> {
+    let path = cli_path()?;
+    // No CLI installed there: nothing to keep up.
+    std::fs::symlink_metadata(&path).ok()?;
+    let staged = cli::installed(&path)
+        .and_then(|installed| {
+            cli::macos::signed(&installed.path, &cli::macos::requirement(&format!("{BUNDLE_ID}.cli"))).map_err(|e| format!("{} isn't this app's CLI: {e}", installed.path.display()))?;
+            // `update` may have taken it past the app: never back.
+            if let Some(current) = cli::version_of(&installed.path)
+                && cli::older(version, &current)
+            {
+                return Err(format!("it's {current}, newer than {version}"));
+            }
+            let platform = cli::platform().ok_or("there's no CLI for this Mac")?;
+            let (url, _, manifest) = fetch.manifest(cli::ARTIFACT)?;
+            let offer = cli::offer(&super::app(), fetch.channel, &url, &manifest, version, platform)?;
+            // The CLI is published just after the app: until then, this update goes without it.
+            if offer.version != version {
+                return Err(format!("the CLI of {version} isn't published yet"));
+            }
+            let key = reader_release::sums::release_key().ok_or("the release key doesn't read")?;
+            let progress = |_, _| {};
+            let get = cli::Fetch { user_agent: fetch.user_agent, dir: fetch.dir, canceled: fetch.canceled, progress: &progress };
+            let download = cli::download(&get, &offer, &super::app(), platform, &key)?;
+            let binary = cli::unpack(&download, &super::app(), BUNDLE_ID, platform)?;
+            cli::stage(&installed, &binary, version)
+        })
+        .inspect_err(|e| tracing::info!("the CLI at {} stays as it is with this update: {e}", path.display()))
+        .ok()?;
+    tracing::info!(version, "staged the CLI at {} with the app", staged.installed.path.display());
+    Some(staged)
 }
 
 /// The running bundle, when this executable is inside one.
@@ -109,6 +163,9 @@ pub fn finish_on_launch() {
     if let Some(bundle) = installed_bundle() {
         remove_beside(&bundle, None);
     }
+    if let Some(path) = cli_path() {
+        cli::finish(&path, None);
+    }
 }
 
 /// The signature is checked on the unpacked bundle (`stage`).
@@ -116,7 +173,7 @@ pub fn check_signed(_: &Fetch, _url: &str, _target: &Target, _version: &str) -> 
     Ok(())
 }
 
-pub fn stage(archive: &Path, version: &str) -> Result<Staged, String> {
+pub fn stage(fetch: &Fetch, archive: &Path, version: &str) -> Result<Staged, String> {
     let installed = installed_bundle().ok_or_else(|| format!("{NAME} isn't running from {NAME}.app"))?;
     let parent = installed.parent().ok_or("the app has no folder")?;
     let staging = parent.join(format!("{}{version}", prefix()));
@@ -135,7 +192,7 @@ pub fn stage(archive: &Path, version: &str) -> Result<Staged, String> {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
     }
-    Ok(Staged { update, installed })
+    Ok(Staged { update, installed, cli: stage_cli(fetch, version) })
 }
 
 /// Checks the unpacked bundle's identity, version and code signature against `requirement`
@@ -162,15 +219,21 @@ fn verify_bundle(bundle: &Path, version: &str, requirement: &str) -> Result<(), 
     Ok(())
 }
 
-/// A newer staged release replaces the earlier one: only its folder stays.
+/// A newer staged release replaces the earlier one: only its folder (and its CLI) stays.
 pub fn remove_superseded(staged: &Staged) {
     remove_beside(&staged.installed, staged.update.parent());
+    if let Some(path) = cli_path() {
+        cli::finish(&path, staged.cli.as_ref());
+    }
 }
 
 /// An unpacked update that won't be used: a quit installed another first.
 pub fn discard(staged: &Staged) {
     if let Some(folder) = staged.update.parent() {
         let _ = fs::remove_dir_all(folder);
+    }
+    if let Some(c) = &staged.cli {
+        cli::discard(c);
     }
 }
 
@@ -187,9 +250,24 @@ fn swap(staged: &Staged) -> Result<(), String> {
     Ok(())
 }
 
-/// At quit: swaps in the update, and with `relaunch` opens it once this process has gone.
+/// At quit: swaps in the update, then its CLI (a failure there leaves the CLI as it was), and with
+/// `relaunch` opens it once this process has gone.
 pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
-    swap(staged)?;
+    if let Err(e) = swap(staged) {
+        if let Some(c) = &staged.cli {
+            cli::discard(c);
+        }
+        return Err(e);
+    }
+    if let Some(c) = &staged.cli {
+        match cli::swap(c) {
+            Ok(()) => tracing::info!("updated the CLI at {} with the app", c.installed.path.display()),
+            Err(e) => {
+                tracing::warn!("the CLI stays as it is: {e}");
+                cli::discard(c);
+            }
+        }
+    }
     if relaunch {
         Command::new("/bin/sh")
             .args(["-c", "while kill -0 \"$READER_PID\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$READER_BUNDLE\""])

@@ -18,9 +18,7 @@
 //! repository). Source builds (no `READER_VERSION` stamp), `READER_DISABLE_UPDATES=1`
 //! and installs whose administrator set `DisableUpdates` never check.
 
-mod protocol;
 mod state;
-mod transport;
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(all(unix, not(target_os = "macos")), path = "linux.rs")]
@@ -32,11 +30,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use reader_release::{protocol, transport};
 use state::{Available, Core, Phase, Plan, StagedUpdate, build_channel as build_channel_of, channel_setting_value, follow_channel, resolve_channel};
 pub use state::{CHANNELS, Off, Status, UpdateNow, Why};
 
 const ARTIFACT: &str = "desktop";
-const ORIGIN: &str = "https://anoma.ly/release";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// build.rs: set when the Release workflow stamped this build's version (`READER_VERSION`). A
 /// build from a checkout has none, and never checks.
@@ -386,11 +384,12 @@ pub fn channel() -> String {
 /// `READER_RELEASE_BASE_URL` (HTTPS only) points a build at another service origin, for tests
 /// against a fixture service.
 fn manifest_url(artifact: &str, channel: &str) -> String {
-    let origin = std::env::var(crate::brand::env_var("RELEASE_BASE_URL")).ok().filter(|o| o.starts_with("https://"));
-    format!("{}/{}/{artifact}/{channel}.json", origin.as_deref().unwrap_or(ORIGIN).trim_end_matches('/'), app())
+    let origin = std::env::var(crate::brand::env_var("RELEASE_BASE_URL")).ok();
+    reader_release::manifest_url(origin.as_deref(), &app(), artifact, channel)
 }
 
-/// What the platform's checks need to fetch more of the release (Linux: its signed checksums).
+/// What the platform's checks need to fetch more of the release (Linux: its signed checksums;
+/// macOS: the CLI of the same release).
 pub(crate) struct Fetch<'a> {
     pub user_agent: &'a str,
     pub dir: &'a Path,
@@ -399,13 +398,13 @@ pub(crate) struct Fetch<'a> {
 }
 
 impl Fetch<'_> {
-    /// The current manifest of another of the app's artifacts on this channel.
-    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-    pub fn manifest(&self, artifact: &str) -> Result<(String, protocol::Manifest), String> {
+    /// The current manifest of another of the app's artifacts on this channel, and its text.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn manifest(&self, artifact: &str) -> Result<(String, protocol::Manifest, String), String> {
         let url = manifest_url(artifact, self.channel);
         let text = transport::ManifestCache::default().fetch(&url, self.user_agent, self.dir, MANIFEST_TIMEOUT)?;
         let manifest = protocol::parse_manifest(&text).ok_or_else(|| format!("the {artifact} manifest was rejected: malformed"))?;
-        Ok((url, manifest))
+        Ok((url, manifest, text))
     }
 
     /// A target of `manifest` (at `url`), checked against its size and SHA-256.
@@ -527,7 +526,7 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
             };
             let file = transport::download(&at, &user_agent, &target, &updates, &progress, &shared.canceled)?;
             let sequence = protocol::parse_manifest(&manifest).map(|m| m.sequence()).ok_or_else(|| "the update manifest was rejected: malformed".to_string())?;
-            let staged = platform::stage(&file, &version).map_err(|e| format!("can't stage {} {version}: {e}", crate::brand::NAME))?;
+            let staged = platform::stage(&fetch, &file, &version).map_err(|e| format!("can't stage {} {version}: {e}", crate::brand::NAME))?;
             let kept = staged.clone();
             // If the channel setting changed mid-download so this channel is no longer followed,
             // discard immediately instead of adopting and flashing Ready before the next check.

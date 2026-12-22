@@ -216,6 +216,9 @@ pub enum Command {
     Batch(batch::BatchArgs),
     /// Serve every command as a tool over the Model Context Protocol (JSON-RPC on stdio).
     Mcp(mcp::McpArgs),
+    // Maintenance
+    /// Update this CLI to its channel's newest release, checked against the release key's signature and the platform's code signature; --check only says whether one is out.
+    Update(cmd::update::UpdateArgs),
 }
 
 /// Run one parsed command.
@@ -302,6 +305,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Schema(a) => meta::schema(a, g),
         Command::Batch(a) => batch::run(a, g),
         Command::Mcp(a) => mcp::run(a, g),
+        Command::Update(a) => cmd::update::run(a, g),
     }
 }
 
@@ -326,6 +330,10 @@ pub fn run_captured(argv: &[String], defaults: &Global) -> (u8, out::Captured) {
                 }
                 if matches!(cli.command, Command::Batch(_) | Command::Mcp(_)) {
                     return Fail::usage("batch and mcp can't run inside batch or mcp").report_code(true);
+                }
+                // What a document or a prompt asks for must never replace the program.
+                if matches!(cli.command, Command::Update(_)) {
+                    return Fail::usage(format!("update replaces {} itself: run it directly", out::BIN)).report_code(true);
                 }
                 match dispatch(&cli.command, &g) {
                     Ok(()) => 0,
@@ -363,6 +371,12 @@ fn main() -> ExitCode {
         saved: None,
         sink: None,
     });
+    // Windows: the executable an update renamed aside, now that it no longer runs.
+    if cfg!(windows)
+        && let Ok(exe) = std::env::current_exe()
+    {
+        reader_release::cli::remove_aside(&exe);
+    }
     let cli = Cli::parse();
     out::set_quiet(cli.global.quiet);
     // --threads for work that takes no count of its own (Reduce File Size's image step).

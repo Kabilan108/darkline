@@ -87,7 +87,7 @@ const MAX_TARGETS: usize = 64;
 /// Withdrawals accumulate for the life of a channel; this is only a bound on one manifest.
 const MAX_REVOKED: usize = 1024;
 
-pub(super) fn is_name(text: &str) -> bool {
+pub fn is_name(text: &str) -> bool {
     let bytes = text.as_bytes();
     (1..=32).contains(&bytes.len())
         && bytes[0].is_ascii_lowercase()
@@ -501,9 +501,9 @@ pub fn resolve_url(manifest_url: &str, reference: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const DECISIONS: &str = include_str!("../../tests/release-protocol/decisions.json");
-    const MANIFESTS: &str = include_str!("../../tests/release-protocol/manifests.json");
-    const SEMVER: &str = include_str!("../../tests/release-protocol/semver.json");
+    const DECISIONS: &str = include_str!("../tests/release-protocol/decisions.json");
+    const MANIFESTS: &str = include_str!("../tests/release-protocol/manifests.json");
+    const SEMVER: &str = include_str!("../tests/release-protocol/semver.json");
 
     #[test]
     fn versions_are_safe_names() {

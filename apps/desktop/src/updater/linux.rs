@@ -9,14 +9,18 @@
 //! (Hex's do, `<target>-sig`): what's signed is the release's `SHA256SUMS`, by the release key
 //! `install.sh` checks too (`.github/release/signing.pub`, published beside the CLI). So before
 //! the tarball is fetched, `SHA256SUMS` must carry that key's ed25519 signature and name the
-//! tarball, for this version and platform, with the manifest's SHA-256. Staged, it waits unpacked
-//! beside the download; installing (at a quit, or Restart to update) renames its executables over
-//! the installed ones, the app last, and Restart to update starts it once this process has gone.
+//! tarball, for this version and platform, with the manifest's SHA-256 (`reader_release::sums`).
+//! Staged, it waits unpacked beside the download; installing (at a quit, or Restart to update)
+//! renames its executables over the installed ones, the app last, and Restart to update starts it
+//! once this process has gone. The CLI beside it is left as it is when it's newer than the update
+//! (`update` took it ahead of the app) or changed since the update was staged.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use reader_release::{cli, sums};
 
 use super::{Fetch, Method, Why, protocol::Target};
 
@@ -31,21 +35,20 @@ pub fn download_target() -> Option<&'static str> {
     None
 }
 
-/// The release key, as `install.sh` carries it (`render-install.sh`).
-const SIGNING_PEM: &str = include_str!("../../../../.github/release/signing.pub");
-
-/// An unpacked, verified release: its folder, the install's folder and the app's name there.
+/// An unpacked, verified release: its folder, the install's folder and the app's name there, and
+/// the CLI beside it as it was when the update was staged, unless it's to stay as it is.
 #[derive(Clone, Debug)]
 pub struct Staged {
     unpacked: PathBuf,
     root: PathBuf,
     app: std::ffi::OsString,
+    cli: Option<Option<cli::Identity>>,
 }
 
 #[cfg(test)]
 impl Staged {
     pub fn dummy() -> Self {
-        Self { unpacked: PathBuf::new(), root: PathBuf::new(), app: Default::default() }
+        Self { unpacked: PathBuf::new(), root: PathBuf::new(), app: Default::default(), cli: None }
     }
 }
 
@@ -93,48 +96,6 @@ pub fn updates_disabled_by_policy() -> bool {
 
 pub fn finish_on_launch() {}
 
-/// The release key's 32 bytes: the end of the PEM's DER (an Ed25519 SubjectPublicKeyInfo).
-fn public_key() -> Option<[u8; 32]> {
-    let body: String = SIGNING_PEM.lines().filter(|l| !l.starts_with("-----")).collect::<String>().split_whitespace().collect();
-    let der = base64(&body)?;
-    (der.len() == 44).then(|| der[12..].try_into().ok()).flatten()
-}
-
-fn base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut bits, mut n) = (0u32, 0);
-    for c in text.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        bits = bits << 6 | u32::from(v);
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    Some(out)
-}
-
-/// Whether `signature` is the release key's (`key`) over `sums`, and `sums` lists `name` with
-/// `sha256`.
-fn signed(key: &[u8; 32], sums: &[u8], signature: &[u8], name: &str, sha256: &str) -> Result<(), String> {
-    use ed25519_dalek::{Signature, VerifyingKey};
-    let signature = Signature::from_slice(signature).map_err(|_| "the release's signature is malformed")?;
-    VerifyingKey::from_bytes(key).map_err(|_| "the release key is invalid")?.verify_strict(sums, &signature).map_err(|_| "the release's SHA256SUMS isn't signed by the release key")?;
-    let listed = String::from_utf8_lossy(sums).lines().any(|l| l.split_once(char::is_whitespace).is_some_and(|(hash, file)| hash == sha256 && file.trim_start().trim_start_matches('*') == name));
-    if !listed {
-        return Err(format!("the release's SHA256SUMS doesn't list {name} with the manifest's SHA-256"));
-    }
-    Ok(())
-}
-
 /// Before the tarball is fetched: the release's signed SHA256SUMS (the CLI's manifest, the same
 /// release, publishes it) names it, for this version and platform, with the manifest's SHA-256.
 pub fn check_signed(fetch: &Fetch, url: &str, target: &Target, version: &str) -> Result<(), String> {
@@ -142,20 +103,20 @@ pub fn check_signed(fetch: &Fetch, url: &str, target: &Target, version: &str) ->
     if !name.ends_with(&format!("-{version}-{TARGET}.tar.gz")) {
         return Err(format!("the update {name} isn't the {TARGET} tarball of {version}"));
     }
-    let (cli_url, cli) = fetch.manifest("cli")?;
+    let (cli_url, release, _) = fetch.manifest(cli::ARTIFACT)?;
     // The CLI is published just after the app: until then its checksums aren't there.
-    if cli.release.version != version {
+    if release.release.version != version {
         return Err(format!("the checksums of {version} aren't published yet"));
     }
-    let sums = cli.release.target("sha256sums").ok_or("the release has no SHA256SUMS")?;
-    let sig = cli.release.target("sha256sums-sig").filter(|t| t.size == 64).ok_or("the release's SHA256SUMS isn't signed")?;
-    let sums = fs::read(fetch.file(&cli_url, sums)?).map_err(|e| e.to_string())?;
+    let checksums = release.release.target("sha256sums").ok_or("the release has no SHA256SUMS")?;
+    let sig = release.release.target("sha256sums-sig").filter(|t| t.size == 64).ok_or("the release's SHA256SUMS isn't signed")?;
+    let checksums = fs::read(fetch.file(&cli_url, checksums)?).map_err(|e| e.to_string())?;
     let sig = fs::read(fetch.file(&cli_url, sig)?).map_err(|e| e.to_string())?;
-    signed(&public_key().ok_or("the release key doesn't read")?, &sums, &sig, name, &target.sha256)
+    sums::signed(&sums::release_key().ok_or("the release key doesn't read")?, &checksums, &sig, name, &target.sha256)
 }
 
 /// Unpacks the tarball beside it, to install at a quit or Restart to update.
-pub fn stage(archive: &Path, _version: &str) -> Result<Staged, String> {
+pub fn stage(_: &Fetch, archive: &Path, version: &str) -> Result<Staged, String> {
     let root = install_root().ok_or("this install's receipt no longer matches it")?;
     let app = std::env::current_exe().ok().and_then(|p| p.file_name().map(ToOwned::to_owned)).ok_or("the app has no name")?;
     let unpacked = archive.with_file_name("unpacked");
@@ -166,12 +127,16 @@ pub fn stage(archive: &Path, _version: &str) -> Result<Staged, String> {
         let _ = fs::remove_dir_all(&unpacked);
         return Err(format!("can't unpack the update ({status}), or it has no {}", app.to_string_lossy()));
     }
-    Ok(Staged { unpacked, root, app })
+    let installed = root.join(super::app());
+    let newer = cli::version_of(&installed).is_some_and(|current| cli::older(version, &current));
+    let cli = (!newer).then(|| cli::Identity::of(&installed));
+    Ok(Staged { unpacked, root, app, cli })
 }
 
 /// Renames the release's executables over the installed ones, the app last, so a failure leaves
-/// the app that was running.
+/// the app that was running. The CLI stays when it isn't the file it was at staging.
 fn activate(staged: &Staged) -> Result<(), String> {
+    let cli = std::ffi::OsString::from(super::app());
     let mut files: Vec<_> = fs::read_dir(&staged.unpacked)
         .map_err(|e| e.to_string())?
         .flatten()
@@ -180,6 +145,10 @@ fn activate(staged: &Staged) -> Result<(), String> {
         .collect();
     files.sort_by_key(|f| *f == staged.app);
     for name in files {
+        if name == cli && staged.cli.as_ref() != Some(&cli::Identity::of(&staged.root.join(&name))) {
+            tracing::info!("the CLI is newer than the update, or changed since it was staged (updated on its own): left as it is");
+            continue;
+        }
         let partial = staged.root.join(format!(".{}.partial", name.to_string_lossy()));
         let _ = fs::remove_file(&partial);
         let copied = fs::OpenOptions::new()
@@ -221,26 +190,3 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
         .map_err(|e| format!("can't start the updated app: {e}"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The tarball installs only when SHA256SUMS carries the release key's signature and lists it
-    /// with the manifest's SHA-256 (a security check: the manifest isn't signed).
-    #[test]
-    fn checksums_must_be_signed_by_the_release_key_and_name_the_tarball() {
-        use ed25519_dalek::{Signer, SigningKey};
-        assert!(public_key().is_some(), "signing.pub reads");
-        let key = SigningKey::from_bytes(&[7; 32]);
-        let public = key.verifying_key().to_bytes();
-        let (sha, name) = ("a".repeat(64), "app-1-linux-x64.tar.gz");
-        let sums = format!("{}  other.tar.gz\n{sha}  {name}\n", "b".repeat(64));
-        let sig = key.sign(sums.as_bytes()).to_bytes();
-        assert!(signed(&public, sums.as_bytes(), &sig, name, &sha).is_ok());
-        assert!(signed(&public, sums.as_bytes(), &sig, name, &"b".repeat(64)).is_err());
-        assert!(signed(&public, sums.as_bytes(), &sig, "other.tar.gz", &sha).is_err());
-        assert!(signed(&public_key().unwrap(), sums.as_bytes(), &sig, name, &sha).is_err());
-        assert!(signed(&public, format!("{sums} ").as_bytes(), &sig, name, &sha).is_err());
-        assert!(signed(&public, sums.as_bytes(), &sig[..63], name, &sha).is_err());
-    }
-}

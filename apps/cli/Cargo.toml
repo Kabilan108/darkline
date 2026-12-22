@@ -1,6 +1,6 @@
 [package]
 name = "reader-cli"
-version = "1.5.2"
+version = "1.5.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -33,6 +33,9 @@ reader-mcp = { path = "../../crates/mcp", features = ["pdf"] }
 reader-plugins = { path = "../../crates/plugins", features = ["engine"] }
 # The log file and the panic hook.
 reader-log = { path = "../../crates/log" }
+# `update`: the release service's protocol, HTTPS through the system's curl, the release key's
+# signature, and replacing the CLI with a verified release (as the app's updater does).
+reader-release = { path = "../../crates/release" }
 tracing = "0.1.44"
 schemars = "1"
 regex = "1"

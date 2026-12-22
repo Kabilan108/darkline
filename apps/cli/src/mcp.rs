@@ -58,8 +58,9 @@ pub struct McpArgs {
 }
 
 /// `optimize` is `compress` without --images until it linearizes.
-/// Never forward the general-purpose signing or key management commands.
-const SKIP: &[&str] = &["batch", "mcp", "help", "optimize", "sign", "certs"];
+/// Never forward the general-purpose signing or key management commands, nor `update`: what a
+/// document or a prompt asks for must never replace the program.
+const SKIP: &[&str] = &["batch", "mcp", "help", "optimize", "sign", "certs", "update"];
 /// A call can select a document and an intact revision, never trust anchors, credentials
 /// or a network service. Use the same allowlist when advertising and dispatching.
 const REVISION_ARGS: &[&str] = &["file", "signed_version", "output"];

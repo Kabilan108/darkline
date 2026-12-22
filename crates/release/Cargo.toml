@@ -1,0 +1,27 @@
+[package]
+name = "reader-release"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The client side of Anomaly's release service: the protocol's rules, HTTPS through the system's curl, the release key's signature, and replacing an installed CLI with a verified release."
+
+[lib]
+doctest = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# The release key's signature over a release's SHA256SUMS (sums.rs), as install.sh checks it.
+ed25519-dalek = { version = "3", default-features = false }
+# A CLI release is a gzip'd tarball (tar.rs).
+flate2 = "1"
+tracing = "0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Anomaly's Authenticode signature on a Windows CLI (cli/windows.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust"] }

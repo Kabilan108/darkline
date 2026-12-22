@@ -81,7 +81,7 @@ pub fn check_signed(_: &Fetch, _url: &str, _target: &Target, _version: &str) -> 
     Ok(())
 }
 
-pub fn stage(setup: &Path, version: &str) -> Result<Staged, String> {
+pub fn stage(_: &Fetch, setup: &Path, version: &str) -> Result<Staged, String> {
     let root = install_root().ok_or("this install's Apps & features entry no longer names it")?;
     verify_setup(setup, version)?;
     Ok(Staged { setup: setup.to_path_buf(), root })

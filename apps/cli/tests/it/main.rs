@@ -24,3 +24,4 @@ mod security;
 mod signatures;
 mod synctex;
 mod text_edit;
+mod update;
