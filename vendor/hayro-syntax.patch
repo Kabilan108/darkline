@@ -1547,8 +1547,14 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  pub(crate) mod flate {
      use super::*;
      use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
-@@ -15,14 +120,15 @@
-         use flate2::read::{DeflateDecoder, ZlibDecoder};
+@@ -12,17 +117,20 @@
+ 
+     #[cfg(feature = "unsafe")]
+     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
+-        use flate2::read::{DeflateDecoder, ZlibDecoder};
++        // The stream slice already implements BufRead. The Read adapters
++        // would allocate a 32 KiB buffer and copy all the compressed bytes.
++        use flate2::bufread::{DeflateDecoder, ZlibDecoder};
          use std::io::Read;
  
 +        // Patched: stop at the decode limit.
@@ -1565,7 +1571,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -41,6 +147,142 @@
+@@ -41,6 +149,142 @@
          apply_predictor(decoded, &params)
      }
  
@@ -1708,7 +1714,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
      /// TODO: Rewrite this in idiomatic Rust.
      mod fallback {
-@@ -91,9 +333,12 @@
+@@ -91,9 +335,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -1722,7 +1728,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +821,14 @@
+@@ -576,8 +823,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -1737,7 +1743,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +952,16 @@
+@@ -701,12 +954,16 @@
  }
  
  impl PredictorParams {
@@ -1758,7 +1764,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +995,37 @@
+@@ -740,26 +997,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1802,7 +1808,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +1044,14 @@
+@@ -778,10 +1046,14 @@
                  );
              }
  

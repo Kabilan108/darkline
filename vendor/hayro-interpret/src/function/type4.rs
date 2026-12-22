@@ -688,7 +688,11 @@ mod regions {
                     Expr::Literal(bits) => [f32::from_bits(bits); LANES],
                     Expr::Apply(m, a, b) => m.apply(r(a), r(b))?,
                     Expr::Select(c, a, b) => {
-                        array::from_fn(|i| if r(c)[i] != 0.0 { r(a)[i] } else { r(b)[i] })
+                        // Resolve all three registers first. A conditional
+                        // bounds check inside the select forces scalar branches
+                        // instead of a vector blend for every lane.
+                        let (cond, yes, no) = (r(c), r(a), r(b));
+                        array::from_fn(|i| if cond[i] != 0.0 { yes[i] } else { no[i] })
                     }
                 };
             }
@@ -811,7 +815,7 @@ mod regions {
     // Fuse a bounded integer dot-product term with its reduction. Every
     // intermediate (including the nearest multiple) must be exactly
     // representable in binary32. Otherwise keep the ordinary f32 operations.
-    use crate::encode::{ModularSpan, Product};
+    use crate::encode::{ModularSpan, Product, SquareChain};
     impl Product {
         fn compile(
             block: &Block,
@@ -918,6 +922,7 @@ mod regions {
         },
         Products {
             terms: Vec<Product>,
+            chain: Option<SquareChain>,
             order: Vec<Reg>,
         },
     }
@@ -980,6 +985,7 @@ mod regions {
                         } else {
                             stages.push(Stage::Products {
                                 terms: vec![term],
+                                chain: None,
                                 order: initial,
                             });
                         }
@@ -1092,6 +1098,11 @@ mod regions {
                     varying,
                 });
             }
+            for stage in &mut merged {
+                if let Stage::Products { terms, chain, .. } = stage {
+                    *chain = SquareChain::compile(terms);
+                }
+            }
             optimized.then_some(Self {
                 stages: merged,
                 registers,
@@ -1143,7 +1154,7 @@ mod regions {
                         .run(data, stride, &mut regs, &mut temp)?;
                         continue;
                     }
-                    if let Stage::Products { terms, order } = stage {
+                    if let Stage::Products { terms, order, chain } = stage {
                         let mut wide = vec![[0.0; 128]; n];
                         for batch in data.chunks_mut(stride * 128) {
                             for (i, values) in batch.chunks_exact(stride).enumerate() {
@@ -1153,6 +1164,7 @@ mod regions {
                             }
                             ModularSpan {
                                 terms,
+                                chain: chain.as_ref(),
                                 regs: &mut wide,
                             }
                             .dispatch();

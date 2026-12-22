@@ -263,8 +263,13 @@ impl Shading {
                 // A group and its mask can paint the very same indirect mesh.
                 // Cache only its validated extent, never the expanded data.
                 let key = crate::util::hash128(&("lattice bounds", cache_key, hayro_syntax::max_decoded_len()));
-                mesh_bounds = match cache.get_or_insert_with(key, || lattice.bounds().ok()) {
-                    Some(bounds) => bounds,
+                mesh_bounds = match cache.get_or_insert_with(key, || {
+                    Some((lattice.bounds().ok()?, lattice.texture.clone()))
+                }) {
+                    Some((bounds, texture)) => {
+                        lattice.texture = texture;
+                        bounds
+                    }
                     None => {
                         lattice.source = LatticeSource::packed(stream)?;
                         lattice.bounds().ok()?
@@ -853,11 +858,16 @@ where
     }
 }
 
+// Share a weak device texture along with the validated bounds. The
+// device owns the pixels; the interpreter need not depend on its type.
+type WeakTexture = std::sync::Weak<dyn std::any::Any + Send + Sync>;
+
 /// Type 5 vertices are byte-aligned, even with non-byte component widths.
 /// Keep the packed source so a pattern can be used under several transforms.
 #[derive(Debug)]
 pub struct Lattice {
     source: LatticeSource,
+    texture: Arc<std::sync::Mutex<Option<(u128, WeakTexture)>>>,
     helpers: InterpolationHelpers,
     colors: Vec<f32>,
     vertex_bytes: usize,
@@ -904,11 +914,35 @@ impl Lattice {
         };
         Some(Self {
             source,
+            texture: Default::default(),
             helpers: InterpolationHelpers::new(coord, comp, x0, x1, y0, y1),
             colors: colors.to_vec(),
             vertex_bytes,
             row_bytes,
         })
+    }
+
+    /// Reuse the last texture while the device still holds it. The key
+    /// must include the sample grid and every colour mapping parameter.
+    pub fn texture<T: Send + Sync + 'static>(
+        &self,
+        key: impl std::hash::Hash,
+        paint: impl FnOnce() -> Option<Arc<T>>,
+    ) -> Option<Arc<T>> {
+        // Painting through a stencil can lower the row decoder's limit
+        // after construction. A truncated texture is only valid at that limit.
+        let key = crate::util::hash128(&(key, hayro_syntax::max_decoded_len()));
+        if let Some((old, weak)) = &*self.texture.lock().unwrap()
+            && *old == key
+            && let Some(pixels) = weak.upgrade()
+            && let Ok(pixels) = pixels.downcast::<T>()
+        {
+            return Some(pixels);
+        }
+        let pixels = paint()?;
+        let weak = Arc::downgrade(&pixels);
+        *self.texture.lock().unwrap() = Some((key, weak));
+        Some(pixels)
     }
 
     fn rows(&self, mut visit: impl FnMut(&[u8]) -> Option<()>) -> std::io::Result<()> {
@@ -945,12 +979,19 @@ impl Lattice {
             let mut min = [u16::MAX; 2];
             let mut max = [0; 2];
             self.rows(|row| {
-                for v in row.chunks_exact(self.vertex_bytes) {
-                    let xy = [u16::from_be_bytes([v[0], v[1]]), u16::from_be_bytes([v[2], v[3]])];
-                    for i in 0..2 {
-                        min[i] = min[i].min(xy[i]);
-                        max[i] = max[i].max(xy[i]);
+                // A constant stride lets LLVM vectorize the min/max reductions.
+                let mut scan = |stride| {
+                    for v in row.chunks_exact(stride) {
+                        let xy = [u16::from_be_bytes([v[0], v[1]]), u16::from_be_bytes([v[2], v[3]])];
+                        for i in 0..2 {
+                            min[i] = min[i].min(xy[i]);
+                            max[i] = max[i].max(xy[i]);
+                        }
                     }
+                };
+                match self.vertex_bytes {
+                    7 => scan(7),
+                    stride => scan(stride),
                 }
                 Some(())
             })?;
@@ -1039,7 +1080,10 @@ impl Lattice {
             return None;
         }
         let vertex = size_of::<TriangleVertex>() + self.colors.len() / 2 * size_of::<f32>();
-        (self.row_bytes / self.vertex_bytes * vertex + self.row_bytes).checked_mul(2)
+        // Two input rows and one more per queued pair (the adjacent
+        // pair holds the other row). Include the producer in the budget.
+        let decoded = (self.row_bytes / self.vertex_bytes * vertex).checked_mul(2)?;
+        decoded.checked_add(self.row_bytes.checked_mul(3)?)
     }
 
     /// Submit adjacent packed rows in order, with a one-based triangle

@@ -117,7 +117,9 @@ pub(crate) mod flate {
 
     #[cfg(feature = "unsafe")]
     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
-        use flate2::read::{DeflateDecoder, ZlibDecoder};
+        // The stream slice already implements BufRead. The Read adapters
+        // would allocate a 32 KiB buffer and copy all the compressed bytes.
+        use flate2::bufread::{DeflateDecoder, ZlibDecoder};
         use std::io::Read;
 
         // Patched: stop at the decode limit.

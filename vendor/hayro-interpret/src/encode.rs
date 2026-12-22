@@ -665,11 +665,78 @@ impl Product {
     }
 }
 
+// Consecutive reduced squares that alternate two registers can keep
+// both values live across instructions. A centred residue is sufficient
+// until either register escapes: all operations here preserve congruence.
+#[derive(Debug)]
+pub(crate) struct SquareChain {
+    biases: Vec<f32>,
+}
+
+impl SquareChain {
+    pub(crate) fn compile(terms: &[Product]) -> Option<Self> {
+        let first = terms.first()?;
+        let d = first.divisor;
+        let mut x = first.a;
+        let mut y = first.add;
+        if x == y || terms.len() <= 2 {
+            return None;
+        }
+        for t in terms {
+            if t.a != x || t.b != x || t.add != y || t.dest != y || t.divisor != d {
+                return None;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        Some(Self { biases: terms[2..].iter().map(|t| t.bias).collect() })
+    }
+
+    #[inline(always)]
+    fn run(&self, terms: &[Product], regs: &mut [[f32; 128]]) {
+        // The first two reductions establish |x|, |y| <= d-1, even
+        // when the incoming integers were larger than the modulus.
+        terms[0].run(regs);
+        terms[1].run(regs);
+        let t = &terms[2];
+        let d = t.divisor;
+        let inv = t.reciprocal;
+        // Leave enough vector registers for both live inputs and the
+        // products. A 128-wide packet spills on 128-bit NEON.
+        const WIDTH: usize = if cfg!(target_arch = "aarch64") {
+            64
+        } else {
+            128
+        };
+        let last = terms.last().unwrap();
+        for base in (0..128).step_by(WIDTH) {
+            let mut x = *regs[t.a as usize][base..].first_chunk::<WIDTH>().unwrap();
+            let mut y = *regs[t.add as usize][base..].first_chunk::<WIDTH>().unwrap();
+            // Product::compile proved (d-1)^2 + bias + (d-1) + d <= 2^24
+            // for these terms. Signed intermediates obey the same magnitude
+            // bound. The rounded quotient is within one of the true quotient,
+            // so the next integral residue is again strictly between -d and d.
+            for &bias in &self.biases {
+                let next = std::array::from_fn(|i| {
+                    let n = x[i].mul_add(x[i], y[i] + bias);
+                    let q = (n * inv).round_ties_even();
+                    q.mul_add(-d, n)
+                });
+                y = x;
+                x = next;
+            }
+            let canonical = |r: f32| if r < 0.0 { r + d } else { r + 0.0 };
+            regs[last.dest as usize][base..base + WIDTH].copy_from_slice(&x.map(canonical));
+            regs[last.a as usize][base..base + WIDTH].copy_from_slice(&y.map(canonical));
+        }
+    }
+}
+
 /// A packet of independently evaluated, range-checked integer expressions.
 /// Render backends can inline the entire packet into their native SIMD
 /// dispatch without requiring a target-specific build of the interpreter.
 pub struct ModularSpan<'a> {
     pub(crate) terms: &'a [Product],
+    pub(crate) chain: Option<&'a SquareChain>,
     pub(crate) regs: &'a mut [[f32; 128]],
 }
 
@@ -701,6 +768,17 @@ impl ModularSpan<'_> {
     pub fn eval(self) {
         for term in self.terms {
             term.run(self.regs);
+        }
+    }
+
+    /// Like `eval`, for workers with native fused multiply-add and
+    /// vector rounding. Other workers avoid scalar library calls.
+    #[inline(always)]
+    pub fn eval_fma(self) {
+        if let Some(chain) = self.chain {
+            chain.run(self.terms, self.regs);
+        } else {
+            self.eval();
         }
     }
 }

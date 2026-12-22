@@ -104,7 +104,7 @@ pub(super) fn streamed(
                 let Some(tap) = line.checked_sub(y.starts[i]) else { break };
                 let j = i - first;
                 if j == sums.len() {
-                    sums.push(vec![128; src.len() + x.taps * channels + 1]);
+                    sums.push(vec![128; src.len() + x.taps * channels]);
                 }
                 let weight = y.weights[i * y.taps + tap];
                 if weight == 0 { continue; }
@@ -121,11 +121,11 @@ pub(super) fn streamed(
             line += 1;
             while first < y.starts.len() && (line == h as usize || line == y.starts[first] + y.taps) {
                 let dst = dest.next().unwrap();
-                if channels == 3 {
+                fearless_simd::dispatch!(level, _simd => if channels == 3 {
                     horizontal::<3>(&sums[0], x, x.taps, false, dst);
                 } else {
                     horizontal::<1>(&sums[0], x, x.taps, false, dst);
-                }
+                });
                 sums[0].fill(128);
                 sums.rotate_left(1);
                 first += 1;
@@ -193,7 +193,7 @@ impl Axis {
 #[inline(always)]
 fn reduce<const N: usize>(src: &[u8], width: usize, x: &Axis, y: &Axis, night: bool) -> Vec<u8> {
     let stride = width * N;
-    let mut row = vec![0u16; stride + x.taps * N + 1];
+    let mut row = vec![0u16; stride + x.taps * N];
     let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
     for ((&start, weights), dst) in y.starts.iter().zip(y.weights.chunks_exact(y.taps)).zip(out.chunks_exact_mut(x.starts.len() * 4)) {
         let mut lines = src[start * stride..].chunks_exact(stride);
@@ -229,17 +229,18 @@ fn reduce<const N: usize>(src: &[u8], width: usize, x: &Axis, y: &Axis, night: b
 #[inline(always)]
 fn horizontal<const N: usize>(row: &[u16], x: &Axis, taps: usize, night: bool, dst: &mut [u8]) {
     for ((&first, weights), p) in x.starts.iter().zip(x.weights.chunks_exact(taps)).zip(dst.as_chunks_mut::<4>().0) {
-        let pixels = &row[first * N..][..taps * N + 1];
+        let pixels = &row[first * N..][..taps * N];
         *p = if N == 3 {
-            // One multiply for three 16-bit lanes. The row has one extra
-            // element so the last overlapping four-lane load is in bounds.
-            let mut rgb = 0x0080_0080_0080u64;
-            for (i, &weight) in weights.iter().enumerate() {
-                let lanes: [u16; 4] = pixels[3 * i..3 * i + 4].try_into().unwrap();
-                let packed = bytemuck::cast::<_, u64>(lanes.map(u16::to_le)).to_le();
-                rgb += ((packed >> 8) & 0x00ff_00ff_00ff) * u64::from(weight);
+            // Independent reductions let LLVM widen successive taps
+            // (including deinterleaving RGB loads on NEON). As in the
+            // vertical pass, even a white kernel fits in 16 bits.
+            let [mut r, mut g, mut b] = [128u16; 3];
+            for (&[red, green, blue], &weight) in pixels.as_chunks::<3>().0.iter().zip(weights) {
+                r += (red >> 8) * weight;
+                g += (green >> 8) * weight;
+                b += (blue >> 8) * weight;
             }
-            [(rgb >> 8) as u8, (rgb >> 24) as u8, (rgb >> 40) as u8, 255]
+            [(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8, 255]
         } else {
             let mut sum = 128u16;
             for (&value, &weight) in pixels.iter().zip(weights) {

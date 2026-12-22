@@ -1,5 +1,5 @@
 use super::Renderer;
-use hayro_interpret::Paint;
+use hayro_interpret::{CacheKey, Paint};
 use hayro_interpret::encode::{EncodedShadingPattern, EncodedShadingType, texture_dimensions};
 use hayro_interpret::gradient::SvgGradientKind;
 use hayro_interpret::color::{AlphaColor as HayroColor, ColorComponents};
@@ -51,7 +51,14 @@ impl Renderer<'_> {
             let queue = std::sync::Mutex::new(rows.zip(image.chunks_exact_mut(width as usize)));
             use hayro_interpret::encode::ModularSpan;
             let draw = || ModularSpan::with_kernel(
-                |span| fearless_simd::dispatch!(fearless_simd::Level::new(), _simd => span.eval()),
+                |span| {
+                    let level = fearless_simd::Level::new();
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                    let fma = level.as_avx2().is_some();
+                    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+                    let fma = cfg!(target_arch = "aarch64");
+                    fearless_simd::dispatch!(level, _simd => if fma { span.eval_fma() } else { span.eval() });
+                },
                 || {
                     let mut shade = theme.texture_mapper();
                     while !cancel.is_some_and(crate::CancelToken::is_cancelled) {
@@ -126,10 +133,10 @@ impl Renderer<'_> {
                         const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
 
                         clip_path = s.shading.clip_path.clone();
-                        if let Some((pixmap, transform)) = mesh_texture(&s, bbox, self.theme, self.shading_workers(), self.global.guard.cancel.as_ref()) {
+                        if let Some((pixmap, transform)) = mesh_texture(&s, bbox, self.theme, self.shading_workers(), &self.global.guard) {
                             paint_transform = path_transform.inverse() * transform;
                             PaintType::Image(Image {
-                                image: ImageSource::Pixmap(Arc::new(pixmap)),
+                                image: ImageSource::Pixmap(pixmap),
                                 // Padded, here and for the sampled texture below: the texture covers
                                 // the area painted, and repeated, a pixel on its edge was blended with
                                 // the opposite edge (black to white left a grey line down its white end).
@@ -243,8 +250,35 @@ fn mesh_texture(
     bbox: Rect,
     theme: crate::PageTheme,
     workers: usize,
+    guard: &super::Guard,
+) -> Option<(Arc<Pixmap>, Affine)> {
+    // A soft mask can repeat a mesh that is still queued on the parent
+    // canvas. Its child canvas is serial. Borrow the exact same sampling
+    // when possible, without keeping either canvas's pixels alive.
+    let draw = || {
+        let pixels = draw_mesh(s, bbox, theme, workers, guard.cancel.as_ref())?;
+        // Never cache a cancelled draw or signal "unsupported" to the
+        // caller, which would start sampling the mesh from scratch.
+        guard.check_cancelled();
+        Some(Arc::new(pixels))
+    };
+    let pixmap = if let ShadingType::LatticeMesh { lattice, function: None } = s.shading.shading_type.as_ref()
+        && s.shading.background.is_none() && s.transfer_function.is_none()
+    {
+        lattice.texture((s.cache_key(), bbox.cache_key(), theme), draw)?
+    } else {
+        draw()?
+    };
+    Some((pixmap, Affine::translate((bbox.x0, bbox.y0))))
+}
+
+fn draw_mesh(
+    s: &ShadingPattern,
+    bbox: Rect,
+    theme: crate::PageTheme,
+    workers: usize,
     cancel: Option<&crate::CancelToken>,
-) -> Option<(Pixmap, Affine)> {
+) -> Option<Pixmap> {
     let function = match s.shading.shading_type.as_ref() {
         ShadingType::TriangleMesh { function, .. }
         | ShadingType::LatticeMesh { function, .. }
@@ -289,7 +323,9 @@ fn mesh_texture(
             // triangle ordinal wins even when workers finish out of
             // order; use one extra word per texel, no per-worker images.
             let packed: Vec<_> = (0..w as usize * h as usize).map(|_| AtomicU64::new(0)).collect();
-            let (send, recv) = sync_channel::<(u32, Arc<[u8]>, Arc<[u8]>)>(0);
+            // Let inflation start the next pair while a raster worker
+            // finishes its current pair. Consecutive pairs share one row.
+            let (send, recv) = sync_channel::<(u32, Arc<[u8]>, Arc<[u8]>)>(workers - 1);
             let recv = Arc::new(Mutex::new(recv));
             crate::par::scope(|scope| {
                 for _ in 1..workers {
@@ -327,7 +363,7 @@ fn mesh_texture(
                     *dst = bytemuck::cast(word as u32);
                 }
             }
-            return Some(mesh_pixmap(px, w, h, bbox));
+            return Some(mesh_pixmap(px, w, h));
         }
     }
     let mut out = [0.0f32; 16];
@@ -396,14 +432,12 @@ fn mesh_texture(
         }
         _ => return None,
     }
-    Some(mesh_pixmap(px, w, h, bbox))
+    Some(mesh_pixmap(px, w, h))
 }
 
-fn mesh_pixmap(px: Vec<vello_cpu::color::PremulRgba8>, w: u32, h: u32, bbox: Rect) -> (Pixmap, Affine) {
+fn mesh_pixmap(px: Vec<vello_cpu::color::PremulRgba8>, w: u32, h: u32) -> Pixmap {
     let transparent = px.iter().any(|p| p.a != 255);
-    let pixmap =
-        Pixmap::from_parts(bytemuck::cast_vec(px), w as u16, h as u16, PixelMetadata { may_have_transparency: transparent, ..Default::default() });
-    (pixmap, Affine::translate((bbox.x0, bbox.y0)))
+    Pixmap::from_parts(bytemuck::cast_vec(px), w as u16, h as u16, PixelMetadata { may_have_transparency: transparent, ..Default::default() })
 }
 
 #[inline]
