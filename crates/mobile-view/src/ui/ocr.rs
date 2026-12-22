@@ -2,15 +2,8 @@
 //! models' download or a batch with its share and Cancel, or what failed with Try again and Close.
 //! It grows with its words on a narrow phone, never its corners, and keeps every button whole.
 use super::*;
-
-/// Sizes as the desktop's pill says them (`edit::document::size_text`).
-fn size(n: u64) -> String {
-    match n {
-        n if n >= 1 << 20 => t::size_mb(reader_i18n::decimal(n as f64 / (1 << 20) as f64, 1)),
-        n if n >= 1 << 10 => t::size_kb((n as f64 / 1024.).round()),
-        n => t::size_bytes(n),
-    }
-}
+// Sizes as the desktop's pill says them, each number and unit unbroken.
+use reader_i18n::size;
 
 impl<H: Host> Ui<'_, H> {
     /// 56 high at least, its radius half that; its buttons 48, 4 in, concentric.
@@ -40,7 +33,7 @@ impl<H: Host> Ui<'_, H> {
                 .clip_rounded(1.)
                 .fill(k.c.border_base)
                 .child(el().h_full().w_frac(share).fill(k.c.bg_accent));
-            let lead = col().grow(1.).min_w(0.).gap(6.).child(self.ocr_words(label)).child(line);
+            let lead = col().grow(1.).min_w(0.).gap(6.).child(self.ocr_words(label).key("mobile-ocr-words")).child(line);
             self.ocr_capsule(width).role("status").child(lead).child(self.ocr_action("mobile-ocr-cancel", t::cancel(), || Request::OcrCancel))
         };
         match prompt {

@@ -844,11 +844,17 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::edit::sign::graph::tick(s, tx);
     changed |= crate::about::poll(s, now, tx);
     changed |= crate::edit::replace::tick(s, tx);
+    // The browser's prompt moves on its own, between inputs: the models' download starting and
+    // its bytes arriving, a batch's pages, a failure. Its pill follows, as the touch surface's
+    // does (`mobile_web::poll`); a frame that only woke for the bridge rebuilt nothing, and the
+    // download showed no pill until something else changed.
+    let prompt = crate::ocr::web_prompt(s);
     let recognised = crate::ocr::finished(s);
     if !recognised.is_empty() {
         changed = true;
         s.on_recognised(&recognised);
     }
+    changed |= crate::ocr::web_prompt(s) != prompt;
     // After the first frame: prepare Vision in the background (once; see ocr::warm_up).
     if crate::launch::page_shown() {
         s.ocr.warm_up(s.headless);

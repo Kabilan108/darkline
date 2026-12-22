@@ -765,11 +765,7 @@ fn save_copy(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn size_text(n: u64) -> String {
-    match n {
-        n if n >= 1 << 20 => t::size_mb(reader_i18n::decimal(n as f64 / (1 << 20) as f64, 1)),
-        n if n >= 1 << 10 => t::size_kb((n as f64 / 1024.0).round()),
-        n => t::size_bytes(n),
-    }
+    reader_i18n::size(n)
 }
 
 fn reduce_body_h(s: &App) -> f32 {

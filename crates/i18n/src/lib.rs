@@ -348,6 +348,18 @@ fn decimal_in(l: &Lang, value: f64, digits: usize) -> String {
     if l.decimal == '.' { s } else { s.replace('.', l.decimal.encode_utf8(&mut [0; 4])) }
 }
 
+/// A file's size as every app shows it, in binary units: `784 KB`, `3.1 MB`, `12 bytes`. Its
+/// number and unit are held together by a no-break space, so a wrapping line never leaves the
+/// unit alone at the start of the next (a 411 pt phone's download pill ended "3.1" / "MB").
+pub fn size(bytes: u64) -> String {
+    let shown = match bytes {
+        n if n >= 1 << 20 => t::size_mb(decimal(n as f64 / (1 << 20) as f64, 1)),
+        n if n >= 1 << 10 => t::size_kb((n as f64 / 1024.0).round()),
+        n => t::size_bytes(n),
+    };
+    shown.replace(' ', "\u{a0}")
+}
+
 /// The time of day as the current language's clock shows it: `2:32 PM`, `14:32`, `오후 2:32`.
 pub fn time(hour: u32, minute: u32) -> String {
     time_in(lang(), hour, minute)

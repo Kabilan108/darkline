@@ -2,7 +2,8 @@
 //! The planted regression drops momentum on release; the named markup bug loses a highlight.
 //! As the browser host runs it (`recognizes`): Keep recent files off and on again, and text in
 //! scans (only a scan names its pages to the recogniser; recognised words find, select, copy and
-//! survive an edit; the recognition pill stays whole above the dock on a 360 or 390 pt phone).
+//! survive an edit; the recognition pill stays whole above the dock on a 360, 390 or 411 pt phone,
+//! and a size in it never wraps between its number and unit).
 //! Named bugs: `mobile-recents-kept-when-off` loses the switch, `mobile-ocr-dropped-on-edit`
 //! drops recognised words when an edit replaces the document.
 use reader_core::Point;
@@ -21,6 +22,8 @@ const MARK_BUG: &str = "mobile-highlight-missing";
 const RECENTS_BUG: &str = "mobile-recents-kept-when-off";
 const OCR_BUG: &str = "mobile-ocr-dropped-on-edit";
 const PHONE: (f32, f32) = (390., 844.);
+/// A Pixel 8a in Chrome, where the download's pill once ended "784 KB / 3.1" with "MB" alone below.
+const PIXEL_8A: (f32, f32) = (411., 914.);
 const FRAME: f64 = 1. / 60.;
 
 type Window = Runtime<MobileView>;
@@ -74,7 +77,8 @@ enum Action {
     Privacy,
     /// Keep recent files off and on again, from Home's Settings or the document's.
     KeepRecents(bool),
-    /// 0: a text PDF never asks for recognition; 1: a scan's words; 2, 3: the pill at 360 and 390 pt.
+    /// 0: a text PDF never asks for recognition; 1: a scan's words; 2, 3, 4: the pill at 360, 390 and
+    /// 411 pt.
     Scan(u8),
 }
 
@@ -137,7 +141,7 @@ impl Test for Suite {
             KeepRecents(false),
             KeepRecents(true),
         ];
-        v.extend((0..4).map(Scan));
+        v.extend((0..5).map(Scan));
         v.extend((0..14).map(Pane));
         for t in [
             ToolAct::Highlight,
@@ -1398,7 +1402,7 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
         KeepRecents(from_document) => keep_recents(rt, from_document, bug)?,
         Scan(0) => text_asks_nothing(rt, time)?,
         Scan(1) => scanned_words(rt, time, bug)?,
-        Scan(which) => recognition_pill(rt, if which == 2 { (360., 780.) } else { PHONE })?,
+        Scan(which) => recognition_pill(rt, match which { 2 => (360., 780.), 4 => PIXEL_8A, _ => PHONE })?,
         Privacy => {
             home(rt)?;
             if !rt.find_all_by_role("button", "Privacy").is_empty() {
@@ -1445,6 +1449,22 @@ pub fn tests() -> Vec<Box<dyn ErasedTest>> {
 
 fn rect(rt: &Window, key: &str) -> Option<[f32; 4]> {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect)
+}
+/// A line of the text `key` that starts with a unit its number ended the line before ("3.1" /
+/// "MB"), read off each line's first byte at the text's left edge, a point at a time.
+fn unit_alone(rt: &Window, key: &str) -> Option<String> {
+    let words = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)?;
+    let (text, r) = (words.text.unwrap_or_default(), words.rect);
+    let mut y = r[1] + 0.5;
+    while y < r[1] + r[3] {
+        if let Some(at) = rt.text_offset_at(key, r[0] + 0.5, y).filter(|&at| at > 0 && text.is_char_boundary(at))
+            && text[..at].trim_end().ends_with(|c: char| c.is_ascii_digit())
+        {
+            return Some(text[at..].to_string());
+        }
+        y += 1.;
+    }
+    None
 }
 fn inside(r: [f32; 4], (w, h): (f32, f32)) -> bool {
     r[2] > 0. && r[3] > 0. && r[0] >= 0. && r[1] >= 0. && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5
@@ -1649,6 +1669,7 @@ fn recognition_pill(rt: &mut Window, size: (f32, f32)) -> Result<(), String> {
     let error = |kind| WebOcrPrompt::Error { kind, detail: "NetworkError when attempting to fetch resource.".into(), details_open: false };
     let cases = [
         (WebOcrPrompt::Downloading { loaded: 1_234_567, total: 5_678_901 }, &["mobile-ocr-cancel"][..]),
+        (WebOcrPrompt::Downloading { loaded: 802_816, total: 3_250_586 }, &["mobile-ocr-cancel"][..]),
         (WebOcrPrompt::Downloading { loaded: 0, total: 0 }, &["mobile-ocr-cancel"][..]),
         (WebOcrPrompt::Batch { done: 3, total: 120, saving: false }, &["mobile-ocr-cancel"][..]),
         (error(WebOcrErrorKind::DownloadOffline), &["mobile-ocr-retry", "mobile-ocr-close"][..]),
@@ -1667,6 +1688,9 @@ fn recognition_pill(rt: &mut Window, size: (f32, f32)) -> Result<(), String> {
             }
             if with_error && rect(rt, "mobile-message").is_none_or(|message| !inside(message, size) || overlap(pill, message)) {
                 return Err(format!("{prompt:?}: the pill covers the error pill"));
+            }
+            if let Some(line) = unit_alone(rt, "mobile-ocr-words") {
+                return Err(format!("{prompt:?}: at {} pt the pill's words wrap between a size and its unit, a line starting {line:?}", size.0));
             }
             let mut seen: Vec<[f32; 4]> = Vec::new();
             for key in keys {
