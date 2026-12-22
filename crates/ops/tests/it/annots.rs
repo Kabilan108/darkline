@@ -292,3 +292,31 @@ fn free_text_family_missing_here_falls_back_to_its_da_font() {
     rect[2] += 10.0;
     d.apply(Op::EditMarkup { page: 0, annot: a.annot, markup: m, date: annots::stamp().1 }).unwrap();
 }
+
+/// A page turned again after a page was deleted keeps its text box where it shows. The turn was
+/// kept on the page list, not on the page, so the box read in the page's earlier frame
+/// (at [40 120 160 150] on a page turned back upright) while the saved file had it at [140 250 ..].
+#[test]
+fn a_page_turned_after_a_delete_keeps_its_text_box_in_place() {
+    use reader_ops::edit::{AssembleOptions, PageGeom, Pick};
+
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ]);
+    let mut d = open(&source);
+    d.apply(Op::Rotate { pages: vec![0], degrees: 180, absolute: false }).unwrap();
+    let shape = Shape::FreeText { rect: [40.0, 120.0, 160.0, 150.0], size: 12.0, align: None, border_color: None, fill_color: None, font: None, fit: true };
+    let markup = Markup { shape, contents: Some("Received with thanks".into()), ..Markup::default() };
+    let (id, date) = annots::stamp();
+    d.apply(Op::AddMarkup { page: 0, markup, id, date }).unwrap();
+    d.apply(Op::SetPages { picks: vec![Pick { source: 0, page: 0, rotate: 0 }], options: AssembleOptions::default() }).unwrap();
+    d.apply(Op::Rotate { pages: vec![0], degrees: 180, absolute: false }).unwrap();
+    assert_eq!(PageGeom::of(&d, d.page(0).unwrap()).rotate, 0);
+    let saved = open(&d.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).unwrap());
+    let rect = |d: &EditDoc| annots::list(d, 0).unwrap().pop().unwrap().rect.map(f64::round);
+    assert_eq!(rect(&saved), [140.0, 250.0, 260.0, 280.0]);
+    assert_eq!(rect(&d), rect(&saved), "the live document reads the box in another place than the saved file");
+}

@@ -261,15 +261,11 @@ fn write_job(doc: &EditDoc, o: &PrintOptions, out: Out) -> Result<PrintReport> {
     let t = reader_core::par::Instant::now();
     let layers = Layers::read(&d);
     let refs = d.pages();
-    let turns: Vec<i32> = match &d.st.pages {
-        Some(picks) => picks.iter().map(|p| p.rotate).collect(),
-        None => vec![0; refs.len()],
-    };
     let mut kids = Vec::with_capacity(o.pages.len());
     let mut hidden_layers = Vec::new();
     for (i, &p) in o.pages.iter().enumerate() {
         d.relax(i);
-        let (page, needs_image) = build_page(&mut d, refs[p], turns[p], o, &layers, &mut report);
+        let (page, needs_image) = build_page(&mut d, refs[p], o, &layers, &mut report);
         kids.push((d.add(Obj::Dict(page)), 1));
         if needs_image && !o.drawn_by_us {
             hidden_layers.push(i);
@@ -399,9 +395,8 @@ fn pages_node(d: &mut EditDoc, kids: &[(Ref, i64)]) -> Ref {
 }
 
 /// The output page for source page `page`, and whether it must print as an image.
-fn build_page(d: &mut EditDoc, page: Ref, turn: i32, o: &PrintOptions, layers: &Layers, report: &mut PrintReport) -> (Dict, bool) {
-    let mut g = PageGeom::of(d, page);
-    g.rotate = (g.rotate + turn).rem_euclid(360) / 90 * 90;
+fn build_page(d: &mut EditDoc, page: Ref, o: &PrintOptions, layers: &Layers, report: &mut PrintReport) -> (Dict, bool) {
+    let g = PageGeom::of(d, page);
     let pd = d.get_dict(page).unwrap_or_default();
     let unit = d.dget(&pd, b"UserUnit").and_then(|u| u.as_f64()).filter(|u| *u > 0.0 && *u <= 75_000.0).unwrap_or(1.0);
     let (w, h) = g.size();

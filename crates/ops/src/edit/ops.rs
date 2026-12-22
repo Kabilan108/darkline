@@ -351,6 +351,7 @@ impl Op {
                         p.page = super::pages::copy(d, p.source, p.page);
                     }
                 }
+                super::pages::fold_turns(d, &mut picks);
                 super::pages::widgets_to_first(d, &picks);
                 d.st.pages = Some(picks);
                 d.st.assemble = options.clone();

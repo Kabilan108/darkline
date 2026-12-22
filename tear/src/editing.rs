@@ -153,14 +153,16 @@ fn fits(doc: &EditDoc, again: &EditDoc) -> Result<(), String> {
         let boxes = |d: &EditDoc| -> Result<Vec<annots::PageAnnot>, String> { Ok(annots::list(d, p).map_err(|e| e.to_string())?.into_iter().filter(|a| a.subtype == "FreeText").collect()) };
         for (a, b) in boxes(doc)?.iter().zip(boxes(again)?) {
             let (Some(m), Some(n)) = (&a.markup, &b.markup) else { return Err(format!("page {p}: a text box reads as no markup")) };
-            // A page turned since keeps the box's words as they were drawn, in its own frame (no
-            // annotation is drawn again for a turn): its shown rectangle is the turned one.
-            let turned = again.page(p).ok().and_then(|r| again.inherited(r, b"Rotate")).and_then(|o| again.resolve(&o).as_f64()).is_some_and(|r| (r as i64).rem_euclid(360) != 0);
-            if turned {
-                continue;
-            }
+            // However the page has turned, the box reads back where it shows.
             if m.shape != n.shape || m.contents != n.contents {
                 return Err(format!("page {p}: {:?} read back as {:?}", m.shape, n.shape));
+            }
+            // A page turned since the box was drawn keeps its words as they were drawn, in the frame
+            // they were set in (no annotation is drawn again for a turn), so the size that fits its
+            // shown rectangle is not theirs. A page turned back upright counts too (90 and then 270
+            // more: the words run down the page); a box drawn on a page already turned is checked.
+            if turned_since_drawn(again, p, b.annot) {
+                continue;
             }
             let Shape::FreeText { rect, size, fit: true, ref font, .. } = m.shape else { continue };
             let text = m.contents.as_deref().unwrap_or("");
@@ -179,6 +181,23 @@ fn fits(doc: &EditDoc, again: &EditDoc) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether page `p` has turned since text box `annot` was drawn: its words (the first `Tm` of its
+/// appearance, the direction they run in user space) don't run left to right across the page as
+/// it's shown now.
+fn turned_since_drawn(d: &EditDoc, p: usize, annot: reader_ops::pdf::Ref) -> bool {
+    let Ok(page) = d.page(p) else { return false };
+    let Some(ap) = d.get_dict(annot).and_then(|a| d.dget(&a, b"AP")) else { return false };
+    let Some(reader_ops::pdf::Obj::Stream(s)) = ap.as_dict().and_then(|ap| d.dget(ap, b"N")) else { return false };
+    let Some(bytes) = d.stream_decoded(&s) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let Some(at) = words.iter().position(|w| *w == "Tm").filter(|&at| at >= 6) else { return false };
+    let (Ok(a), Ok(b)) = (words[at - 6].parse::<f64>(), words[at - 5].parse::<f64>()) else { return false };
+    let m = edit::PageGeom::of(d, page).to_page().as_coeffs();
+    let (x, y) = (m[0] * a + m[2] * b, m[1] * a + m[3] * b);
+    !(x > 0.0 && y.abs() < 1e-3)
 }
 
 trait AnnotDa {

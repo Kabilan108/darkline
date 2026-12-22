@@ -194,6 +194,7 @@ pub struct Tabs {
     next_group: u64,
 }
 
+#[cfg(feature = "serde")]
 fn first_group_id() -> u64 {
     1
 }

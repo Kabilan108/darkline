@@ -12,31 +12,9 @@ pub fn rotate(d: &mut EditDoc, pages: &[usize], degrees: i32, absolute: bool) ->
     if degrees % 90 != 0 {
         return Err(invalid(format!("rotation must be a multiple of 90, not {degrees}")));
     }
-    // With a new page list, rotation belongs to the picked page (duplicates turn separately).
-    // `pick.rotate` is a delta added to the source page's inherited /Rotate on assembly/overlay,
-    // so an absolute angle subtracts the source page's own angle.
-    if let Some(picks) = d.st.pages.as_ref() {
-        let n = picks.len();
-        let bases: Vec<i32> = if absolute {
-            pages
-                .iter()
-                .map(|&p| {
-                    let pick = picks.get(p).ok_or_else(|| reader_core::Error::page(p, n))?;
-                    let r = d.source_pages(pick.source)[pick.page];
-                    Ok(PageGeom::of(d, r).rotate)
-                })
-                .collect::<Result<_>>()?
-        } else {
-            Vec::new()
-        };
-        if let Some(picks) = d.st.pages.as_mut() {
-            for (i, &p) in pages.iter().enumerate() {
-                let pick = picks.get_mut(p).ok_or_else(|| reader_core::Error::page(p, n))?;
-                pick.rotate = if absolute { (degrees - bases[i]).rem_euclid(360) } else { (pick.rotate + degrees).rem_euclid(360) };
-            }
-        }
-        return Ok(());
-    }
+    // The turn goes on the page object with a page list too: each pick shows a page object of its
+    // own (a repeat gets a copy, `copy`), so duplicates still turn separately, and everything
+    // that reads the page's geometry (`PageGeom::of`) sees the turn.
     for (i, &p) in pages.iter().enumerate() {
         d.relax(i);
         let r = d.page(p)?;
@@ -46,6 +24,24 @@ pub fn rotate(d: &mut EditDoc, pages: &[usize], degrees: i32, absolute: bool) ->
         d.set(r, Obj::Dict(page));
     }
     Ok(())
+}
+
+/// Turn each pick's page object by the pick's `rotate` and clear it: a page's rotation lives on its
+/// /Rotate alone, the one place `PageGeom::of` reads it.
+pub(crate) fn fold_turns(d: &mut EditDoc, picks: &mut [Pick]) {
+    for (i, p) in picks.iter_mut().enumerate() {
+        let turn = p.rotate.rem_euclid(360);
+        p.rotate = 0;
+        if turn == 0 {
+            continue;
+        }
+        d.relax(i);
+        let r = d.source_pages(p.source)[p.page];
+        let turned = (PageGeom::of(d, r).rotate + turn) % 360 / 90 * 90;
+        let mut page = d.get_dict(r).unwrap_or_default();
+        page.set("Rotate", Obj::Int(turned as i64));
+        d.set(r, Obj::Dict(page));
+    }
 }
 
 /// A copy of page `page` of source `source` for a page list that picks it again: an object of its
