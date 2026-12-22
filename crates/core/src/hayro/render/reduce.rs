@@ -90,7 +90,7 @@ pub(super) fn streamed(
         let mut sums: Vec<Vec<u16>> = Vec::new();
         let mut first = 0;
         let mut line = 0usize;
-        rows.for_each(|image| {
+        let visit = |image: &ImageData| {
             guard.check_cancelled();
             let (src, channels) = match image {
                 ImageData::Rgb(i) => (&i.data, 3),
@@ -130,7 +130,14 @@ pub(super) fn streamed(
                 sums.rotate_left(1);
                 first += 1;
             }
-        })?;
+        };
+        #[cfg(feature = "threads")]
+        if oversized {
+            let cancel = guard.clone();
+            hayro_interpret::hayro_syntax::FlateRows::parallel_reduction(move || cancel.check_cancelled(), || rows.for_each(visit))?;
+            return Some(out);
+        }
+        rows.for_each(visit)?;
         Some(out)
     })
 }

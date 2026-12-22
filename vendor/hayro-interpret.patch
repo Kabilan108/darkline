@@ -3816,7 +3816,7 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 --- a/src/interpret/stream.rs
 +++ b/src/interpret/stream.rs
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,454 @@
 +use super::{dispatch, text::TextRenderingMode};
 +use crate::{
 +    Context, Device, DrawProps, StrokeProps,
@@ -4029,7 +4029,19 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                }
 +                _ => {}
 +            }
++            let starts_path = matches!(
++                op,
++                Op::MoveTo(_)
++                    | Op::LineTo(_)
++                    | Op::CubicTo(_)
++                    | Op::CubicStartTo(_)
++                    | Op::CubicEndTo(_)
++            );
 +            dispatch(op, resources, ctx, device, &mut fonts);
++            if starts_path && !last && !ctx.path().elements().is_empty() {
++                let n = segments(&buf[ops.offset()..], ctx);
++                ops.advance(n);
++            }
 +        }
 +        let consumed = ops.offset();
 +        if last {
@@ -4077,6 +4089,11 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +        ctx: &mut Context<'a>,
 +        device: &mut impl StreamDevice<'a>,
 +    ) -> bool {
++        // A fused run may already be proven blank at every phase. Keep
++        // the same font/paint eligibility without cloning a graphics state.
++        if bytes.is_empty() {
++            return ctx.fill_paint().pattern.is_none() && ctx.text_state().font.is_some();
++        }
 +        let props = ctx.draw_props(false);
 +        let crate::Paint::Color(paint) = &props.paint else {
 +            return false;
@@ -4113,6 +4130,146 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +        }
 +        true
 +    }
++}
++
++// After a moveto the common case is a long run of numeric path segments.
++// Keep the current point in the loop and append directly to the existing path.
++// Commit only complete, whitespace-delimited segments. The typed iterator
++// handles comments, odd numbers, malformed arities and split instructions.
++fn segments(data: &[u8], ctx: &mut Context<'_>) -> usize {
++    use kurbo::Point;
++
++    #[inline(always)]
++    fn space(b: u8) -> bool {
++        matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
++    }
++
++    #[inline(always)]
++    fn skip(s: &mut &[u8]) -> Option<u8> {
++        while space(*s.first()?) {
++            *s = &s[1..];
++        }
++        s.first().copied()
++    }
++
++    #[inline(always)]
++    fn digits(s: &mut &[u8], mut value: u64) -> u64 {
++        // With four ASCII digits, adding 0x46 and subtracting 0x30
++        // both leave each high bit clear. Combine two digit pairs at once.
++        while let Some(group) = s.first_chunk::<4>() {
++            let v = u32::from_le_bytes(*group);
++            if ((v.wrapping_add(0x46464646) | v.wrapping_sub(0x30303030)) & 0x80808080) != 0 {
++                break;
++            }
++            let d = v - 0x30303030;
++            let pairs = (d.wrapping_mul(10) + (d >> 8)) & 0x00ff00ff;
++            value = value
++                .wrapping_mul(10000)
++                .wrapping_add(u64::from((pairs & 255) * 100 + (pairs >> 16)));
++            *s = &s[4..];
++        }
++        while let Some(&b @ b'0'..=b'9') = s.first() {
++            value = value.wrapping_mul(10).wrapping_add(u64::from(b - b'0'));
++            *s = &s[1..];
++        }
++        value
++    }
++
++    #[inline(always)]
++    fn number(s: &mut &[u8]) -> Option<f64> {
++        let sign = skip(s)?;
++        if sign == b'-' || sign == b'+' {
++            *s = &s[1..];
++        }
++        let start = s.len();
++        let mut mantissa = digits(s, 0);
++        let whole = start - s.len();
++        let decimal = s.first() == Some(&b'.');
++        let mut places = 0;
++        if decimal {
++            *s = &s[1..];
++            let dot = s.len();
++            mantissa = digits(s, mantissa);
++            places = dot - s.len();
++        }
++        // Match Number::read_simple, including integer vs real negative zero.
++        if !(1..=18).contains(&(whole + places)) || !space(*s.first()?) {
++            return None;
++        }
++        let divisor = [
++            1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
++            1e16, 1e17, 1e18,
++        ][places];
++        let v = mantissa as f64 / divisor;
++        Some(if sign == b'-' && (decimal || mantissa != 0) {
++            -v
++        } else {
++            v
++        })
++    }
++
++    #[inline(always)]
++    fn point(s: &mut &[u8]) -> Option<Point> {
++        Some(Point::new(number(s)?, number(s)?))
++    }
++
++    let mut last = *ctx.last_point();
++    let mut start = *ctx.sub_path_start();
++    let path = ctx.path_mut();
++    let mut committed = data;
++    let mut s = data;
++    while size_of_val(path.elements()) <= hayro_syntax::content::stream::BLOCK_SIZE {
++        if skip(&mut s) == Some(b'h') && s.get(1).is_some_and(|b| space(*b)) {
++            if path.elements().last() != Some(&PathEl::ClosePath) && !path.is_empty() {
++                path.close_path();
++                last = start;
++            }
++            s = &s[1..];
++            committed = s;
++            continue;
++        }
++        let Some(a) = point(&mut s) else { break };
++        let mut op = skip(&mut s);
++        if op == Some(b'l') && s.get(1).is_some_and(|b| space(*b)) {
++            let mut p = a;
++            if p == last {
++                p.x += 0.0001;
++            }
++            path.line_to(p);
++            last = a;
++        } else if op == Some(b'm') && s.get(1).is_some_and(|b| space(*b)) {
++            // Leave the chunk boundary to the speculative stroker above.
++            if size_of_val(path.elements()) >= hayro_syntax::content::stream::BLOCK_SIZE / 2 {
++                break;
++            }
++            path.move_to(a);
++            start = a;
++            last = a;
++        } else {
++            let Some(b) = point(&mut s) else { break };
++            op = skip(&mut s);
++            if matches!(op, Some(b'v' | b'y')) && s.get(1).is_some_and(|b| space(*b)) {
++                if op == Some(b'v') {
++                    path.curve_to(last, a, b);
++                } else {
++                    path.curve_to(a, b, b);
++                }
++                last = b;
++            } else {
++                let Some(c) = point(&mut s) else { break };
++                if skip(&mut s) != Some(b'c') || !s.get(1).is_some_and(|b| space(*b)) {
++                    break;
++                }
++                path.curve_to(a, b, c);
++                last = c;
++            }
++        }
++        s = &s[1..];
++        committed = s;
++    }
++    *ctx.sub_path_start_mut() = start;
++    *ctx.last_point_mut() = last;
++    data.len() - committed.len()
 +}
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 --- a/src/interpret/text.rs

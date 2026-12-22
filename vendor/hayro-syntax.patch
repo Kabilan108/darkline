@@ -1805,10 +1805,695 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -41,6 +149,142 @@
+@@ -41,6 +149,884 @@
          apply_predictor(decoded, &params)
      }
  
++    #[cfg(all(
++        feature = "unsafe",
++        target_pointer_width = "64",
++        not(target_arch = "wasm32")
++    ))]
++    // Speculate only on dynamic blocks. Each piece must end on the exact bit
++    // where the next worker started; guessing a header inside a code or literal
++    // cannot make it into the output. A symbol above 255 indexes the preceding
++    // 32 KiB window. Copying symbols also propagates references through matches.
++    mod parallel {
++        std::thread_local! {
++            pub(super) static CHECK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
++                const { std::cell::RefCell::new(None) };
++        }
++        use crate::PdfData;
++        use std::collections::VecDeque;
++        use std::io::Read;
++        use std::ops::Range;
++        use std::sync::{Arc, Mutex, mpsc};
++        use std::thread;
++
++        const WINDOW: usize = 1 << 15;
++        // Schedule by input offset, never by untrusted image dimensions.
++        // These are workspace sizes, not format limits: a block that does
++        // not fit, or runs of highly compressed blocks, go to zlib-rs.
++        const STEP: usize = 112 * 1024;
++        const LOOK: usize = 40 * 1024;
++        const USUAL: usize = 384 * 1024;
++        const MAX: usize = 2 * 1024 * 1024;
++
++        struct Bits<'a> {
++            bytes: &'a [u8],
++            pos: usize,
++        }
++
++        impl Bits<'_> {
++            #[inline(always)]
++            fn peek(&self) -> Option<u64> {
++                let word = self.bytes.get(self.pos / 8..)?.first_chunk::<8>()?;
++                Some(u64::from_le_bytes(*word) >> (self.pos % 8))
++            }
++
++            #[inline(always)]
++            fn take(&mut self, n: usize) -> Option<usize> {
++                let bits = self.peek()?;
++                self.pos += n;
++                Some(bits as usize & ((1 << n) - 1))
++            }
++        }
++
++        // RFC 1951 canonical codes in wire order. Require a complete tree:
++        // degenerate alphabets can use the normal reader. Double the previous
++        // lookup table at each depth, then install codes of that length.
++        // Entries pack the base value, extra-bit count and total bit count.
++        fn table(
++            lengths: &[u8],
++            dst: &mut [u32],
++            base: impl Fn(usize) -> (usize, usize),
++        ) -> Option<usize> {
++            let mut counts = [0usize; 16];
++            for &len in lengths {
++                counts[usize::from(len)] += 1;
++            }
++            let max = counts.iter().rposition(|&n| n != 0)?;
++            let size = 1 << max;
++            if max == 0 || size > dst.len() {
++                return None;
++            }
++            let mut next = [0usize; 16];
++            let mut code = 0;
++            for i in 1..=max {
++                code *= 2;
++                next[i] = code;
++                code += counts[i];
++            }
++            if code != size {
++                return None;
++            }
++            let mut order = [0u16; 286];
++            let mut starts = [0; 16];
++            for n in 2..=max {
++                starts[n] = starts[n - 1] + counts[n - 1];
++            }
++            for (i, &len) in lengths.iter().enumerate() {
++                if len != 0 {
++                    let pos = &mut starts[usize::from(len)];
++                    order[*pos] = i as u16;
++                    *pos += 1;
++                }
++            }
++            let mut pos = 0;
++            for n in 1..=max {
++                let half = 1 << (n - 1);
++                dst.copy_within(..half, half);
++                for &sym in &order[pos..starts[n]] {
++                    let (value, extra) = base(sym as usize);
++                    let index = next[n].reverse_bits() >> (usize::BITS - n as u32);
++                    next[n] += 1;
++                    dst[index] = ((value << 16) | (extra << 8) | (n + extra)) as u32;
++                }
++                pos = starts[n];
++            }
++            Some(size - 1)
++        }
++
++        fn lengths(bits: &mut Bits<'_>, out: &mut [u8; 316]) -> Option<(usize, usize)> {
++            let hlit = bits.take(5)? + 257;
++            let hdist = bits.take(5)? + 1;
++            let hclen = bits.take(4)? + 4;
++            if hlit > 286 || hdist > 30 {
++                return None;
++            }
++            let mut alphabet = [0u8; 19];
++            for &i in &[
++                16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
++            ][..hclen]
++            {
++                alphabet[i] = bits.take(3)? as u8;
++            }
++            let mut codes = [0; 128];
++            let mask = table(&alphabet, &mut codes, |i| (i, 0))?;
++            let mut i = 0usize;
++            let end = hlit + hdist;
++            while i < end {
++                let code = codes[bits.peek()? as usize & mask];
++                bits.pos += (code & 255) as usize;
++                let (value, count) = match code >> 16 {
++                    16 => (out[i.checked_sub(1)?], 3 + bits.take(2)?),
++                    17 => (0, 3 + bits.take(3)?),
++                    18 => (0, 11 + bits.take(7)?),
++                    n => (n as u8, 1),
++                };
++                out.get_mut(i..i + count)?.fill(value);
++                i += count;
++            }
++            (i == end && out[256] != 0).then_some((hlit, end))
++        }
++
++        // Look for a full-window dynamic block. Test 48 bit positions at
++        // once: BTYPE=10 and HDIST=29 (last distance code covers 32768).
++        fn locate(data: &[u8]) -> Option<usize> {
++            for at in (0..LOOK.min(data.len().saturating_sub(8))).step_by(6) {
++                let v = u64::from_le_bytes(*data[at..].first_chunk::<8>()?);
++                let mut candidates = !((v >> 1) | (v >> 9))
++                    & (v >> 2)
++                    & (v >> 8)
++                    & (v >> 10)
++                    & (v >> 11)
++                    & (v >> 12)
++                    & ((1 << 48) - 1);
++                while candidates != 0 {
++                    let bit = candidates.trailing_zeros() as usize;
++                    candidates &= candidates - 1;
++                    let pos = at * 8 + bit;
++                    let mut b = Bits {
++                        bytes: data,
++                        pos: pos + 3,
++                    };
++                    let bits = b.peek()? >> 10;
++                    let count = 4 + ((bits & 15) as usize);
++                    let mut code = Bits {
++                        bytes: data,
++                        pos: pos + 17,
++                    }
++                    .peek()?;
++                    // A complete code-length tree occupies all 128 leaves
++                    // at depth seven. Reject most false starts before building it.
++                    let mut left = 128i32;
++                    for _ in 0..count {
++                        let n = code & 7;
++                        if n != 0 {
++                            left -= 128 >> n;
++                        }
++                        code >>= 3;
++                    }
++                    if left != 0 {
++                        continue;
++                    }
++                    let mut lens = [0; 316];
++                    if let Some((n, end)) = lengths(&mut b, &mut lens) {
++                        let complete = |ls: &[u8]| {
++                            ls.iter()
++                                .filter(|&&n| n != 0)
++                                .map(|&n| 32768u32 >> n)
++                                .sum::<u32>()
++                                == 32768
++                        };
++                        if complete(&lens[..n]) && complete(&lens[n..end]) {
++                            return Some(pos);
++                        }
++                    }
++                }
++            }
++            None
++        }
++
++        type Overflow = Arc<Mutex<Vec<(Vec<u16>, Vec<u8>)>>>;
++
++        struct Scratch {
++            input: Vec<u8>,
++            symbols: Vec<u16>,
++            lit: Vec<u32>,
++            dist: Vec<u32>,
++            window: Vec<u8>,
++            spare: Overflow,
++            small: Option<(Vec<u16>, Vec<u8>)>,
++        }
++
++        // RFC 1951 §3.2.5: length codes get four bases per extra bit,
++        // distances get two. Keep 0..=256 for literals and end-of-block;
++        // a match of length three starts at table value 257.
++        fn literal(i: usize) -> (usize, usize) {
++            match i {
++                0..=264 => (i, 0),
++                285 => (256 + 258 - 2, 0),
++                _ => {
++                    let extra = (i - 261) / 4;
++                    (257 + ((4 + ((i - 261) % 4)) << extra), extra)
++                }
++            }
++        }
++
++        fn distance(i: usize) -> (usize, usize) {
++            if i < 4 {
++                return (i + 1, 0);
++            }
++            let extra = i / 2 - 1;
++            (1 + ((2 + i % 2) << extra), extra)
++        }
++
++        impl Scratch {
++            fn new(spare: Overflow) -> Self {
++                let mut symbols = vec![0; WINDOW + USUAL + 258];
++                for (i, s) in symbols[..WINDOW].iter_mut().enumerate() {
++                    *s = (i + 256) as u16;
++                }
++                Self {
++                    input: vec![0; STEP + LOOK + 16],
++                    symbols,
++                    lit: vec![0; 32768],
++                    dist: vec![0; 32768],
++                    window: alphabet(),
++                    spare,
++                    small: None,
++                }
++            }
++
++            fn expand(
++                &mut self,
++                source: &PdfData,
++                range: Range<usize>,
++                offset: usize,
++            ) -> Option<Piece> {
++                let n = (range.len() - offset).min(STEP + LOOK);
++                let start = range.start + offset;
++                source
++                    .reader(start..start + n)
++                    .read_exact(&mut self.input[..n])
++                    .ok()?;
++                let bytes = &self.input[..n + 16];
++                let first = if offset == 0 {
++                    16
++                } else {
++                    locate(&bytes[..n])?
++                };
++                let mut bits = Bits { bytes, pos: first };
++                let mut written = WINDOW;
++                let mut checkpoints = VecDeque::new();
++                let mut entries = 0;
++                loop {
++                    let header = bits.take(3)?;
++                    if header >> 1 != 2 {
++                        return None;
++                    }
++                    let mut lens = [0; 316];
++                    let (nl, end) = lengths(&mut bits, &mut lens)?;
++                    let lm = table(&lens[..nl], &mut self.lit, literal)?;
++                    let dm = table(&lens[nl..end], &mut self.dist, distance)?;
++                    // An unproductive sequence of very long Huffman codes is
++                    // cheaper to decode with the regular two-level tables.
++                    entries += lm + dm + 2;
++                    if entries > 2 * (n + written) {
++                        return None;
++                    }
++                    // Keep the next symbol in a register while loading the
++                    // following word. A length and distance, including extras,
++                    // use at most 48 bits; peek supplies at least 57. Padding
++                    // aids lookahead only: verify the block end against n below.
++                    let mut hold = bits.peek()? as usize;
++                    loop {
++                        if written + 258 > self.symbols.len() {
++                            if written >= WINDOW + MAX {
++                                return None;
++                            }
++                            // Large runs can span many scanlines. Share overflow
++                            // buffers across the pool, never wait for it while a
++                            // preceding job might need this worker's window.
++                            let (mut large, bytes) = self.spare.lock().ok()?.pop()?;
++                            large[..written].copy_from_slice(&self.symbols[..written]);
++                            self.small = Some((std::mem::replace(&mut self.symbols, large), bytes));
++                        }
++                        let bits0 = hold;
++                        let pos = bits.pos;
++                        let ahead =
++                            u64::from_le_bytes(*bytes.get(pos / 8 + 8..)?.first_chunk::<8>()?) as usize;
++                        let avail = 64 - (pos & 7);
++                        let l = self.lit[bits0 & lm] as usize;
++                        let sym = l >> 16;
++                        let lbits = l & 255;
++                        bits.pos += lbits;
++                        if sym < 256 {
++                            self.symbols[written] = sym as u16;
++                            written += 1;
++                            hold = (bits0 >> lbits) | (ahead << (avail - lbits));
++                            continue;
++                        }
++                        if sym == 256 {
++                            break;
++                        }
++                        let extra = (l >> 8) & 255;
++                        let len = sym - 254 + ((bits0 >> (lbits - extra)) & ((1 << extra) - 1));
++                        let rest = bits0 >> lbits;
++                        let d = self.dist[rest & dm] as usize;
++                        let dbits = d & 255;
++                        let de = (d >> 8) & 255;
++                        let back = (d >> 16) + ((rest >> (dbits - de)) & ((1 << de) - 1));
++                        bits.pos += dbits;
++                        hold = (rest >> dbits) | (ahead << (avail - lbits - dbits));
++                        if offset == 0 && back > written - WINDOW {
++                            return None;
++                        }
++                        let from = written - back;
++                        // At least 258 slots remain. Short non-repeating
++                        // matches can copy one vector and commit just len.
++                        if len <= 8 && len <= back {
++                            self.symbols.copy_within(from..from + 8, written);
++                        } else if len <= back {
++                            self.symbols.copy_within(from..from + len, written);
++                        } else {
++                            for j in 0..len {
++                                self.symbols[written + j] = self.symbols[from + j];
++                            }
++                        }
++                        written += len;
++                    }
++                    if bits.pos > n * 8 {
++                        return None;
++                    }
++                    checkpoints.push_back((written - WINDOW, offset + bits.pos / 8));
++                    if header & 1 != 0 {
++                        let trailer = bytes[..n].get(bits.pos.div_ceil(8)..)?.first_chunk::<4>()?;
++                        return Some(Piece {
++                            start: offset * 8 + first,
++                            end: offset * 8 + bits.pos,
++                            len: written - WINDOW,
++                            trailer: Some(u32::from_be_bytes(*trailer)),
++                            checkpoints,
++                        });
++                    }
++                    if bits.pos >= STEP * 8 && (bits.peek()? & 0x1f06) == 0x1d04 {
++                        // A compressed offset alone says nothing about available
++                        // history (there may be empty blocks). Don't seed the
++                        // next worker until all 32 KiB are real decoded bytes.
++                        if offset == 0 && written - WINDOW < WINDOW {
++                            return None;
++                        }
++                        return Some(Piece {
++                            start: offset * 8 + first,
++                            end: offset * 8 + bits.pos,
++                            len: written - WINDOW,
++                            trailer: None,
++                            checkpoints,
++                        });
++                    }
++                }
++            }
++        }
++
++        struct Piece {
++            start: usize,
++            end: usize,
++            len: usize,
++            trailer: Option<u32>,
++            checkpoints: VecDeque<(usize, usize)>,
++        }
++
++        // Independent Adler-32 contribution, starting with both sums zero.
++        // 5552 bytes is the largest group safe for the running u32 sum.
++        // Accumulate 32 columns in parallel, then weight their final sums.
++        fn checksum(bytes: &[u8]) -> (u32, u32) {
++            let (mut a, mut b) = (0u32, 0u32);
++            for block in bytes.chunks(5552) {
++                let (groups, tail) = block.as_chunks::<32>();
++                let mut sum = [0u16; 32];
++                let mut weighted = [0u32; 32];
++                for group in groups {
++                    for i in 0..32 {
++                        weighted[i] += u32::from(sum[i]);
++                        sum[i] += u16::from(group[i]);
++                    }
++                }
++                b += a * (groups.len() as u32 * 32);
++                for i in 0..32 {
++                    b += weighted[i] * 32 + u32::from(sum[i]) * (32 - i as u32);
++                    a += u32::from(sum[i]);
++                }
++                for &v in tail {
++                    a += u32::from(v);
++                    b += a;
++                }
++                a %= 65521;
++                b %= 65521;
++            }
++            (a, b)
++        }
++
++        fn resolve(out: &mut [u8], symbols: &[u16], history: &[u8]) {
++            let map: &[u8; 65536] = history.try_into().unwrap();
++            for (d, &v) in out.iter_mut().zip(symbols) {
++                *d = map[usize::from(v)];
++            }
++        }
++
++        // All u16 indices are safe, with literals mapping to themselves.
++        // The following WINDOW entries are supplied by the preceding job.
++        fn alphabet() -> Vec<u8> {
++            let mut dict = vec![0; 65536];
++            for (i, byte) in dict[..256].iter_mut().enumerate() {
++                *byte = i as u8;
++            }
++            dict
++        }
++
++        struct History {
++            end: usize,
++            window: Vec<u8>,
++        }
++
++        struct Job {
++            offset: usize,
++            before: mpsc::Receiver<History>,
++            after: mpsc::Sender<History>,
++            result: mpsc::Sender<Output>,
++            buf: Vec<u8>,
++        }
++
++        struct Output {
++            data: Vec<u8>,
++            sum: (u32, u32),
++            piece: Piece,
++            spill: Option<(Vec<u16>, Vec<u8>)>,
++        }
++
++        impl Job {
++            fn run(mut self, scratch: &mut Scratch, file: &PdfData, range: Range<usize>) -> Option<()> {
++                let piece = scratch.expand(file, range, self.offset)?;
++                if let Some((_, bytes)) = &mut scratch.small {
++                    std::mem::swap(bytes, &mut self.buf);
++                }
++                let symbols = &scratch.symbols[WINDOW..WINDOW + piece.len];
++                // Only the last window is serial. Pass it down the chain
++                // before resolving the rest of this job and its checksum.
++                let History { end, window } = self.before.recv().ok()?;
++                if end != piece.start {
++                    return None;
++                }
++                self.buf.resize(piece.len, 0);
++                let split = piece.len.saturating_sub(WINDOW);
++                resolve(&mut self.buf[split..], &symbols[split..], &window);
++                if piece.trailer.is_none() {
++                    let mut next = std::mem::take(&mut scratch.window);
++                    let count = piece.len.min(WINDOW);
++                    next[256..256 + WINDOW - count].copy_from_slice(&window[256 + count..256 + WINDOW]);
++                    next[256 + WINDOW - count..256 + WINDOW].copy_from_slice(&self.buf[split..]);
++                    self.after
++                        .send(History {
++                            end: piece.end,
++                            window: next,
++                        })
++                        .ok()?;
++                }
++                resolve(&mut self.buf[..split], &symbols[..split], &window);
++                scratch.window = window;
++                let sum = checksum(&self.buf);
++                let spill = scratch
++                    .small
++                    .take()
++                    .map(|(small, bytes)| (std::mem::replace(&mut scratch.symbols, small), bytes));
++                let _ = self.result.send(Output {
++                    data: self.buf,
++                    sum,
++                    piece,
++                    spill,
++                });
++                Some(())
++            }
++        }
++
++        // A fixed number of in-flight pieces, each with a one-shot result.
++        // Jobs enter the shared queue in order, so a job can only wait on
++        // one already running. Failure drops its window sender, waking its
++        // successor; dropping the pool closes the queue and joins every worker.
++        pub(super) struct Pool {
++            pub(super) check: std::rc::Rc<dyn Fn()>,
++            workers: Vec<thread::JoinHandle<()>>,
++            spare: Overflow,
++            jobs: Option<mpsc::Sender<Job>>,
++            pending: VecDeque<mpsc::Receiver<Output>>,
++            history: Option<mpsc::Receiver<History>>,
++            next: usize,
++            length: usize,
++            current: Option<Output>,
++            used: usize,
++            a: u32,
++            b: u32,
++            consumed: usize,
++        }
++
++        impl Drop for Pool {
++            fn drop(&mut self) {
++                self.jobs.take();
++                self.pending.clear();
++                self.history.take();
++                for worker in self.workers.drain(..) {
++                    let _ = worker.join();
++                }
++            }
++        }
++
++        impl Pool {
++            pub(super) fn new(file: &PdfData, range: Range<usize>) -> Option<Self> {
++                if range.len() < STEP * 4 || file.as_ref()[range.start] != 0x78 {
++                    return None;
++                }
++                let check = CHECK.with_borrow(Clone::clone)?;
++                let threads = thread::available_parallelism()
++                    .ok()?
++                    .get()
++                    .saturating_sub(1)
++                    .min(8);
++                if threads < 2
++                    || range.len() < STEP * threads * 2
++                    || range.len().checked_mul(8).is_none()
++                {
++                    return None;
++                }
++                let (jobs, queue) = mpsc::channel::<Job>();
++                let queue = Arc::new(Mutex::new(queue));
++                let (start, history) = mpsc::channel();
++                start
++                    .send(History {
++                        end: 16,
++                        window: alphabet(),
++                    })
++                    .ok()?;
++                let spare: Overflow = Arc::new(Mutex::new(
++                    (0..2)
++                        .map(|_| (vec![0; WINDOW + MAX + 258], Vec::with_capacity(MAX + 258)))
++                        .collect(),
++                ));
++                let mut pool = Self {
++                    check,
++                    spare: spare.clone(),
++                    workers: Vec::new(),
++                    jobs: Some(jobs),
++                    pending: VecDeque::new(),
++                    history: Some(history),
++                    next: 0,
++                    length: range.len(),
++                    current: None,
++                    used: 0,
++                    a: 1,
++                    b: 0,
++                    consumed: 2,
++                };
++
++                for _ in 0..threads {
++                    let spare = spare.clone();
++                    let queue = queue.clone();
++                    let file = file.clone();
++                    let range = range.clone();
++                    pool.workers.push(
++                        thread::Builder::new()
++                            .spawn(move || {
++                                let mut scratch = Scratch::new(spare);
++                                loop {
++                                    let Ok(job) = queue.lock().unwrap().recv() else {
++                                        break;
++                                    };
++                                    if job.run(&mut scratch, &file, range.clone()).is_none() {
++                                        break;
++                                    }
++                                }
++                            })
++                            .ok()?,
++                    );
++                }
++                for _ in 0..threads + 2 {
++                    pool.schedule(Vec::with_capacity(USUAL))?;
++                }
++                Some(pool)
++            }
++
++            fn schedule(&mut self, buf: Vec<u8>) -> Option<()> {
++                if self.next >= self.length {
++                    return Some(());
++                }
++                let (tx, rx) = mpsc::channel();
++                let (result, ready) = mpsc::channel();
++                if self.jobs
++                    .as_ref()?
++                    .send(Job {
++                        offset: self.next,
++                        before: self.history.replace(rx)?,
++                        after: tx,
++                        result,
++                        buf,
++                    })
++                    .is_err()
++                {
++                    // The final block can precede trailing bytes. Workers
++                    // beyond it have already exited; still drain ready results.
++                    self.next = self.length;
++                    return Some(());
++                }
++                self.pending.push_back(ready);
++                self.next += STEP;
++                Some(())
++            }
++
++            fn advance(&mut self) -> Option<()> {
++                if let Some(output) = self.current.take() {
++                    if output.piece.trailer.is_some() {
++                        return None;
++                    }
++                    let buf = if let Some((large, small)) = output.spill {
++                        self.spare.lock().ok()?.push((large, output.data));
++                        small
++                    } else {
++                        output.data
++                    };
++                    self.schedule(buf)?;
++                }
++                let output = self.pending.pop_front()?.recv().ok()?;
++                self.b = (self.b + self.a * (output.data.len() % 65521) as u32 + output.sum.1) % 65521;
++                self.a = (self.a + output.sum.0) % 65521;
++                if let Some(trailer) = output.piece.trailer
++                    && trailer != (self.b << 16 | self.a)
++                {
++                    return None;
++                }
++                self.used = 0;
++                self.current = Some(output);
++                Some(())
++            }
++
++            pub(super) fn read(&mut self, mut out: &mut [u8]) -> Option<usize> {
++                while !out.is_empty() {
++                    if self
++                        .current
++                        .as_ref()
++                        .is_none_or(|c| c.data.len() == self.used)
++                    {
++                        self.advance()?;
++                    }
++                    let current = self.current.as_mut()?;
++                    let n = out.len().min(current.data.len() - self.used);
++                    out[..n].copy_from_slice(&current.data[self.used..self.used + n]);
++                    self.used += n;
++                    out = &mut out[n..];
++                    // Consume each boundary once, even for one-byte rows
++                    // following a long sequence of empty blocks.
++                    while let Some(&(end, pos)) = current.piece.checkpoints.front() {
++                        if end >= self.used {
++                            break;
++                        }
++                        self.consumed = pos;
++                        current.piece.checkpoints.pop_front();
++                    }
++                }
++                Some(self.consumed)
++            }
++        }
++    }
++
 +    /// A replayable row source. A shading outlives its stream dictionary; retain
 +    /// the file and byte range rather than copying the (possibly very large) stream.
 +    #[cfg(feature = "unsafe")]
@@ -1869,11 +2554,36 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +            u64::from(width).max(self.stride.div_ceil(3) as u64)
 +        }
 +
++        /// Allow bounded speculative inflation during a synchronous image
++        /// reduction. Opt in only on the rendering thread; nested scopes and
++        /// cancellation restore the previous setting even on unwind.
++        pub fn parallel_reduction<T>(_check: impl Fn() + 'static, run: impl FnOnce() -> T) -> T {
++            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++            let _reset = {
++                struct Reset(Option<std::rc::Rc<dyn Fn()>>);
++                impl Drop for Reset {
++                    fn drop(&mut self) {
++                        parallel::CHECK.replace(self.0.take());
++                    }
++                }
++                Reset(parallel::CHECK.replace(Some(std::rc::Rc::new(_check))))
++            };
++            run()
++        }
++
 +        /// Begin decoding at the first row.
 +        pub fn reader(&self) -> FlateReader<'_> {
 +            FlateReader {
 +                source: self,
 +                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
++                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++                parallel: if self.predictor.is_none() {
++                    parallel::Pool::new(&self.file, self.range.clone())
++                } else {
++                    None
++                },
++                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++                emitted: 0,
 +                previous: Vec::new(),
 +                limit: crate::max_decoded_len() as u64,
 +            }
@@ -1885,6 +2595,10 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +    pub struct FlateReader<'a> {
 +        source: &'a FlateRows,
 +        decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
++        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++        parallel: Option<parallel::Pool>,
++        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++        emitted: u64,
 +        previous: Vec<u8>,
 +        limit: u64,
 +    }
@@ -1914,6 +2628,34 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +            let stride = self.source.stride;
 +            if row.len() != stride {
 +                return Ok(false);
++            }
++            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++            if let Some(pool) = self.parallel.as_mut() {
++                let end = self.emitted.saturating_add(stride as u64);
++                let cost = (end / stride as u64).saturating_mul(width);
++                if end > self.limit && (width == 0 || cost > self.source.range.len() as u64) {
++                    return Ok(false);
++                }
++                // Only complete blocks count towards the expansion allowance.
++                // If that lower bound is inconclusive, or a seam fails to
++                // validate, replay through the usual decoder at this row.
++                if let Some(consumed) = pool.read(row)
++                    && (end <= self.limit || cost <= consumed as u64)
++                {
++                    self.emitted = end;
++                    return Ok(true);
++                }
++                let check = pool.check.clone();
++                self.parallel = None;
++                // Replay can span gigabytes. Reuse the caller's row, checking
++                // for cancellation at least as often as normal reduction.
++                let mut remaining = self.emitted;
++                while remaining != 0 {
++                    check();
++                    let n = remaining.min(stride as u64).min(64 * 1024) as usize;
++                    self.decoder.read_exact(&mut row[..n])?;
++                    remaining -= n as u64;
++                }
 +            }
 +            let png = matches!(self.source.predictor, Some((_, true)));
 +            let bytes = stride as u64 + u64::from(png);
@@ -1948,7 +2690,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
      /// TODO: Rewrite this in idiomatic Rust.
      mod fallback {
-@@ -91,9 +335,12 @@
+@@ -91,9 +1077,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -1962,7 +2704,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +823,14 @@
+@@ -576,8 +1565,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -1977,7 +2719,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +954,16 @@
+@@ -701,12 +1696,16 @@
  }
  
  impl PredictorParams {
@@ -1998,7 +2740,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +997,37 @@
+@@ -740,26 +1739,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -2042,7 +2784,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +1046,14 @@
+@@ -778,10 +1788,14 @@
                  );
              }
  
