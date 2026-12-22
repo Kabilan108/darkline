@@ -225,16 +225,26 @@ struct Lay {
 /// `page` starts from: its lines' text joined by spaces, a word a line's end broke with a hyphen
 /// joined again by a soft hyphen.
 pub fn block_text(d: &EditDoc, page: usize, lines: &[[f64; 4]]) -> Result<String> {
-    let cache = FontCache::new();
-    let mut faces = HashMap::new();
-    let w = walk(d, page, &cache, &mut faces)?;
-    let b = gate(d, page, lines)?;
-    Ok(joined(&old_lines(&w, &b).1, &compounds(&w)).0)
+    PageText::new(d, page)?.block_text(lines)
+}
+
+impl PageText {
+    /// Block `lines`' text, as [`block_text`] gives it. The block is checked by itself, not among
+    /// the page's others, as an edit of it is: that can refuse one [`PageText::blocks`] passes.
+    pub fn block_text(&self, lines: &[[f64; 4]]) -> Result<String> {
+        let b = passed(self.blocks(&[lines.to_vec()]))?;
+        Ok(joined(&old_lines(&self.w, &b).1, self.compounds.get_or_init(|| compounds(&self.w))).0)
+    }
 }
 
 /// Block `lines` on page `page` checked for editing as a paragraph: why not, as the error.
 fn gate(d: &EditDoc, page: usize, lines: &[[f64; 4]]) -> Result<Block> {
-    let b = blocks(d, page, &[lines.to_vec()])?.pop().ok_or_else(|| invalid("there's no such block of text on the page"))?;
+    passed(blocks(d, page, &[lines.to_vec()])?)
+}
+
+/// The one block `checked`, if it can be edited as a paragraph.
+fn passed(mut checked: Vec<Block>) -> Result<Block> {
+    let b = checked.pop().ok_or_else(|| invalid("there's no such block of text on the page"))?;
     match (&b.line_only, b.align) {
         (Some(why), _) => Err(invalid(why.clone())),
         (None, None) => Err(invalid("It can't be told how its lines are set.")),

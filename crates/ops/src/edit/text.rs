@@ -1181,15 +1181,47 @@ pub fn page_blocks(d: &EditDoc, page: usize, mut found: Vec<(Vec<[f64; 4]>, Opti
 /// its baselines evenly spaced; its lines lined up at the left (the first may be indented), the
 /// right, or a centre; the page's content readable to its end.
 pub fn blocks(d: &EditDoc, page: usize, candidates: &[Vec<[f64; 4]>]) -> Result<Vec<Block>> {
-    let cache = FontCache::new();
-    let mut faces = HashMap::new();
-    let w = walk(d, page, &cache, &mut faces)?;
-    let extents: Vec<Option<Extent>> = w.shows.iter().map(extent).collect();
+    Ok(PageText::new(d, page)?.blocks(candidates))
+}
+
+/// A page's text walked once, for checking its blocks and reading their texts: a walk parses the
+/// page's content and loads its fonts, so one for each block made a page's cost its blocks times
+/// its size (three quarters of the CLI's `blocks` on the glibc manual).
+pub struct PageText {
+    w: Walk,
+    /// Each run's extent, and its fonts' names.
+    extents: Vec<Option<Extent>>,
+    names: HashMap<Vec<u8>, String>,
+    turned: bool,
+    /// The words it joins by a hyphen ([`block::compounds`]), once a block's text needs them.
+    compounds: OnceCell<HashSet<String>>,
+}
+
+impl PageText {
+    /// Page `page` of `d` as it is now: walked anew after an edit.
+    pub fn new(d: &EditDoc, page: usize) -> Result<PageText> {
+        let cache = FontCache::new();
+        let mut faces = HashMap::new();
+        let w = walk(d, page, &cache, &mut faces)?;
+        let extents = w.shows.iter().map(extent).collect();
+        let names = faces.into_iter().map(|(k, f)| (k, f.name.clone())).collect();
+        // Its lines are read across the page as it's displayed, so on a page turned a quarter or half
+        // turn (its text runs down it, up it, or leftwards) paragraphs are edited a line at a time.
+        let turned = PageGeom::of(d, w.pid).rotate != 0;
+        Ok(PageText { w, extents, names, turned, compounds: OnceCell::new() })
+    }
+
+    /// The page's `candidates` checked, as [`blocks`] does.
+    pub fn blocks(&self, candidates: &[Vec<[f64; 4]>]) -> Vec<Block> {
+        check_blocks(self, candidates)
+    }
+}
+
+/// [`blocks`] on a page already walked.
+fn check_blocks(page: &PageText, candidates: &[Vec<[f64; 4]>]) -> Vec<Block> {
+    let PageText { w, extents, names, turned, .. } = page;
     let mut taken = vec![false; w.shows.len()];
     let mut out = Vec::new();
-    // Its lines are read across the page as it's displayed, so on a page turned a quarter or half
-    // turn (its text runs down it, up it, or leftwards) paragraphs are edited a line at a time.
-    let turned = PageGeom::of(d, w.pid).rotate != 0;
     // Each block's lines' last characters.
     let mut tails: Vec<Vec<char>> = Vec::new();
     for lines in candidates {
@@ -1215,7 +1247,7 @@ pub fn blocks(d: &EditDoc, page: usize, candidates: &[Vec<[f64; 4]>]) -> Result<
         let all: Vec<usize> = bl.iter().flat_map(|l| l.runs.iter().copied()).collect();
         let first = all.first().map(|&i| &w.shows[i]);
         let size = first.map_or(0.0, |s| s.page_size);
-        let font = first.map_or(String::new(), |s| faces[&s.font].name.clone());
+        let font = first.map_or(String::new(), |s| names[&s.font].clone());
         // Lines line up within an eighth of an em (a point at least): TeX's microtype hangs a
         // comma 0.9 pt into the margin of a justified line (attention), ragged ends differ by far more.
         let tol = (0.12 * size).max(1.0);
@@ -1379,7 +1411,7 @@ pub fn blocks(d: &EditDoc, page: usize, candidates: &[Vec<[f64; 4]>]) -> Result<
             b.line_only = Some("Two lines can't say how they're set: edited a line at a time.".into());
         }
     }
-    Ok(out)
+    out
 }
 
 /// Placeholder font names in an edit's new operators, until the fonts are on the page: a sibling

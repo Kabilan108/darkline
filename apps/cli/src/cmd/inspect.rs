@@ -631,7 +631,8 @@ pub fn blocks(a: &BlocksArgs, g: &Global) -> Result<(), Fail> {
         for p in pages {
             let found = reader_export::text_blocks(doc, p, &pass, &cancel).map_err(|e| Fail::from(e).file(&input.name))?;
             let rects: Vec<Vec<[f64; 4]>> = found.iter().map(|b| b.lines.iter().map(|l| [l.rect.x0 as f64, l.rect.y0 as f64, l.rect.x1 as f64, l.rect.y1 as f64]).collect()).collect();
-            let checked = reader_ops::edit::text::blocks(&edit, p, &rects).map_err(|e| Fail::from(e).file(&input.name))?;
+            let text = reader_ops::edit::text::PageText::new(&edit, p).map_err(|e| Fail::from(e).file(&input.name))?;
+            let checked = text.blocks(&rects);
             let tp = doc.text_page(p).map_err(|e| Fail::from(e).file(&input.name))?;
             let mut items = Vec::new();
             for (k, (b, c)) in found.iter().zip(checked).enumerate() {
@@ -656,8 +657,7 @@ pub fn blocks(a: &BlocksArgs, g: &Global) -> Result<(), Fail> {
                         runs: l.map_or(Vec::new(), |l| l.runs.iter().map(|r| r + 1).collect()),
                     })
                     .collect();
-                let rect_lines: Vec<[f64; 4]> = b.lines.iter().map(|l| [l.rect.x0 as f64, l.rect.y0 as f64, l.rect.x1 as f64, l.rect.y1 as f64]).collect();
-                let text = if line_only.is_none() && c.align.is_some() { reader_ops::edit::text::block_text(&edit, p, &rect_lines).ok() } else { None };
+                let text = if line_only.is_none() && c.align.is_some() { text.block_text(&rects[k]).ok() } else { None };
                 items.push(BlockItem {
                     index: k + 1,
                     kind: kind.into(),
