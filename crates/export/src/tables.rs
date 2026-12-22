@@ -1094,7 +1094,7 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
     let gap = size * 1.2;
     let rows = rows_of(free);
     // Cells of a row: words closer than `gap` together, each cell's in reading order.
-    let cells_of = |row: &Vec<&Word>| -> Vec<(f32, f32, String)> {
+    let cells_of = |row: &Vec<&Word>, gap: f32| -> Vec<(f32, f32, String)> {
         let mut ws = row.clone();
         ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
         let mut groups: Vec<(f32, f32, Vec<&Word>)> = Vec::new();
@@ -1109,7 +1109,7 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
         }
         groups.into_iter().map(|(x0, x1, g)| (x0, x1, reading_order(g).iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))).collect()
     };
-    let cells: Vec<Vec<(f32, f32, String)>> = rows.iter().map(cells_of).collect();
+    let cells: Vec<Vec<(f32, f32, String)>> = rows.iter().map(|row| cells_of(row, gap)).collect();
     let row_y: Vec<(f32, f32)> = rows
         .iter()
         .map(|r| (r.iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min), r.iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max)))
@@ -1505,6 +1505,45 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                 let order = mine.iter().map(|w| w.line).min();
                 for w in &mine {
                     used[w.idx] = true;
+                }
+                // Wide values can leave less than a line of space between columns, even
+                // when the shorter rows establish every column. Try a narrower gap only
+                // inside an accepted table. Keep spanning headers intact and require
+                // standalone values so a unit or uncertainty cannot fill an empty cell.
+                if anchors.len() >= 3 && keyed.len() == j - i {
+                    let value = |s: &str| {
+                        if matches!(s, "-" | "–" | "—") {
+                            return true;
+                        }
+                        let number = s.trim_start_matches(['<', '>', '≤', '≥']).trim_start();
+                        // A complete decimal or scientific value, including a printed
+                        // power of ten. A digit count alone accepts units like 10^9/L.
+                        let mantissa = match number.split_once(['×', 'x']) {
+                            None => number,
+                            Some((m, power)) => {
+                                let Some(exp) = power.trim_start().strip_prefix("10") else { return false };
+                                let n = exp.trim_start_matches(['^', '-', '−', '⁻', '+', '⁺']);
+                                if n.is_empty() || !n.chars().all(char::is_numeric) {
+                                    return false;
+                                }
+                                m.trim_end()
+                            }
+                        };
+                        mantissa.starts_with(|c: char| c.is_ascii_digit()) && mantissa.parse::<f64>().is_ok_and(f64::is_finite)
+                    };
+                    for (ri, &r) in keyed.iter().enumerate().skip(1) {
+                        if cells[r].len() >= anchors.len() || cells[r].iter().any(|c| c.2.chars().any(crate::page::is_rtl)) {
+                            continue;
+                        }
+                        let tight = 0.75 * median(rows[r].iter().map(|w| w.bbox.height()).collect()).max(4.0);
+                        let parts = cells_of(&rows[r], tight);
+                        if parts.len() == anchors.len()
+                            && parts.iter().zip(&anchors).all(|(c, &a)| (c.0 - a).abs() < gap)
+                            && parts[1..].iter().all(|c| value(&c.2))
+                        {
+                            table[ri] = parts.into_iter().map(|c| c.2).collect();
+                        }
+                    }
                 }
                 // The header's cells' extents, each by the column nearest it.
                 let mut extent: Vec<Option<(f32, f32)>> = vec![None; anchors.len()];

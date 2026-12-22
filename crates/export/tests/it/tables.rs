@@ -646,3 +646,25 @@ fn wrapped_label_stays_with_its_value_before_a_row_or_gap() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[test]
+fn wide_values_stay_under_their_columns_in_a_borderless_table() {
+    let mut c = String::new();
+    for (y, values) in [
+        (680.0, ["Sample", "Solid", "Liquid", "Gas"]),
+        (665.0, ["First", "1.9 x 10-4", "6.6 x 10-5", "3.0 x 10-3"]),
+        (650.0, ["Second", "2.2 x 10-5", "7.8 x 10-4", "2.2 x 10-3"]),
+        (635.0, ["Ratio", "8.9", "0.085", "1.36"]),
+    ] {
+        for (x, value) in [40.0, 120.0, 174.0, 228.0].into_iter().zip(values) {
+            text_at_size(&mut c, 10.0, x, y, value);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| Sample | Solid | Liquid | Gas |"), "{md}");
+    assert!(md.contains("| First | 1.9 x 10-4 | 6.6 x 10-5 | 3.0 x 10-3 |"), "{md}");
+    assert!(md.contains("| Second | 2.2 x 10-5 | 7.8 x 10-4 | 2.2 x 10-3 |"), "{md}");
+}
