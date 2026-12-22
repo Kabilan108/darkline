@@ -12,6 +12,9 @@ use vello_cpu::color::{AlphaColor, DynamicColor, Srgb};
 use vello_cpu::peniko::{ColorStop, Gradient, ImageQuality, ImageSampler};
 use vello_cpu::{Image, ImageSource, PaintType, PixelMetadata, Pixmap, peniko};
 
+/// Texture pixels below which a function shading is sampled on the drawing thread alone.
+const SAMPLED_PER_WORKER: usize = 1 << 16;
+
 impl Renderer<'_> {
     pub(super) fn solid_color(&self, rgba: [u8; 4]) -> AlphaColor<Srgb> {
         // A knockout shape is all coverage.
@@ -39,7 +42,10 @@ impl Renderer<'_> {
     fn sampled_texture(&self, encoded: &EncodedShadingPattern, bbox: Rect) -> (Pixmap, Affine) {
         let (width, height) = texture_dimensions(bbox, 1.0);
         let len = width as usize * height as usize;
-        let workers = self.shading_workers();
+        // Starting a thread costs about what a few thousand samples do: a small texture is
+        // sampled here (a page of 3,125 function-shaded leaves started up to 7 per leaf, 760 ->
+        // 598 ms with them sampled on this thread, the pixels the same).
+        let workers = if len < SAMPLED_PER_WORKER { 1 } else { self.shading_workers() };
         let theme = self.theme;
         let cancel = self.global.guard.cancel.as_ref();
         let (image, transform) = if matches!(encoded.shading_type, EncodedShadingType::FunctionBased(_)) {

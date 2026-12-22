@@ -209,6 +209,12 @@ pub(crate) struct Renderer<'a> {
     /// The groups open when the glyph run being drawn began (`None` outside one).
     run_groups: Option<usize>,
     batch: Option<Box<RefCell<batch::Batch>>>,
+    /// Whether strokes of sub-pixel dashes are drawn as runs here (`path::StrokeRun`): on the
+    /// page's own renderer, which finishes its last run.
+    runs: bool,
+    run: Option<Box<path::StrokeRun>>,
+    /// The paper, while nothing is drawn over it yet: the page's opaque backdrop.
+    paper: Option<[u8; 4]>,
 }
 
 /// An open transparency group: whether it drew into a layer of its own (a non-isolated group
@@ -240,7 +246,16 @@ impl<'r> Renderer<'r> {
             decoded_images: Default::default(),
             run_groups: None,
             batch: None,
+            runs: false,
+            run: None,
+            paper: None,
         }
+    }
+
+    /// Before anything but a stroke a run takes: the run first, and the page is no longer bare.
+    fn touch(&mut self) {
+        self.finish_strokes();
+        self.paper = None;
     }
 
     /// Draw `draw` as an element of the knockout group it's in, if it is: its shape first
@@ -315,11 +330,13 @@ impl<'r> Renderer<'r> {
 
 impl<'a, 'r> Device<'a> for Renderer<'r> {
     fn draw_isolated(&mut self, form: &hayro_interpret::IsolatedForm<'_, 'a>) -> bool {
+        self.touch();
         self.finish_batch();
         self.isolated(form)
     }
 
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
+        self.touch();
         self.finish_batch();
         // An image costs its pixels, 256 a unit, at most the decode limit's. Only a full
         // charge permits streaming a larger source into a reduced image. One past what's left of the
@@ -350,6 +367,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.finish_strokes();
         if let Some(batch) = &mut self.batch {
             batch.get_mut().push(clip_path, &self.global.guard);
         } else {
@@ -358,6 +376,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn push_clip_rect(&mut self, rect: &Rect) {
+        self.finish_strokes();
         if let Some(batch) = &mut self.batch {
             batch.get_mut().push_rect(*rect, &self.global.guard);
         } else {
@@ -371,6 +390,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
     ) {
+        self.touch();
         self.finish_batch();
         Self::push_transparency_group(self, opacity, mask, blend_mode);
     }
@@ -383,6 +403,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         isolated: bool,
         knockout: bool,
     ) {
+        self.touch();
         self.finish_batch();
         Self::push_group(self, opacity, mask, blend_mode, isolated, knockout);
     }
@@ -392,15 +413,18 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn push_knockout_shape(&mut self) {
+        self.touch();
         self.finish_batch();
         Self::push_knockout_shape(self);
     }
 
     fn pop_knockout_shape(&mut self) {
+        self.touch();
         Self::pop_knockout_shape(self);
     }
 
     fn pop_clip(&mut self) {
+        self.finish_strokes();
         if let Some(batch) = &mut self.batch {
             batch.get_mut().pop();
         } else {
@@ -409,6 +433,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn pop_transparency_group(&mut self) {
+        self.touch();
         Self::pop_transparency_group(self);
     }
 
@@ -422,10 +447,15 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         if self.global.guard.charge(path.elements().len() as u64 + 1) {
             return;
         }
+        if self.join_strokes(path, &props, draw_mode) {
+            return;
+        }
+        self.touch();
         self.knock_out(|r| Self::draw_path(r, path, props.clone(), draw_mode));
     }
 
     fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        self.touch();
         if let Some(batch) = &self.batch {
             if batch.borrow_mut().rect(*rect, &props, draw_mode, self.global) {
                 return;
@@ -444,6 +474,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
+        self.touch();
         if let Some(batch) = &self.batch {
             if batch.borrow_mut().glyphs(glyph_run, &props, draw_mode, self) {
                 return;
@@ -586,20 +617,22 @@ pub(crate) fn render_into<'a>(
                 return;
             }
             device.batch = batch::Batch::for_page(page, device.ctx, &global.guard, render_settings.paper);
-        }
-        if device.batch.is_some() {
-            // A budget stop still returns what was drawn before it.
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpret_page(page, &mut state, &mut device)));
-            if let Err(payload) = result {
-                if payload.is::<StopRender>() && !global.guard.cancelled.get() {
-                    device.finish_batch();
-                }
-                std::panic::resume_unwind(payload);
+            if device.batch.is_none() && render_settings.paper[3] == 255 {
+                device.paper = Some(render_settings.paper);
             }
-            device.finish_batch();
-        } else {
-            interpret_page(page, &mut state, &mut device);
         }
+        device.runs = !device.ctx.recording();
+        // A budget stop still returns what was drawn before it.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpret_page(page, &mut state, &mut device)));
+        if let Err(payload) = result {
+            if payload.is::<StopRender>() && !global.guard.cancelled.get() {
+                device.finish_batch();
+                device.finish_strokes();
+            }
+            std::panic::resume_unwind(payload);
+        }
+        device.finish_batch();
+        device.finish_strokes();
 
         if clip_crop_box {
             device.pop_clip();
@@ -624,7 +657,15 @@ struct Reuse<'c> {
     /// meanwhile.
     expanding: rustc_hash::FxHashSet<u64>,
     expander: Option<Expander>,
+    /// Path elements handed to the rasteriser since its workers last caught up.
+    queued: usize,
 }
+
+/// Path elements a page hands the rasteriser before waiting for its workers to catch up. Its
+/// queue is unbounded: three pages placing a rosette 3,125 times, read faster than the workers
+/// rasterise them, peaked at 610 MiB with 8 threads and 1.5 GB with one; 445 MiB with this
+/// bound (and 515 with twice it, 410 with half, which took 10% longer).
+const QUEUED_ELEMENTS: usize = 1 << 18;
 
 /// A thread expanding strokes in turn. Dropping it ends the thread after the stroke it's on, if
 /// any (at most one stroke's expansion, which the drawing thread would have done itself);
@@ -679,6 +720,15 @@ impl<'c> Reuse<'c> {
             outlines: Default::default(),
             expanding: Default::default(),
             expander: None,
+            queued: 0,
+        }
+    }
+
+    fn queue(&mut self, elements: usize) {
+        self.queued += elements;
+        if self.queued >= QUEUED_ELEMENTS {
+            self.queued = 0;
+            self.inner.flush();
         }
     }
 
@@ -777,7 +827,10 @@ impl Canvas for Reuse<'_> {
     fn blend_mode(&self) -> peniko::BlendMode { self.inner.blend_mode() }
     fn set_tint(&mut self, t: Option<vello_cpu::Tint>) { self.inner.set_tint(t) }
     fn set_aliasing_threshold(&mut self, a: Option<u8>) { self.inner.set_aliasing_threshold(a) }
-    fn fill_path(&mut self, p: &BezPath) { self.inner.fill_path(p) }
+    fn fill_path(&mut self, p: &BezPath) {
+        self.inner.fill_path(p);
+        self.queue(p.elements().len());
+    }
     fn stroke_path(&mut self, p: &BezPath) {
         match self.outline(p) {
             Some(outline) => {
@@ -785,11 +838,19 @@ impl Canvas for Reuse<'_> {
                 self.inner.set_fill_rule(Fill::NonZero);
                 self.inner.fill_path(&outline);
                 self.inner.set_fill_rule(rule);
+                self.queue(outline.elements().len());
             }
-            None => self.inner.stroke_path(p),
+            None => {
+                self.inner.stroke_path(p);
+                self.queue(p.elements().len());
+            }
         }
     }
-    fn fill_rect(&mut self, r: &Rect) { self.inner.fill_rect(r) }
+    fn fill_rect(&mut self, r: &Rect) {
+        self.inner.fill_rect(r);
+        // A rectangle's task takes about what a path element's does.
+        self.queue(1);
+    }
     fn push_clip_path(&mut self, p: &BezPath) { self.inner.push_clip_path(p) }
     fn push_clip_rect(&mut self, r: &Rect) { self.inner.push_clip_rect(r) }
     fn pop_clip(&mut self) { self.inner.pop_clip() }
@@ -812,7 +873,10 @@ impl Canvas for Reuse<'_> {
     fn record_glyph(&mut self, g: record::GlyphOp, ppem: Option<f64>) { self.inner.record_glyph(g, ppem) }
     fn set_stroke_spec(&mut self, s: &path::StrokeSpec) { self.inner.set_stroke_spec(s) }
     fn set_gradient_transform(&mut self, inverse: Affine, gradient: Affine) { self.inner.set_gradient_transform(inverse, gradient) }
-    fn fill_segment(&mut self, ends: [kurbo::Point; 2], outline: &BezPath) { self.inner.fill_segment(ends, outline) }
+    fn fill_segment(&mut self, ends: [kurbo::Point; 2], outline: &BezPath) {
+        self.inner.fill_segment(ends, outline);
+        self.queue(outline.elements().len());
+    }
 }
 
 pub(crate) fn derive_settings(settings: &vello_cpu::RenderSettings) -> vello_cpu::RenderSettings {
