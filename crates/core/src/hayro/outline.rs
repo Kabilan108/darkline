@@ -17,30 +17,54 @@ const MAX_JS_BYTES: usize = 256 * 1024;
 struct Ctx<'a> {
     pdf: &'a Pdf,
     root: Dict<'a>,
-    /// Each page's object and number, when they're known; else each page asked for is found
-    /// from its own object (`page_index`) and kept here.
-    pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>,
+    pages: &'a PageRefs,
+    /// Pages found from their own objects (`page_index`), before every page's is known.
     found: std::cell::RefCell<HashMap<ObjRef, Option<usize>>>,
-    /// Every page's object, read once a tree's counts were found wrong.
-    all: std::cell::OnceCell<HashMap<ObjRef, usize>>,
     seen: HashSet<ObjRef>,
     count: usize,
     /// Name tree nodes read this pass.
     nodes: std::cell::RefCell<HashMap<ObjRef, std::rc::Rc<Node<'a>>>>,
 }
 
-/// Each page's object, for resolving destinations to page numbers: built once per document
-/// (`HayroBackend::page_refs`), as it reads every page.
-pub(crate) fn page_refs(pdf: &Pdf) -> HashMap<ObjRef, usize> {
-    pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (ObjRef::from(id), i))).collect()
+/// Each page's object and number, for resolving destinations, kept with the document: every
+/// page's once something needs them all (the outline), or once finding pages one at a time has
+/// read as many page tree entries as there are pages. A link's page is counted from its siblings,
+/// so a pass over the links of PostgreSQL's manual (3,120 pages under one node) read that node's
+/// kids for each link's target: a third of reading its pages for an export.
+#[derive(Default)]
+pub(crate) struct PageRefs {
+    all: std::sync::OnceLock<HashMap<ObjRef, usize>>,
+    /// Page tree entries read so far finding pages one at a time.
+    read: std::sync::atomic::AtomicUsize,
+}
+
+impl PageRefs {
+    /// Every page's object and number, read the first time.
+    fn all(&self, pdf: &Pdf) -> &HashMap<ObjRef, usize> {
+        self.all.get_or_init(|| pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (ObjRef::from(id), i))).collect())
+    }
+
+    /// The number of the page whose object is `r`.
+    fn find(&self, pdf: &Pdf, r: ObjRef) -> Option<usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.all.get().is_none() && self.read.load(Relaxed) <= pdf.pages().len() {
+            let mut read = 0;
+            let found = page_index(pdf, r, &mut read);
+            self.read.fetch_add(read, Relaxed);
+            if found.is_some() {
+                return found;
+            }
+        }
+        self.all(pdf).get(&r).copied()
+    }
 }
 
 /// The number of the page whose object is `r`, read up its tree: the pages under each earlier kid
 /// of each node above it (`/Count`, or 1 for a page). Checked against the page found at that number
-/// (a tree whose counts lie gives None, and `Ctx::page_of` reads every page instead). A link's target
+/// (a tree whose counts lie gives None, and `PageRefs::find` reads every page instead). A link's target
 /// costs a few nodes, not the whole tree (the Arm manual's 17,150 pages took 130 ms: its first page
-/// of contents waited on them).
-fn page_index(pdf: &Pdf, r: ObjRef) -> Option<usize> {
+/// of contents waited on them). `read` counts the entries read.
+fn page_index(pdf: &Pdf, r: ObjRef, read: &mut usize) -> Option<usize> {
     let xref = pdf.xref();
     let (mut child, mut dict, mut index) = (r, xref.get::<Dict<'_>>(r.into())?, 0usize);
     for _ in 0..64 {
@@ -51,6 +75,7 @@ fn page_index(pdf: &Pdf, r: ObjRef) -> Option<usize> {
         let parent = xref.get::<Dict<'_>>(up.into())?;
         let mut kids = parent.get::<Array<'_>>(b"Kids")?.raw_iter();
         loop {
+            *read += 1;
             let size = match kids.next()? {
                 MaybeRef::Ref(k) if k == child => break,
                 MaybeRef::Ref(k) => xref.get::<Dict<'_>>(k.into()).map(|d| pages_under(&d)),
@@ -72,24 +97,23 @@ fn pages_under(d: &Dict<'_>) -> usize {
     }
 }
 
-fn context(pdf: &Pdf, pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>) -> Option<Ctx<'_>> {
+fn context<'a>(pdf: &'a Pdf, pages: &'a PageRefs) -> Option<Ctx<'a>> {
     let xref = pdf.xref();
     let root = xref.get::<Dict<'_>>(xref.root_id())?;
-    Some(Ctx { pdf, root, pages, found: Default::default(), all: Default::default(), seen: HashSet::new(), count: 0, nodes: Default::default() })
+    Some(Ctx { pdf, root, pages, found: Default::default(), seen: HashSet::new(), count: 0, nodes: Default::default() })
 }
 
 impl Ctx<'_> {
     /// The number of the page whose object is `r`.
     fn page_of(&self, r: ObjRef) -> Option<usize> {
-        if let Some(m) = &self.pages {
-            return m.get(&r).copied();
-        }
-        *self.found.borrow_mut().entry(r).or_insert_with(|| page_index(self.pdf, r).or_else(|| self.all.get_or_init(|| page_refs(self.pdf)).get(&r).copied()))
+        *self.found.borrow_mut().entry(r).or_insert_with(|| self.pages.find(self.pdf, r))
     }
 }
 
-pub(crate) fn read(pdf: &Pdf, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> Vec<OutlineItem> {
-    let Some(mut ctx) = context(pdf, Some(pages)) else { return Vec::new() };
+pub(crate) fn read(pdf: &Pdf, pages: &PageRefs) -> Vec<OutlineItem> {
+    // An outline names pages all over the document.
+    pages.all(pdf);
+    let Some(mut ctx) = context(pdf, pages) else { return Vec::new() };
     let Some(outlines) = ctx.root.get::<Dict<'_>>(b"Outlines") else { return Vec::new() };
     children(&mut ctx, &outlines, 0)
 }
@@ -179,8 +203,7 @@ pub(crate) fn form_fields(pdf: &Pdf, page: usize) -> usize {
 }
 
 /// Page `page`'s links to places in the document and to URIs.
-/// Page `page`'s links; `pages` each page's object and number when they're known already.
-pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>, vis: &OcgVisibility) -> Vec<PageLink> {
+pub(crate) fn links(pdf: &Pdf, page: usize, pages: &PageRefs, vis: &OcgVisibility) -> Vec<PageLink> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
     let Some(ctx) = context(pdf, pages) else { return Vec::new() };
@@ -225,7 +248,7 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
 /// The actions a form widget (a `/Subtype /Widget` annotation) carries: its `/A`, else its
 /// `/AA /U`, then each `/Next` target in order, then a media action it names. A push button with
 /// no script still acts through these (`SetOCGState`, `Sound`, `Named`, `GoTo`, `URI`, …).
-pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>, vis: &OcgVisibility) -> Vec<LinkTarget> {
+pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: &PageRefs, vis: &OcgVisibility) -> Vec<LinkTarget> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
     let Some(ctx) = context(pdf, pages) else { return Vec::new() };
@@ -256,8 +279,8 @@ pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: Opti
 }
 /// A named destination in this document (`/Names /Dests`, then the catalog's `/Dests`) as a page
 /// and the top in page space.
-pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> Option<(usize, Option<f32>)> {
-    let ctx = context(pdf, Some(pages))?;
+pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: &PageRefs) -> Option<(usize, Option<f32>)> {
+    let ctx = context(pdf, pages)?;
     let dest = named(&ctx, name.as_bytes())?;
     let (page, top) = resolve(&ctx, dest, 0)?;
     page.map(|page| (page, top))
@@ -265,7 +288,7 @@ pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: std::sync::Arc<HashMap
 
 /// Resolve a `/GoToR` destination against this document: named destinations via `resolve_named`,
 /// explicit 0-based pages clamped to the page count with user-space `top` transformed to page space.
-pub(crate) fn resolve_remote(pdf: &Pdf, dest: &RemoteDest, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> Option<(usize, Option<f32>)> {
+pub(crate) fn resolve_remote(pdf: &Pdf, dest: &RemoteDest, pages: &PageRefs) -> Option<(usize, Option<f32>)> {
     match dest {
         RemoteDest::Named(name) => resolve_named(pdf, name, pages),
         RemoteDest::Explicit { page, top } => {

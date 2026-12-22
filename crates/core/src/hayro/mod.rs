@@ -53,8 +53,8 @@ pub struct HayroBackend {
     pub(crate) alive: Arc<()>,
     /// Shows an edit (`with_overlay`): the file's bytes no longer say what it holds.
     edited: bool,
-    /// Each page's object, for destinations (outline, links): read once, on first need.
-    page_refs: OnceLock<Arc<std::collections::HashMap<hayro_interpret::hayro_syntax::object::ObjRef, usize>>>,
+    /// Each page's object, for destinations (outline, links).
+    page_refs: outline::PageRefs,
     /// What the catalog says about scripts, read when it opens: the fast path that keeps a
     /// scriptless document from ever reaching a script engine (`Backend::js_probe`).
     js_probe: JsProbe,
@@ -128,7 +128,7 @@ impl HayroBackend {
         }
         let layers = catalog.map(|catalog| Arc::new(crate::layers::LayerRuntime::new(catalog)));
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe, posterless: Default::default(), layers })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: Default::default(), js_probe, posterless: Default::default(), layers })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -172,10 +172,6 @@ fn has_encrypt_key(data: &[u8]) -> bool {
 }
 
 impl HayroBackend {
-    fn page_refs(&self) -> Arc<std::collections::HashMap<hayro_interpret::hayro_syntax::object::ObjRef, usize>> {
-        self.page_refs.get_or_init(|| Arc::new(outline::page_refs(&self.pdf))).clone()
-    }
-
     /// The page's posterless `/Subtype /3D` annotations: one `/Annots` read, then kept. A page
     /// without 3D costs that read once, on its first render.
     pub(crate) fn posterless(&self, page: usize) -> Arc<[crate::pdf3d::Model3DInfo]> {
@@ -392,15 +388,15 @@ impl Backend for HayroBackend {
     }
 
     fn outline(&self) -> Vec<OutlineItem> {
-        outline::read(&self.pdf, self.page_refs())
+        outline::read(&self.pdf, &self.page_refs)
     }
 
     fn links(&self, page: usize) -> Vec<crate::outline::PageLink> {
-        outline::links(&self.pdf, page, self.page_refs.get().cloned(), &self.current_visibility())
+        outline::links(&self.pdf, page, &self.page_refs, &self.current_visibility())
     }
 
     fn widget_actions(&self, page: usize, annot_obj: u32) -> Vec<crate::outline::LinkTarget> {
-        outline::widget_actions(&self.pdf, page, annot_obj, self.page_refs.get().cloned(), &self.current_visibility())
+        outline::widget_actions(&self.pdf, page, annot_obj, &self.page_refs, &self.current_visibility())
     }
 
     fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
@@ -430,11 +426,11 @@ impl Backend for HayroBackend {
     }
 
     fn resolve_named_dest(&self, name: &str) -> Option<(usize, Option<f32>)> {
-        outline::resolve_named(&self.pdf, name, self.page_refs())
+        outline::resolve_named(&self.pdf, name, &self.page_refs)
     }
 
     fn resolve_remote_dest(&self, dest: &crate::gotor::RemoteDest) -> Option<(usize, Option<f32>)> {
-        outline::resolve_remote(&self.pdf, dest, self.page_refs())
+        outline::resolve_remote(&self.pdf, dest, &self.page_refs)
     }
 
     fn annots(&self, page: usize) -> Vec<crate::outline::PageAnnot> {

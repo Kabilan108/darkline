@@ -12,6 +12,7 @@ use hayro_interpret::{
 };
 use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, Object};
 use kurbo::{Affine, BezPath, PathEl, Rect as KRect};
+use rustc_hash::FxHashMap;
 
 /// Glyph-space box of an em, in the 1000-units-per-em space glyph transforms map from.
 const ASCENT: f64 = 880.0;
@@ -21,6 +22,8 @@ const DESCENT: f64 = -220.0;
 const COVER_CELL: f64 = 24.0;
 
 struct Collect {
+    /// Styled: glyphs' inked areas, the thread's (`RenderCache::glyph_areas`) while a page is read.
+    areas: FxHashMap<u128, f64>,
     /// Styled: glyphs by the cells their boxes touch, and how much of each fills have painted over.
     cells: std::collections::HashMap<(i32, i32), Vec<usize>>,
     painted: Vec<f32>,
@@ -405,7 +408,8 @@ impl<'a> Device<'a> for Collect {
             };
             let ink = match &**g {
                 Glyph::Outline(o) if self.styled && text.chars().next().is_some_and(|c| c.is_alphanumeric()) => {
-                    (kurbo::Shape::area(&o.outline()).abs() / (advance * 1000.0)) as f32
+                    let area = *self.areas.entry(o.identifier().cache_key()).or_insert_with(|| kurbo::Shape::area(&o.outline()).abs());
+                    (area / (advance * 1000.0)) as f32
                 }
                 _ => 0.0,
             };
@@ -452,7 +456,7 @@ pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
 }
 
 fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
-    let mut dev = Collect { cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
+    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
     super::raster::guarded(b, || {
@@ -474,7 +478,9 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
                 page.xref(),
                 settings,
             );
+            dev.areas = cache.glyph_areas.take();
             interpret_page(page, &mut ctx, &mut dev);
+            cache.glyph_areas.replace(std::mem::take(&mut dev.areas));
         })
     });
     dev.out

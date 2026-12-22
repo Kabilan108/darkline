@@ -540,6 +540,9 @@ pub struct RenderCache<'a> {
     pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
     pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
     pub(crate) hinting_cache: HintingCache,
+    /// Glyphs' inked areas by their outline's key (`hayro::text`, styled): drawing the outline of
+    /// each letter on each page to measure it was a quarter to a half of reading pages for an export.
+    pub(crate) glyph_areas: RefCell<FxHashMap<u128, f64>>,
     /// The pages this thread drew last, detached (`raster::page`).
     pub(crate) pages: RefCell<Vec<(usize, Rc<Page<'a>>)>>,
 }
@@ -552,6 +555,7 @@ impl<'a> RenderCache<'a> {
             outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
             glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
             hinting_cache: HintingCache::new(),
+            glyph_areas: RefCell::default(),
             pages: RefCell::default(),
         }
     }

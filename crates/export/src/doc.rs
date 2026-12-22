@@ -587,31 +587,45 @@ type ListItem = (f32, f32, bool, Option<u32>, Inline, Src);
 /// of more than eight words, or another caption, across it) or the page's top down to the caption,
 /// as wide as the caption and the figures between. None for a caption with no figure there.
 fn figure_regions(out: &[Pre]) -> Vec<(usize, Rect)> {
+    // The running text's lines and the figures by page, read once: each caption looks only at its
+    // own page's. Reading every block of the document for each caption was 92% of exporting the
+    // Intel manual's 5,364 pages (50 s; 3 s now).
+    let mut text: HashMap<usize, Vec<(&Src, Rect)>> = HashMap::new();
+    let mut figures: HashMap<usize, Vec<Rect>> = HashMap::new();
+    for p in out {
+        match p {
+            Pre::Block(Block::Para(t), _) if crate::model::plain(t).split_whitespace().count() <= 8 => {}
+            Pre::Block(Block::Para(_) | Block::Caption(_), s) => {
+                for l in &s.lines {
+                    text.entry(l.page).or_default().push((s, l.rect));
+                }
+            }
+            Pre::Block(Block::Figure { .. }, s) => {
+                if let Some((page, r)) = s.region {
+                    figures.entry(page).or_default().push(r);
+                }
+            }
+            _ => {}
+        }
+    }
     let mut regions = Vec::new();
     for p in out {
         let Pre::Block(Block::Caption(_), src) = p else { continue };
         let Some(page) = src.lines.first().map(|l| l.page) else { continue };
+        let Some(figures) = figures.get(&page) else { continue };
         let cap = src.lines.iter().filter(|l| l.page == page).fold(Rect::EMPTY, |r, l| r.union(&l.rect));
         let across = |r: &Rect, x0: f32, x1: f32| r.x1.min(x1) > r.x0.max(x0);
-        let top = out
-            .iter()
-            .filter_map(|q| match q {
-                Pre::Block(Block::Para(t), s) if crate::model::plain(t).split_whitespace().count() > 8 => Some(s),
-                Pre::Block(Block::Caption(_), s) if !std::ptr::eq(s, src) => Some(s),
-                _ => None,
-            })
-            .flat_map(|s| s.lines.iter())
-            .filter(|l| l.page == page && l.rect.y1 <= cap.y0 + 0.5 && across(&l.rect, cap.x0, cap.x1))
-            .map(|l| l.rect.y1)
+        let top = text
+            .get(&page)
+            .into_iter()
+            .flatten()
+            .filter(|(s, r)| !std::ptr::eq(*s, src) && r.y1 <= cap.y0 + 0.5 && across(r, cap.x0, cap.x1))
+            .map(|(_, r)| r.y1)
             .fold(0.0, f32::max);
-        let figs = out
+        let figs = figures
             .iter()
-            .filter_map(|q| match q {
-                Pre::Block(Block::Figure { .. }, s) => s.region,
-                _ => None,
-            })
-            .filter(|(pg, f)| *pg == page && f.y0 >= top - 0.5 && f.y1 <= cap.y0 + 1.0 && across(f, cap.x0, cap.x1))
-            .fold(Rect::EMPTY, |r, (_, f)| r.union(&f));
+            .filter(|f| f.y0 >= top - 0.5 && f.y1 <= cap.y0 + 1.0 && across(f, cap.x0, cap.x1))
+            .fold(Rect::EMPTY, |r, f| r.union(f));
         if figs.width() > 0.0 {
             regions.push((page, Rect::new(figs.x0.min(cap.x0), top, figs.x1.max(cap.x1), cap.y0)));
         }
