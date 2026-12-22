@@ -1211,59 +1211,74 @@ fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
                 end = j + 1;
             } else if cells[j].len() == 1 && starts.iter().any(|s| (left(j) - s).abs() < 0.5 * gap) && close(j) {
                 wrapped.push(j);
-            } else if cells[j].len() == 1
-                && col_spans.len() >= 2
-                && j + 1 < rows.len()
-                && tabular(&cells[j + 1])
-                && {
-                    let (gx0, gx1, ref gtext) = cells[j][0];
-                    let t = gtext.trim();
-                    let label = !t.is_empty()
-                        && t.chars().count() <= 40
-                        && t.split_whitespace().count() <= 5
-                        && !t.ends_with(['.', '?', '!'])
-                        && !t.contains("..")
-                        && !t.contains(". .")
-                        && !crate::doc::caption(t);
-                    let rtl = t.chars().any(crate::page::is_rtl);
-                    let in_lead_col = if rtl {
-                        let last = col_spans[col_spans.len() - 1];
-                        let prev = col_spans[col_spans.len() - 2];
-                        gx1 <= last.1 + 0.5 * gap && gx1 >= last.1 - 1.5 * gap && gx0 > prev.1 + 0.25 * size
-                    } else {
-                        gx0 >= col_spans[0].0 - 0.5 * gap && gx0 <= col_spans[0].0 + 1.5 * gap && gx1 < col_spans[1].0 - 0.25 * size
-                    };
-                    let gh = median(rows[j].iter().map(|w| w.bbox.height()).collect());
-                    let same_scale = gh <= 1.4 * size && gh >= 0.7 * size;
-                    let gap_above = row_y[j].0 - row_y[j - 1].0;
-                    let gap_below = row_y[j + 1].0 - row_y[j].0;
-                    let ref_pitch = if !pitches.is_empty() {
-                        median(pitches.clone())
-                    } else if j + 2 < rows.len() && tabular(&cells[j + 2]) {
-                        row_y[j + 2].0 - row_y[j + 1].0
-                    } else {
-                        gap_below
-                    }
-                    .max(size);
-                    let spaced = gap_above > 0.0
-                        && gap_below > 0.0
-                        && gap_above <= 4.0 * size
-                        && gap_below <= 4.0 * size
-                        && gap_above <= ref_pitch * 2.0
-                        && gap_below <= ref_pitch * 2.0;
-                    let mut hit = 0u32;
-                    let mut all_aligned = true;
-                    for &(cx0, cx1, _) in &cells[j + 1] {
-                        if let Some(ci) = col_spans.iter().position(|s| col_matches(s, cx0, cx1)) {
-                            hit |= 1u32 << ci;
-                        } else {
-                            all_aligned = false;
-                            break;
-                        }
-                    }
-                    label && in_lead_col && same_scale && spaced && all_aligned && hit.count_ones() >= 2
+            } else if cells[j].len() == 1 && col_spans.len() >= 2 {
+                let (gx0, gx1, ref gtext) = cells[j][0];
+                let t = gtext.trim();
+                let label = !t.is_empty()
+                    && t.chars().count() <= 40
+                    && t.split_whitespace().count() <= 5
+                    && !t.ends_with(['.', '?', '!'])
+                    && !t.contains("..")
+                    && !t.contains(". .")
+                    && !crate::doc::caption(t);
+                let rtl = t.chars().any(crate::page::is_rtl);
+                let in_lead_col = if rtl {
+                    let last = col_spans[col_spans.len() - 1];
+                    let prev = col_spans[col_spans.len() - 2];
+                    gx1 <= last.1 + 0.5 * gap && gx1 >= last.1 - 1.5 * gap && gx0 > prev.1 + 0.25 * size
+                } else {
+                    gx0 >= col_spans[0].0 - 0.5 * gap && gx0 <= col_spans[0].0 + 1.5 * gap && gx1 < col_spans[1].0 - 0.25 * size
+                };
+                let gh = median(rows[j].iter().map(|w| w.bbox.height()).collect());
+                let same_scale = gh <= 1.4 * size && gh >= 0.7 * size;
+                if !(label && in_lead_col && same_scale) {
+                    break;
                 }
-            {
+                // A label can continue under its own row's figures, even at the end of
+                // the table. Require a tighter line spacing than both the usual row
+                // pitch and the space to the next row so group headings stay separate.
+                if !rtl && !figure(t) && close(j)
+                    && ref_pitch.is_some_and(|rp| pitch < 0.75 * rp)
+                    && (j + 1 == rows.len() || pitch < 0.75 * (row_y[j + 1].0 - row_y[j].0))
+                    && (gx0 - left(j - 1)).abs() < 0.5 * gap
+                    && cells[j - 1].iter().skip(1).any(|c| figure(&c.2))
+                    && !t.ends_with(':')
+                {
+                    end = j + 1;
+                    j += 1;
+                    continue;
+                }
+                if j + 1 == rows.len() || !tabular(&cells[j + 1]) {
+                    break;
+                }
+                let gap_below = row_y[j + 1].0 - row_y[j].0;
+                let ref_pitch = if !pitches.is_empty() {
+                    median(pitches.clone())
+                } else if j + 2 < rows.len() && tabular(&cells[j + 2]) {
+                    row_y[j + 2].0 - row_y[j + 1].0
+                } else {
+                    gap_below
+                }
+                .max(size);
+                let spaced = pitch > 0.0
+                    && gap_below > 0.0
+                    && pitch <= 4.0 * size
+                    && gap_below <= 4.0 * size
+                    && pitch <= ref_pitch * 2.0
+                    && gap_below <= ref_pitch * 2.0;
+                let mut hit = 0u32;
+                let mut all_aligned = true;
+                for &(cx0, cx1, _) in &cells[j + 1] {
+                    if let Some(ci) = col_spans.iter().position(|s| col_matches(s, cx0, cx1)) {
+                        hit |= 1u32 << ci;
+                    } else {
+                        all_aligned = false;
+                        break;
+                    }
+                }
+                if !spaced || !all_aligned || hit.count_ones() < 2 {
+                    break;
+                }
                 groups.push(j);
             } else {
                 break;

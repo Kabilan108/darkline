@@ -564,3 +564,29 @@ fn repeated_columns_keep_a_single_item_section() {
     assert!(md.contains("| Reduced | Category | Share |\n| --- | --- | --- |\n| Delta | Retail | 5.5% -1.0% |"), "{md}");
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn wrapped_label_stays_with_its_value_before_a_row_or_gap() {
+    for next in [600.0, 564.0] {
+        let mut c = String::new();
+        for (y, name, units) in [
+            (700.0, "Department", "Units"),
+            (678.0, "Arts", "25"),
+            (656.0, "Sports", "30"),
+            (634.0, "Science and", "42"),
+            (next, "Engineering", "11"),
+            (next - 22.0, "Finance", "12"),
+            (next - 44.0, "Music", "15"),
+        ] {
+            text_at_size(&mut c, 10.0, 40.0, y, name);
+            text_at_size(&mut c, 10.0, 340.0, y, units);
+        }
+        text_at_size(&mut c, 10.0, 40.0, 622.0, "Technology");
+        let (doc, path) = open_temp("wrapped-label", &page_pdf(&c));
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("| Science and Technology | 42 |"), "{md}");
+        let _ = std::fs::remove_file(path);
+    }
+}
