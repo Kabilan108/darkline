@@ -433,7 +433,7 @@ pub(crate) fn join(acc: &mut Inline, next: Inline, vocab: &HashSet<String>) {
 
 /// A list marker at the start of `text`: (numbered, its number, characters it takes with the
 /// space after it). Letters and roman numerals stay in the text of a bullet item.
-fn marker(text: &str) -> Option<(bool, Option<u32>, usize)> {
+pub(crate) fn marker(text: &str) -> Option<(bool, Option<u32>, usize)> {
     let t = text;
     let first = t.chars().next()?;
     const BULLETS: &str = "•◦▪‣●○■□–-*·►▸▪✓\u{F0B7}\u{F0A7}\u{F076}\u{F0D8}\u{F0FC}\u{F0A8}\u{2043}";
