@@ -1272,6 +1272,53 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         let rects: Vec<(Rect, usize)> = raws.iter().map(|r| (r.1, r.3)).collect();
         let mut idx: Vec<usize> = (0..raws.len()).collect();
         xy_cut(&rects, &mut idx, line_h, &mut order);
+        // A caption spanning both columns, drawn last, can force a horizontal cut.
+        // Coincident paragraph gaps below it then make the cut read across the page
+        // repeatedly. Keep each column together only where the stream confirms it.
+        if !rtl_page {
+            let mid = size.w * 0.5;
+            let right = |i: usize| raws[i].1.x0 > mid;
+            let barrier = |&i: &usize| {
+                let r = raws[i].1;
+                !matches!(raws[i].0, Raw::Block(_)) || (r.x0 < mid + 0.25 * line_h && r.x1 > mid - 0.25 * line_h)
+            };
+            for run in order.split_mut(barrier) {
+                // Require two runs of substantial paragraphs on each side of the gutter.
+                let paragraph = |&i: &usize| raws[i].3 >= 2 && raws[i].1.width() >= 0.25 * size.w;
+                let mut paras = run.iter().copied().filter(paragraph);
+                if ![false, true, false, true].into_iter().all(|side| paras.any(|i| right(i) == side)) {
+                    continue;
+                }
+                // Keep a row of metadata across both columns together above or below the
+                // prose. A final line on the left alone can still finish that column.
+                let body = run.iter().copied().filter(paragraph).fold(Rect::EMPTY, |r, i| r.union(&raws[i].1));
+                let inside = |&i: &usize| (body.y0..=body.y1).contains(&raws[i].1.center().y);
+                let (Some(mut start), Some(end)) = (run.iter().position(inside), run.iter().rposition(inside)) else { continue };
+                let band = &run[start..=end];
+                let last = |i: usize| match &raws[i].0 {
+                    Raw::Block(g) => g.iter().map(|l| l.order).max(),
+                    _ => None,
+                };
+                let Some(left_end) = band.iter().copied().filter(|&i| !right(i)).filter_map(last).max() else { continue };
+                let Some(mut right_start) = band.iter().copied().filter(|&i| right(i)).filter_map(|i| raws[i].2).min() else { continue };
+                if left_end >= right_start {
+                    continue;
+                }
+                // Stop at a footer painted after the opposite column.
+                let mut end = end + 1;
+                if run[..start].iter().all(|&i| right(i)) {
+                    for &i in run[..start].iter().rev() {
+                        let Some(n) = raws[i].2.filter(|&n| n > left_end) else { break };
+                        right_start = right_start.min(n);
+                        start -= 1;
+                    }
+                }
+                if run[end..].iter().all(|&i| !right(i)) {
+                    end += run[end..].iter().take_while(|&&i| last(i).is_some_and(|n| n < right_start)).count();
+                }
+                run[start..end].sort_by_key(|&i| right(i));
+            }
+        }
     }
     // What sits above all the page's other content is read first, wherever the stream draws it: a
     // masthead over the columns (PLOS ONE's name, drawn after the paper's column and before its

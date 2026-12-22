@@ -33,6 +33,23 @@ fn line(c: usize, k: usize) -> String {
     format!("col {c} line {k:02} {tail}")
 }
 
+fn read_columns(c: &str) -> String {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Block> = f.blocks.iter().map(|b| &b.block).filter(|b| matches!(b, Block::Table { .. })).collect();
+    assert!(tables.is_empty(), "columns of running text read as a table: {tables:?}");
+    f.blocks.iter().filter_map(|b| if let Block::Para(t) = &b.block { Some(plain(t)) } else { None }).collect::<Vec<_>>().join(" ")
+}
+
 /// Three columns of a paragraph each, four of their rows short: no table, and the text reads
 /// down each column in turn with every line in it.
 #[test]
@@ -44,23 +61,26 @@ fn columns_of_running_text_are_no_table() {
             c += &format!("BT /F1 9 Tf {} {} Td ({}) Tj ET\n", 53 + 174 * col, 740 - 13 * k, line(col, k));
         }
     }
-    let bytes = pdf(&[
-        "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
-        format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-    ]);
-    let path = std::env::temp_dir().join(format!("reader-export-columns-{}.pdf", std::process::id()));
-    std::fs::write(&path, bytes).unwrap();
-    let doc = Document::open(&path).unwrap();
-    let cancel = CancelToken::new();
-    let pass = Pass::sample(&doc, &cancel).unwrap();
-    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
-    let _ = std::fs::remove_file(&path);
-    let tables: Vec<&Block> = f.blocks.iter().map(|b| &b.block).filter(|b| matches!(b, Block::Table { .. })).collect();
-    assert!(tables.is_empty(), "columns of running text read as a table: {tables:?}");
-    let read = f.blocks.iter().filter_map(|b| if let Block::Para(t) = &b.block { Some(plain(t)) } else { None }).collect::<Vec<_>>().join(" ");
     let want = (0..3).flat_map(|c| (0..LINES).map(move |k| line(c, k))).collect::<Vec<_>>().join(" ");
-    assert_eq!(read, want);
+    assert_eq!(read_columns(&c), want);
+}
+
+/// A full-width caption drawn last forces geometric ordering. A paragraph gap aligned
+/// across the columns used to take the reader across the page before the left side ended.
+#[test]
+fn aligned_paragraph_gaps_do_not_break_the_columns() {
+    let mut c = String::new();
+    let mut expected = Vec::new();
+    for (x, y, word) in [(45, 620, "Amber"), (45, 530, "Bronze"), (315, 620, "Cyan"), (315, 530, "Denim")] {
+        for k in 1..=4 {
+            expected.push(format!("{word}{k}"));
+            c += &format!("BT /F1 10 Tf {x} {} Td ({word}{k} presents the new results from this paper.) Tj ET\n", y - k * 14);
+        }
+    }
+    for y in [730, 716] {
+        c += &format!("BT /F1 10 Tf 45 {y} Td (This line of the figure description spans both columns before the first paragraph of the study.) Tj ET\n");
+    }
+    let text = read_columns(&c);
+    assert!(text.starts_with("This line of the figure description"));
+    assert_eq!(text.split_whitespace().filter(|s| s.ends_with(|c: char| c.is_ascii_digit())).collect::<Vec<_>>(), expected);
 }
