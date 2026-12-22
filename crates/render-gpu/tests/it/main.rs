@@ -487,3 +487,100 @@ fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
         }
     }
 }
+
+/// A 400 x 300 white image with a 4-pixel black frame (1.00 pt at 100 x 75 pt), placed four times
+/// at integer and fractional point origins (#667): all 16 sides stay evenly ~1.00 pt at 100%,
+/// 164% and 258% on the GPU as on the CPU.
+#[test]
+fn image_edge_frame_thickness_stays_even_at_fractional_placements() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+
+    let (w, h, f) = (400usize, 300usize, 4usize);
+    let mut hex = String::new();
+    let push_run = |hex: &mut String, mut n: usize, val: &str| {
+        while n > 0 {
+            let chunk = n.min(128);
+            let code = if chunk == 1 { 0 } else { 257 - chunk };
+            hex.push_str(&format!("{code:02x}{val}"));
+            n -= chunk;
+        }
+    };
+    for y in 0..h {
+        if y < f || y >= h - f {
+            push_run(&mut hex, w, "00");
+        } else {
+            push_run(&mut hex, f, "00");
+            push_run(&mut hex, w - 2 * f, "ff");
+            push_run(&mut hex, f, "00");
+        }
+    }
+    hex.push_str("80>");
+    let at = [(20.0, 120.0), (140.25, 120.25), (20.5, 20.5), (140.9, 20.9)];
+    let body: String = at.iter().map(|(x, y)| format!("q 100 0 0 75 {x} {y} cm /I Do Q\n")).collect();
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 260 215] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter [/ASCIIHexDecode /RunLengthDecode] /Length {} >>\nstream\n{hex}\nendstream", hex.len()),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::with_capacity(objs.len());
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+    for off in offsets {
+        out.push_str(&format!("{off:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
+    let doc = Document::from_bytes(out.into_bytes(), None).unwrap();
+
+    for scale in [1.0f32, 1.64, 2.58] {
+        let scene = PageScene::build_with(&doc, 0, scale, ListOptions::default()).unwrap();
+        assert!(scene.fallback().is_none(), "drawn from the display list at {scale}x");
+        let width = (260.0 * scale).ceil() as u32;
+        let height = (215.0 * scale).ceil() as u32;
+        let target = target_texture(&gpu.device, width, height);
+        let view = target.create_view(&Default::default());
+        let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+        renderer.render_complete(&gpu, &view, width, height, Color::WHITE, &[placement]).unwrap();
+        let px = readback(&gpu, &target, width, height);
+        let s = f64::from(scale);
+        let gray = |x: usize, y: usize| f64::from(255 - px[4 * (y * width as usize + x)]) / 255.0;
+        let pad = (6.0 * s).ceil() as isize;
+        for (i, &(x_pt, y_pdf)) in at.iter().enumerate() {
+            let top_pt = 215.0 - (y_pdf + 75.0);
+            let bot_pt = 215.0 - y_pdf;
+            let mid_x = ((x_pt + 50.0) * s).round() as usize;
+            let mid_y = ((top_pt + 37.5) * s).round() as usize;
+            for (side, center, vertical) in [
+                ("top", top_pt * s, true),
+                ("bottom", bot_pt * s, true),
+                ("left", x_pt * s, false),
+                ("right", (x_pt + 100.0) * s, false),
+            ] {
+                let c = center.round() as isize;
+                let limit = if vertical { height } else { width } as isize;
+                let lo = (c - pad).max(0) as usize;
+                let hi = (c + pad).min(limit - 1) as usize;
+                let ink: f64 = (lo..=hi).map(|p| if vertical { gray(mid_x, p) } else { gray(p, mid_y) }).sum();
+                let thick = ink / s;
+                assert!(
+                    (0.95..=1.08).contains(&thick),
+                    "GPU at {scale}x rect {i} {side}: {thick:.3} pt (expected ~1.00 pt)"
+                );
+            }
+        }
+    }
+}

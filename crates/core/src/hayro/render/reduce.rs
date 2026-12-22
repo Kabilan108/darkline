@@ -8,6 +8,10 @@ use hayro_interpret::{ImageData, LumaData};
 use kurbo::{Affine, Rect};
 use vello_cpu::{PixelMetadata, Pixmap};
 
+// Minimum edge overlap painted by `aliasing_threshold = Some(1)` (vello_cpu rounds
+// `coverage * 255 + 0.5`, and GPU `aliased_rect` uses `(1 - 0.5) / 255`).
+const LEAST: f64 = 0.5 / 255.0;
+
 // Keep the transform in f64 through the multiplication: 1600 * 0.3f32
 // is just over 480. Allow for roundoff in the division by the source size.
 pub(super) fn extent(pixels: u32, scale: f64) -> f64 {
@@ -17,6 +21,58 @@ pub(super) fn extent(pixels: u32, scale: f64) -> f64 {
         nearest
     } else {
         size
+    }
+}
+
+/// Snaps a rectilinear image transform outward to the whole device pixels that
+/// `aliasing_threshold = Some(1)` covers (matching MuPDF's `fz_gridfit_matrix`
+/// and PDFium's `GetOuterRect`). Mapping the image evenly across that whole
+/// pixel box keeps edge lines and letters from thickening by up to a pixel
+/// through `Extend::Pad` while preserving full-pixel coverage where touching
+/// images meet (#642). Non-rectilinear transforms and images narrower than a
+/// pixel are returned unchanged.
+pub(super) fn gridfit(transform: Affine, width: u32, height: u32) -> Affine {
+    if width == 0 || height == 0 {
+        return transform;
+    }
+    let [a, b, c, d, x, y] = transform.as_coeffs();
+    if ![a, b, c, d, x, y].iter().all(|v| v.is_finite()) {
+        return transform;
+    }
+    let snap_axis = |origin: f64, span: f64, pixels: u32| -> Option<(f64, f64)> {
+        let size = extent(pixels, span.abs());
+        if size < 1.0 {
+            return None;
+        }
+        let end = origin + size.copysign(span);
+        let (lo, hi) = (origin.min(end), origin.max(end));
+        let (left, right) = ((lo + LEAST).floor(), (hi - LEAST).ceil());
+        let snapped = right - left;
+        if !(snapped >= 1.0 && snapped.is_finite()) {
+            return None;
+        }
+        let new_scale = (snapped / f64::from(pixels)).copysign(span);
+        let new_origin = if span > 0.0 { left } else { right };
+        Some((new_scale, new_origin))
+    };
+    if b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0 {
+        let Some((na, nx)) = snap_axis(x, a, width) else {
+            return transform;
+        };
+        let Some((nd, ny)) = snap_axis(y, d, height) else {
+            return transform;
+        };
+        Affine::new([na, 0.0, 0.0, nd, nx, ny])
+    } else if a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0 {
+        let Some((nb, ny)) = snap_axis(y, b, width) else {
+            return transform;
+        };
+        let Some((nc, nx)) = snap_axis(x, c, height) else {
+            return transform;
+        };
+        Affine::new([0.0, nb, nc, 0.0, nx, ny])
+    } else {
+        transform
     }
 }
 
@@ -36,7 +92,7 @@ pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform
         return None;
     }
     let alpha = alpha.map(|a| &a.data[..]);
-    grid(w, h, transform, false, alpha.is_some(), |horizontal, vertical| {
+    grid(w, h, transform, alpha.is_some(), |horizontal, vertical| {
         if let Some(alpha) = alpha {
             match image {
                 ImageData::Rgb(i) => super::image::premultiply_with_alpha::<3>(level, &mut i.data, alpha),
@@ -57,7 +113,7 @@ pub(super) fn mask_on_grid(mask: &LumaData, transform: Affine, level: Level) -> 
     if u64::from(w) * u64::from(h) != mask.data.len() as u64 {
         return None;
     }
-    grid(w, h, transform, false, true, |horizontal, vertical| {
+    grid(w, h, transform, true, |horizontal, vertical| {
         let mut out = fearless_simd::dispatch!(level, _simd => reduce::<1>(&mask.data, None, w as usize, horizontal, vertical, false));
         for p in out.as_chunks_mut::<4>().0 {
             *p = [0, 0, 0, p[0]];
@@ -70,7 +126,6 @@ fn grid(
     w: u32,
     h: u32,
     transform: Affine,
-    aligned: bool,
     transparent: bool,
     render: impl FnOnce(&Axis, &Axis) -> Option<Vec<u8>>,
 ) -> Option<(Pixmap, Affine, Rect)> {
@@ -85,23 +140,33 @@ fn grid(
     let fits = 1.0..=f64::from(u16::MAX / 2);
     if !fits.contains(&width) || !fits.contains(&height)
         || width >= f64::from(w) || height >= f64::from(h)
-        || (!aligned && x == x.round() && y == y.round() && width == width.round() && height == height.round())
     {
         return None;
     }
 
-    // Round both edges the same way, also for tiles with a negative origin.
-    // Only the texels snap: the original rectangle still determines coverage.
-    let snap = |v: f64| (v + 0.5).floor();
-    let (left, top) = (snap(x), snap(y));
-    let cols = (snap(x + width) - left) as u16;
-    let rows = (snap(y + height) - top) as u16;
-    if cols == 0 || rows == 0 || cols as usize * rows as usize * 4 > hayro_interpret::hayro_syntax::max_decoded_len() {
+    // Cover every whole device pixel the image touches (matching `aliasing_threshold = Some(1)`
+    // and GPU `aliased_rect`), mapping the source evenly across those pixels so `Extend::Pad`
+    // never repeats edge texels into partial edge pixels.
+    let left = (x + LEAST).floor();
+    let top = (y + LEAST).floor();
+    let cols_f = (x + width - LEAST).ceil() - left;
+    let rows_f = (y + height - LEAST).ceil() - top;
+    if !fits.contains(&cols_f) || !fits.contains(&rows_f) {
         return None;
     }
-    let bounds = Rect::from_origin_size((x - left, y - top), (width, height));
-    let horizontal = Axis::new(w, cols, a, left - x);
-    let vertical = Axis::new(h, rows, d, top - y);
+    let cols = cols_f as u16;
+    let rows = rows_f as u16;
+    let scale_x = f64::from(cols) / f64::from(w);
+    let scale_y = f64::from(rows) / f64::from(h);
+    if !reduction.contains(&scale_x)
+        || !reduction.contains(&scale_y)
+        || cols as usize * rows as usize * 4 > hayro_interpret::hayro_syntax::max_decoded_len()
+    {
+        return None;
+    }
+    let bounds = Rect::new(0.0, 0.0, f64::from(cols), f64::from(rows));
+    let horizontal = Axis::new(w, cols, scale_x);
+    let vertical = Axis::new(h, rows, scale_y);
     let pixels = render(&horizontal, &vertical)?;
     let metadata = PixelMetadata { may_have_transparency: transparent, ..Default::default() };
     Some((Pixmap::from_parts(pixels, cols, rows, metadata), Affine::translate((left, top)), bounds))
@@ -118,10 +183,7 @@ pub(super) fn streamed(
 ) -> Option<(Pixmap, Affine, Rect)> {
     let rows = image.flate_rows()?;
     let (w, h) = (image.width(), image.height());
-    let limit = hayro_interpret::hayro_syntax::max_decoded_len();
-    // An aligned image that fits still uses the regular integer-size scaler.
-    let oversized = rows.packed_len() > limit as u64;
-    grid(w, h, transform, oversized, false, |x, y| {
+    grid(w, h, transform, false, |x, y| {
         let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
         let mut dest = out.chunks_exact_mut(x.starts.len() * 4);
         let mut sums: Vec<Vec<u16>> = Vec::new();
@@ -169,7 +231,7 @@ pub(super) fn streamed(
             }
         };
         #[cfg(feature = "threads")]
-        if oversized {
+        if rows.packed_len() > hayro_interpret::hayro_syntax::max_decoded_len() as u64 {
             let cancel = guard.clone();
             hayro_interpret::hayro_syntax::FlateRows::parallel_reduction(move || cancel.check_cancelled(), || rows.for_each(visit))?;
             return Some(out);
@@ -201,7 +263,7 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(src: u32, dst: u16, scale: f64, offset: f64) -> Self {
+    fn new(src: u32, dst: u16, scale: f64) -> Self {
         // Radius one in device space. Pad the kernels with zeros to a
         // common even stride to unroll the inner loop once per scanline.
         let taps = ((2.0 / scale).ceil() as usize).next_multiple_of(2);
@@ -209,8 +271,8 @@ impl Axis {
         let mut weights = vec![0; taps * dst as usize];
         let mut cumulative = vec![0.0; taps];
         for (i, kernel) in weights.chunks_exact_mut(taps).enumerate() {
-            let centre = i as f64 + 0.5 + offset;
-            let start = ((centre - 1.0) / scale + 0.5).floor() as usize;
+            let centre = i as f64 + 0.5;
+            let start = ((centre - 1.0) / scale + 0.5).floor().max(0.0) as usize;
             starts.push(start);
             let count = taps.min(src as usize - start);
             let mut sum = 0.0;

@@ -498,10 +498,11 @@ impl Renderer<'_> {
         full_charge: bool,
     ) {
         let local = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64);
-        let mut transform = props.transform;
-        let (x, y) = x_y_advances(&transform);
-        let target_width = reduce::extent(image.width(), x.length()).ceil() as u32;
-        let target_height = reduce::extent(image.height(), y.length()).ceil() as u32;
+        let (x, y) = x_y_advances(&props.transform);
+        let extent_w = reduce::extent(image.width(), x.length());
+        let extent_h = reduce::extent(image.height(), y.length());
+        let target_width = extent_w.ceil() as u32;
+        let target_height = extent_h.ceil() as u32;
         // A recording that can't keep the decoded image gives up before decoding it (a map's
         // 24765x29060 stencil is 720 MB, more than a list is kept to).
         let channels = if matches!(image, hayro_interpret::Image::Stencil(_)) { 1 } else { 4 };
@@ -509,12 +510,30 @@ impl Renderer<'_> {
         if self.ctx.cannot_hold(bytes) {
             return;
         }
+        // Keep decoder hints and the decoded-image cache keyed to the original placement;
+        // snap the drawing transform onto whole device pixels for raster images and reduced
+        // stencils (enlarged 1-bit stencils such as small inline glyphs keep their exact grid
+        // so outward snapping cannot widen thin strokes).
+        let fit = !self.in_type3_glyph
+            && (!matches!(image, hayro_interpret::Image::Stencil(_))
+                || extent_w < f64::from(image.width())
+                || extent_h < f64::from(image.height()));
+        let mut transform = if fit {
+            reduce::gridfit(props.transform, image.width(), image.height())
+        } else {
+            props.transform
+        };
 
         self.apply_image_props(&props);
         self.ctx.set_paint_transform(Affine::IDENTITY);
         self.ctx.set_aliasing_threshold(Some(1));
-        // Decoded or resized for this scale's pixels: a list keeps its scale.
-        if self.ctx.recording() && (image.width() > target_width || image.height() > target_height) {
+        // Decoded, resized, or grid-fitted for this scale's pixels: a list keeps its scale
+        // so zooming in never stretches a baked snap or skips grid-fitting on a later fractional zoom.
+        let [a, b, c, d, ..] = props.transform.as_coeffs();
+        let rectilinear = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
+        if self.ctx.recording()
+            && (image.width() > target_width || image.height() > target_height || (fit && rectilinear))
+        {
             self.ctx.scale_bound();
         }
 

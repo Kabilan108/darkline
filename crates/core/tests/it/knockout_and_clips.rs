@@ -708,3 +708,137 @@ fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
         }
     }
 }
+
+/// A 400 x 300 white image with a 4-pixel black frame (1.00 pt when drawn at 100 x 75 pt),
+/// placed four times on a 260 x 215 page at integer and fractional point origins: the reproducer
+/// of #667.
+fn framed_images(extra_dict: &str, extra_objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let (w, h, f) = (400usize, 300usize, 4usize);
+    let mut data = vec![255u8; w * h];
+    for y in 0..h {
+        if y < f || y >= h - f {
+            data[y * w..(y + 1) * w].fill(0);
+        } else {
+            data[y * w..y * w + f].fill(0);
+            data[(y + 1) * w - f..(y + 1) * w].fill(0);
+        }
+    }
+    let at = [(20.0, 120.0), (140.25, 120.25), (20.5, 20.5), (140.9, 20.9)];
+    let body: String = at.iter().map(|(x, y)| format!("q 100 0 0 75 {x} {y} cm /I Do Q\n")).collect();
+    let mut objs = vec![
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 260 215] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>"),
+        stream("", body.as_bytes()),
+        stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 8 /ColorSpace /DeviceGray {extra_dict}"), &data),
+    ];
+    objs.extend(extra_objs);
+    pdf(&objs)
+}
+
+/// Integrated frame thickness (in pt) for all 16 sides of `framed_images` (RGBA buffer `data`,
+/// row width `width`, rendered at `scale` px/pt).
+fn frame_side_thicknesses(data: &[u8], width: usize, height: usize, scale: f64) -> [(usize, &'static str, f64); 16] {
+    let gray = |x: usize, y: usize| f64::from(255 - data[4 * (y * width + x)]) / 255.0;
+    let at = [(20.0, 120.0), (140.25, 120.25), (20.5, 20.5), (140.9, 20.9)];
+    let pad = (6.0 * scale).ceil() as isize;
+    let mut out = [(0, "", 0.0); 16];
+    let mut idx = 0;
+    for (i, &(x_pt, y_pdf)) in at.iter().enumerate() {
+        let top_pt = 215.0 - (y_pdf + 75.0);
+        let bot_pt = 215.0 - y_pdf;
+        let left_pt = x_pt;
+        let right_pt = x_pt + 100.0;
+        let mid_x = ((left_pt + 50.0) * scale).round() as usize;
+        let mid_y = ((top_pt + 37.5) * scale).round() as usize;
+        for (side, center, vertical) in [
+            ("top", top_pt * scale, true),
+            ("bottom", bot_pt * scale, true),
+            ("left", left_pt * scale, false),
+            ("right", right_pt * scale, false),
+        ] {
+            let c = center.round() as isize;
+            let limit = if vertical { height } else { width } as isize;
+            let lo = (c - pad).max(0) as usize;
+            let hi = (c + pad).min(limit - 1) as usize;
+            let ink: f64 = (lo..=hi).map(|p| if vertical { gray(mid_x, p) } else { gray(p, mid_y) }).sum();
+            out[idx] = (i, side, ink / scale);
+            idx += 1;
+        }
+    }
+    out
+}
+
+// #667: when an image landed between device pixels, reduce::grid rounded edges to the nearest
+// pixel while fill_rect with aliasing_threshold = Some(1) painted every touched pixel, letting
+// Extend::Pad repeat the outer edge texel and thickening a 1.00 pt frame up to 1.73 pt at 100%,
+// 1.60 pt at 164% and 1.37 pt at 258%. Snapping rectilinear images onto the exact whole pixels
+// they cover maps every side evenly across CPU pages, tiles and GPU scenes.
+#[test]
+fn image_edge_frame_thickness_stays_even_at_fractional_placements() {
+    let opaque_mask = stream("/Type /XObject /Subtype /Image /Width 400 /Height 300 /BitsPerComponent 8 /ColorSpace /DeviceGray", &vec![255u8; 400 * 300]);
+    for (kind, bytes) in [
+        ("opaque", framed_images("", vec![])),
+        ("smask", framed_images("/SMask 6 0 R", vec![opaque_mask])),
+    ] {
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        for scale in [1.0f32, 1.64, 2.58] {
+            let req = RenderRequest::page(0, scale);
+            let b = doc.render(&req, &CancelToken::new()).unwrap();
+            let mut tiled = vec![0; b.data.len()];
+            for ty in (0..b.height).step_by(96) {
+                for tx in (0..b.width).step_by(96) {
+                    let (w, h) = (96.min(b.width - tx), 96.min(b.height - ty));
+                    let t = doc.render(&req.region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
+                    for row in 0..h {
+                        let at = 4 * ((ty + row) * b.width + tx) as usize;
+                        tiled[at..at + 4 * w as usize].copy_from_slice(&t.data[4 * (row * t.width) as usize..][..4 * w as usize]);
+                    }
+                }
+            }
+            assert_eq!(tiled, b.data, "{kind} at {scale}x: tiles diverge from whole page");
+            for (rect, side, thick) in frame_side_thicknesses(&b.data, b.width as usize, b.height as usize, f64::from(scale)) {
+                assert!(
+                    (0.95..=1.08).contains(&thick),
+                    "{kind} at {scale}x rect {rect} {side}: {thick:.3} pt (expected ~1.00 pt)"
+                );
+            }
+        }
+    }
+
+    // A 1:1/enlarged rectilinear raster image is also scale-bound in the display list: zooming
+    // from 1.0x to 1.64x on the same Document must re-record at 1.64x rather than scaling the
+    // 1.0x snap or skipping grid-fitting.
+    let (w, h) = (100usize, 75usize);
+    let mut small = vec![255u8; w * h];
+    for y in 0..h {
+        if y == 0 || y == h - 1 {
+            small[y * w..(y + 1) * w].fill(0);
+        } else {
+            small[y * w] = 0;
+            small[(y + 1) * w - 1] = 0;
+        }
+    }
+    let at = [(20.0, 120.0), (140.25, 120.25), (20.5, 20.5), (140.9, 20.9)];
+    let body: String = at.iter().map(|(x, y)| format!("q 100 0 0 75 {x} {y} cm /I Do Q
+")).collect();
+    let doc = Document::from_bytes(
+        pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 260 215] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>"),
+            stream("", body.as_bytes()),
+            stream("/Type /XObject /Subtype /Image /Width 100 /Height 75 /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true", &small),
+        ]),
+        None,
+    )
+    .unwrap();
+    let _ = doc.render(&RenderRequest::page(0, 1.0).region(PixelRect { x: 0, y: 0, w: 96, h: 96 }), &CancelToken::new()).unwrap();
+    let zoomed = doc.render(&RenderRequest::page(0, 1.64), &CancelToken::new()).unwrap();
+    for (rect, side, thick) in frame_side_thicknesses(&zoomed.data, zoomed.width as usize, zoomed.height as usize, 1.64) {
+        assert!(
+            (0.95..=1.10).contains(&thick),
+            "cached zoom 1.0->1.64 rect {rect} {side}: {thick:.3} pt (expected ~1.00 pt)"
+        );
+    }
+}

@@ -11,7 +11,9 @@
 //! drawn as paths (a point mid-edge), which clip antialiased as every rectangle did before #642;
 //! `mask-dropped` leaves the second bar's mask out, as a mask without /CS was before #643;
 //! `mask-nearest` takes /Interpolate off the first picture, which then enlarges its mask with
-//! nearest-neighbour as every mask without /Interpolate was before #660.
+//! nearest-neighbour as every mask without /Interpolate was before #660; `edges-thick` gives the
+//! fourth framed image a tiny shear that bypasses rectilinear grid-fitting, reproducing the
+//! thickened edge pixel of #667.
 use crate::common;
 use reader_core::{Bitmap, CancelToken, Document, PageTheme, PixelRect, RenderRequest, TileKey, display::ListOptions};
 use reader_desktop::{app::App, tab::Tab, tiles};
@@ -27,11 +29,13 @@ const BUG: &str = "daylight-preview";
 const SEAMS_BUG: &str = "seams-antialiased-clip";
 const MASK_BUG: &str = "mask-dropped";
 const NEAREST_BUG: &str = "mask-nearest";
+const EDGES_BUG: &str = "edges-thick";
 const VIEWPORT: [f32; 2] = [320., 320.];
-/// The pages `pages` adds for #642, #643 and #660.
+/// The pages `pages` adds for #642, #643, #660 and #667.
 const SEAMS_PAGE: usize = 3;
 const MASK_PAGE: usize = 4;
 const PICTURES_PAGE: usize = 5;
+const EDGES_PAGE: usize = 6;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Action {
@@ -110,7 +114,7 @@ impl Host for Suite {
     fn open(&self, ctx: &HostCtx) -> Result<Runner, Failure> {
         let dir = common::trial_dir(ctx, HOST)?;
         let bug = ctx.bug.as_deref() == Some(BUG);
-        let plant = ctx.bug.clone().filter(|b| [SEAMS_BUG, MASK_BUG, NEAREST_BUG].contains(&b.as_str()));
+        let plant = ctx.bug.clone().filter(|b| [SEAMS_BUG, MASK_BUG, NEAREST_BUG, EDGES_BUG].contains(&b.as_str()));
         let (tx, requests) = channel();
         let (replies, rx) = channel();
         let thread = std::thread::Builder::new().name(HOST.into()).spawn(move || {
@@ -248,7 +252,7 @@ impl Trial {
         let desktop = self.desktop.tabs[0].doc.as_ref().ok_or("desktop lost the document")?;
         let zoom = self.desktop.tabs[0].view.layout.zoom;
         for (who, doc, theme, scale) in [("phone", phone, phone_theme, 1.), ("desktop", desktop, theme, zoom)] {
-            for (page, check) in [(SEAMS_PAGE, joins as fn(&[u8], u32, f32) -> Result<(), String>), (MASK_PAGE, fades), (PICTURES_PAGE, pictures)] {
+            for (page, check) in [(SEAMS_PAGE, joins as fn(&[u8], u32, f32) -> Result<(), String>), (MASK_PAGE, fades), (PICTURES_PAGE, pictures), (EDGES_PAGE, edges)] {
                 let request = RenderRequest { theme, ..RenderRequest::page(page, scale) };
                 let whole = doc.render(&request, &cancel).map_err(|e| e.to_string())?;
                 check(&whole.data, whole.width, scale).map_err(|e| format!("{who} page {} at {scale}, {theme:?}: {e}", page + 1))?;
@@ -353,6 +357,43 @@ fn pictures(data: &[u8], width: u32, scale: f32) -> Result<(), String> {
     Ok(())
 }
 
+/// Page 7: a 200 x 96 white RGB image with a 4-pixel red frame (1.00 pt when drawn at 50 x 24 pt),
+/// placed four times at integer and fractional point origins (#667). Red-over-green chroma is 0 on
+/// both light and dark paper and on the white interior, so every side's thickness measures alike in
+/// Original and Night themes across CPU pages, tiles and GPU scenes.
+fn edges(data: &[u8], width: u32, scale: f32) -> Result<(), String> {
+    let s = f64::from(scale);
+    let height = data.len() / (4 * width as usize);
+    let chroma = |x: usize, y: usize| {
+        let p = &data[4 * (y * width as usize + x)..][..3];
+        f64::from(p[0].saturating_sub(p[1])) / 255.
+    };
+    let pad = (4. * s).ceil() as isize;
+    for (i, (x_pt, y_pdf)) in [(12., 36.), (72.25, 36.25), (12.5, 4.5), (72.9, 4.9)].into_iter().enumerate() {
+        let top_pt = 64. - (y_pdf + 24.);
+        let bot_pt = 64. - y_pdf;
+        let mid_x = ((x_pt + 25.) * s).round() as usize;
+        let mid_y = ((top_pt + 12.) * s).round() as usize;
+        for (side, center, vertical) in [
+            ("top", top_pt * s, true),
+            ("bottom", bot_pt * s, true),
+            ("left", x_pt * s, false),
+            ("right", (x_pt + 50.) * s, false),
+        ] {
+            let c = center.round() as isize;
+            let limit = if vertical { height } else { width as usize } as isize;
+            let lo = (c - pad).max(0) as usize;
+            let hi = (c + pad).min(limit - 1) as usize;
+            let ink: f64 = (lo..=hi).map(|p| if vertical { chroma(mid_x, p) } else { chroma(p, mid_y) }).sum();
+            let thick = ink / s;
+            if !(0.92..=1.10).contains(&thick) {
+                return Err(format!("frame {i} {side} is {thick:.2} pt (expected ~1.00 pt)"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The GPU renderer the views use (reader-render-gpu: the display list replayed by vello), for
 /// trials run with READER_TEAR_GPU=1; one for the process.
 struct PageGpu {
@@ -428,7 +469,7 @@ fn pages(plant: Option<&str>) -> Vec<u8> {
     );
     common::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R 15 0 R 18 0 R 25 0 R] /Count 6 /MediaBox [0 0 128 64] >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R 15 0 R 18 0 R 25 0 R 31 0 R] /Count 7 /MediaBox [0 0 128 64] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R >> /XObject << /Photo 6 0 R >> >> /Contents 7 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 8 0 R >> >> /Contents 9 0 R >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
@@ -465,7 +506,44 @@ fn pages(plant: Option<&str>) -> Vec<u8> {
         picture("/Interpolate true /SMask 30 0 R"),
         stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode", &ring_and_bars()),
         stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Interpolate true", &ring_and_bars()),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F 33 0 R >> >> /Contents 32 0 R >>".into(),
+        stream("", &format!(
+            "q 50 0 0 24 12 36 cm /F Do Q q 50 0 0 24 72.25 36.25 cm /F Do Q q 50 0 0 24 12.5 4.5 cm /F Do Q q 50 {} 0 24 72.9 4.9 cm /F Do Q",
+            if plant == Some(EDGES_BUG) { "0.0001" } else { "0" }
+        )),
+        stream("/Type /XObject /Subtype /Image /Width 200 /Height 96 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /RunLengthDecode]", &frame_image()),
     ])
+}
+
+/// `edges`' 200 x 96 white RGB image with a 4-pixel red frame (1.00 pt when drawn at 50 x 24 pt),
+/// run-length + hex encoded.
+fn frame_image() -> String {
+    let mut hex = String::new();
+    let literal = |hex: &mut String, bytes: &[u8]| {
+        for chunk in bytes.chunks(128) {
+            hex.push_str(&format!("{:02x}", chunk.len() - 1));
+            for b in chunk {
+                hex.push_str(&format!("{b:02x}"));
+            }
+        }
+    };
+    let mut border_row = Vec::with_capacity(200 * 3);
+    for _ in 0..200 {
+        border_row.extend_from_slice(&[255, 0, 0]);
+    }
+    let mut mid_row = Vec::with_capacity(200 * 3);
+    for x in 0..200 {
+        if x < 4 || x >= 196 {
+            mid_row.extend_from_slice(&[255, 0, 0]);
+        } else {
+            mid_row.extend_from_slice(&[255, 255, 255]);
+        }
+    }
+    for y in 0..96 {
+        literal(&mut hex, if y < 4 || y >= 92 { &border_row } else { &mid_row });
+    }
+    hex.push_str("80>");
+    hex
 }
 
 /// A black 32 x 20 image with `extra` in its dictionary.
