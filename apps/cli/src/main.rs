@@ -172,7 +172,7 @@ pub enum Command {
     Viewer(cmd::document::ViewerArgs),
     /// Set how long pages stay up in a presentation and the effect that plays into them, or clear both.
     Transition(cmd::transition::TransitionArgs),
-    /// Stamp text on pages (watermark, header, footer) with position, size, colour, opacity, rotation.
+    /// Stamp text or an image on pages (watermark, header, footer) with position, size, colour, opacity, rotation.
     #[command(visible_alias = "watermark")]
     Stamp(cmd::stamp::StampArgs),
     /// Add, edit and delete links: a URI, a page here, a named destination, another file, or a named action.

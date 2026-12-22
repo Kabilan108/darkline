@@ -1,19 +1,24 @@
 //! The editing session (reader-ops' EditDoc): page edits, highlights, text boxes (some set to fit
 //! the box they're given, their words smaller as needed), stamps and a stamp repeated on every
-//! other page in one edit, undo and redo, saved copies read back, and a crash restored from the
-//! recovery journal. The test keeps what a person expects the document to be (page by page: which
-//! page, its rotation, its highlights, text boxes and the font each is set in, and stamps) and
-//! checks the real document against it after every step, and every box set to fit against what
-//! saving writes, in its own font. Text boxes are set in Helvetica, Times or Courier, and a box's
-//! font changed again later.
+//! other page in one edit, image watermarks (on one page or every page, turned, over or behind the
+//! page's content) and Remove watermarks, undo and redo, saved copies read back, and a crash
+//! restored from the recovery journal. The test keeps what a person expects the document to be
+//! (page by page: which page, its rotation, its highlights, text boxes and the font each is set
+//! in, stamps, and the watermark images drawn in the middle of the page as it's shown) and checks
+//! the real document against it after every step, every box set to fit against what saving writes,
+//! in its own font, and that what saving writes names no image its pages don't draw. Text boxes
+//! are set in Helvetica, Times or Courier, and a box's font changed again later.
 //!
 //! --plant-bug: Undo undoes two steps. By --bug-name, `text-box-font-dropped`: changing a box's
-//! font sets it in the default font instead.
+//! font sets it in the default font instead; `image-watermark-first-page-only`: a watermark asked
+//! for on every page goes on the first only.
 
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::stamps::{self, Design, Fill, Standard};
 use reader_ops::edit::journal::{Fit, Journal};
-use reader_ops::edit::{self, EditDoc, FontSpec, Op, Pick, SaveMode, SaveOptions, StandardFont};
+use reader_ops::edit::picture::ImageData;
+use reader_ops::edit::watermarks::{self, WatermarkKind};
+use reader_ops::edit::{self, Anchor, EditDoc, FontSpec, ImageStampSpec, Op, Pick, SaveMode, SaveOptions, StandardFont, page_images};
 use reader_ops::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +31,10 @@ use crate::common;
 const BUG: &str = "double-undo";
 /// Planted in this host: a box's new font is dropped (set in the default one).
 const BUG_FONT: &str = "text-box-font-dropped";
+/// Planted in this host: a watermark asked for on every page goes on the first only.
+const BUG_WATERMARK: &str = "image-watermark-first-page-only";
+/// How far an image watermark is turned, degrees.
+const TURNS: [f64; 3] = [0.0, 45.0, 90.0];
 /// The fonts a text box is set in here: Helvetica (the default, none named), Times, Courier.
 const FONTS: [Option<StandardFont>; 3] = [None, Some(StandardFont::TimesRoman), Some(StandardFont::Courier)];
 /// The fixture's pages, told apart by their widths.
@@ -45,6 +54,9 @@ pub struct PageM {
     /// Each text box's font (`FONTS`), in the page's order.
     #[serde(default)]
     pub fonts: Vec<u8>,
+    /// Image watermarks drawn, each in the middle of the page as it's shown.
+    #[serde(default)]
+    pub images: usize,
 }
 
 /// A state undo comes back to: the pages and whether saving could still append an update.
@@ -71,6 +83,11 @@ pub enum Action {
     Stamp { page: usize },
     /// The page's latest stamp put on every other page, as one edit.
     Repeat { page: usize },
+    /// An image watermark in the middle of one page, or of every page as one edit; turned
+    /// (`TURNS`), over or behind the page's content.
+    Watermark { page: Option<usize>, turn: u8, under: bool },
+    /// Remove watermarks: the ones it finds drawn in the pages' content, as one edit.
+    Unwatermark,
     Undo,
     Redo,
     SaveCopy { incremental: bool },
@@ -91,6 +108,7 @@ pub struct Session {
     dir: PathBuf,
     bug: bool,
     font_bug: bool,
+    watermark_bug: bool,
     /// Calls so far, naming the highlights and copies they make.
     calls: usize,
 }
@@ -116,7 +134,12 @@ fn pages_of(doc: &EditDoc) -> Result<Vec<PageM>, Failure> {
         let list = annots::list(doc, i).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
         let kind = |k: &str| list.iter().filter(|a| a.subtype == k).count();
         let fonts = list.iter().filter(|a| a.subtype == "FreeText").map(|a| font_index(a.markup.as_ref())).collect();
-        out.push(PageM { w, rot: rot.rem_euclid(360), marks, boxes: kind("FreeText"), stamps: kind("Stamp"), fonts });
+        // The fixture's pages draw no images of their own: each is a watermark, counted where it
+        // shows, in the middle of the page as it's shown (turned with it).
+        let (pw, ph) = edit::PageGeom::of(doc, r).size();
+        let drawn = page_images::list(doc, i).map_err(|e| Failure::assert("list-images", e.to_string()))?;
+        let images = drawn.iter().filter(|im| ((im.rect[0] + im.rect[2]) / 2.0 - pw / 2.0).abs() < 0.5 && ((im.rect[1] + im.rect[3]) / 2.0 - ph / 2.0).abs() < 0.5).count();
+        out.push(PageM { w, rot: rot.rem_euclid(360), marks, boxes: kind("FreeText"), stamps: kind("Stamp"), fonts, images });
     }
     Ok(out)
 }
@@ -142,10 +165,40 @@ fn live_marks(doc: &EditDoc, page: usize) -> Result<usize, Failure> {
 
 /// What saving would write, opened again; and whether every text box set to fit reads back as
 /// it was, its words drawn (`/DA`) at the size that fits them.
-fn written(doc: &EditDoc) -> Result<(Vec<PageM>, Result<(), String>), Failure> {
+fn written(doc: &EditDoc) -> Result<(Vec<PageM>, Result<(), String>, Result<(), String>), Failure> {
     let bytes = doc.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).map_err(|e| Failure::assert("to-bytes", e.to_string()))?;
     let again = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).map_err(|e| Failure::assert("reopen-bytes", e.to_string()))?;
-    Ok((pages_of(&again)?, fits(doc, &again)))
+    Ok((pages_of(&again)?, fits(doc, &again), named_images_drawn(&again)))
+}
+
+/// Every image a page's resources name is one it draws: a watermark taken off the pages must not
+/// stay in the file, named and there for anyone to take out.
+fn named_images_drawn(d: &EditDoc) -> Result<(), String> {
+    for p in 0..d.page_count() {
+        let pid = d.page(p).map_err(|e| e.to_string())?;
+        let Some(res) = d.inherited(pid, b"Resources").map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()) else { continue };
+        let Some(xo) = d.dget(&res, b"XObject").and_then(|o| o.as_dict().cloned()) else { continue };
+        let drawn: std::collections::HashSet<String> = page_images::list(d, p).map_err(|e| e.to_string())?.into_iter().filter_map(|im| im.object).collect();
+        for (name, o) in xo.iter() {
+            let reader_ops::pdf::Obj::Ref(r) = o else { continue };
+            if !drawn.contains(&format!("{} {}", r.num, r.gn)) {
+                return Err(format!("page {p} names image {} ({} {}), which it doesn't draw", String::from_utf8_lossy(name), r.num, r.gn));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The watermark: a 2 x 1 PNG, red and blue, so it's wider than tall and its turn shows.
+fn logo() -> Result<ImageData, Failure> {
+    let mut bytes = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut bytes, 2, 1);
+        e.set_color(png::ColorType::Rgb);
+        let mut w = e.write_header().map_err(|e| Failure::assert("png", e.to_string()))?;
+        w.write_image_data(&[255, 0, 0, 0, 0, 255]).map_err(|e| Failure::assert("png", e.to_string()))?;
+    }
+    Ok(ImageData { name: "logo.png".into(), bytes: Arc::new(bytes) })
 }
 
 fn fits(doc: &EditDoc, again: &EditDoc) -> Result<(), String> {
@@ -244,6 +297,7 @@ pub enum Reply {
     Replayed(usize),
     NoHighlight,
     NoStamp,
+    NoWatermark,
 }
 
 /// The session as a reader sees it: the live highlights page by page, the document saving would
@@ -254,9 +308,16 @@ pub struct Shown {
     pub written: Vec<PageM>,
     /// Every text box set to fit reads back as it was, drawn at the size that fits it.
     pub fits: Result<(), String>,
+    /// What saving writes names only images its pages draw.
+    #[serde(default = "drawn_ok")]
+    pub named: Result<(), String>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub history: usize,
+}
+
+fn drawn_ok() -> Result<(), String> {
+    Ok(())
 }
 
 pub struct SessionHost;
@@ -272,7 +333,8 @@ impl Host for SessionHost {
         let file = dir.join("doc.pdf");
         std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
         let doc = open_file(&file)?;
-        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), font_bug: ctx.bug.as_deref() == Some(BUG_FONT), calls: 0 })
+        let bug = |name: &str| ctx.bug.as_deref() == Some(name);
+        Ok(Session { doc, dir, bug: bug(BUG), font_bug: bug(BUG_FONT), watermark_bug: bug(BUG_WATERMARK), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -355,6 +417,29 @@ impl Host for SessionHost {
                     return Err(Failure::assert("repeat-result", "no copies listed"));
                 }
             }
+            Action::Watermark { page, turn, under } => {
+                let mut pages: Vec<usize> = match page {
+                    Some(p) => vec![p],
+                    None => (0..app.doc.page_count()).collect(),
+                };
+                if app.watermark_bug {
+                    pages.truncate(1);
+                }
+                // As the Watermark dialog makes one: half the page, light, in its middle.
+                let spec = ImageStampSpec { scale: 0.5, opacity: 0.25, rotate: TURNS[turn as usize], anchor: Anchor::Center, margin: 28.0, offset: (0.0, 0.0), origin: None, under, ocg: None, artifact_subtype: Some("Watermark".into()) };
+                let made = app.doc.apply(Op::StampImage { pages: pages.clone(), image: logo()?, spec }).map_err(|e| Failure::assert("watermark", e.to_string()))?;
+                let reader_ops::edit::OpResult::Boxes(boxes) = made else { return Err(Failure::assert("watermark-result", "no boxes")) };
+                tear_host::expect_eq!("watermark-boxes", boxes.len(), pages.len());
+            }
+            Action::Unwatermark => {
+                let found = watermarks::scan_watermarks(&app.doc, &reader_core::CancelToken::new()).map_err(|e| Failure::assert("scan-watermarks", e.to_string()))?;
+                // What the pages' content draws, not the stamp annotations (`Stamp`).
+                let ids: Vec<String> = found.into_iter().filter(|w| matches!(w.kind, WatermarkKind::MarkedContent | WatermarkKind::RepeatedArtwork)).map(|w| w.id).collect();
+                if ids.is_empty() {
+                    return Ok(Reply::NoWatermark);
+                }
+                app.doc.apply(Op::RemoveWatermarks { ids }).map_err(|e| Failure::assert("remove-watermarks", e.to_string()))?;
+            }
             Action::Undo => {
                 if app.bug && app.doc.can_undo() {
                     let _ = app.doc.undo_many(2);
@@ -397,8 +482,8 @@ impl Host for SessionHost {
     fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
         let shown = (|| {
             let marks = (0..app.doc.page_count()).map(|i| live_marks(&app.doc, i)).collect::<Result<_, _>>()?;
-            let (written, fits) = written(&app.doc)?;
-            Ok(Shown { marks, written, fits, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
+            let (written, fits, named) = written(&app.doc)?;
+            Ok(Shown { marks, written, fits, named, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
         })();
         Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
     }
@@ -417,7 +502,7 @@ impl Test for EditingTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "editing".into(),
-            description: Some("The editing session: pages, highlights, text boxes set to fit and in their fonts, stamps repeated on every page, undo/redo, saves and journal recovery".into()),
+            description: Some("The editing session: pages, highlights, text boxes set to fit and in their fonts, stamps repeated on every page, image watermarks and their removal, undo/redo, saves and journal recovery".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -450,6 +535,7 @@ impl Test for EditingTest {
                 c.push(Choice::exact(Action::Refont { page: i, font: (now + 1 + (w.seed % 2) as u8) % FONTS.len() as u8 }).weight(2));
             }
             c.push(Choice::exact(Action::Stamp { page: i }));
+            c.push(Choice::exact(Action::Watermark { page: Some(i), turn: ((w.seed + i as u64) % TURNS.len() as u64) as u8, under: (w.seed + i as u64) % 2 == 0 }));
             if p.stamps > 0 && n > 1 {
                 c.push(Choice::exact(Action::Repeat { page: i }));
             }
@@ -466,6 +552,10 @@ impl Test for EditingTest {
         }
         if !s.redo.is_empty() {
             c.push(Choice::exact(Action::Redo).weight(3));
+        }
+        c.push(Choice::exact(Action::Watermark { page: None, turn: (w.seed % TURNS.len() as u64) as u8, under: w.seed % 3 == 0 }).weight(2));
+        if s.pages.iter().any(|p| p.images > 0) {
+            c.push(Choice::exact(Action::Unwatermark).weight(2));
         }
         c.push(Choice::exact(Action::SaveCopy { incremental: true }).weight(2));
         c.push(Choice::exact(Action::SaveCopy { incremental: false }).weight(2));
@@ -502,6 +592,13 @@ impl Test for EditingTest {
             Action::Refont { page, font } => s.pages[*page].fonts[0] = *font,
             Action::Stamp { page } => s.pages[*page].stamps += 1,
             Action::Repeat { page } => s.pages.iter_mut().enumerate().filter(|(i, _)| i != page).for_each(|(_, p)| p.stamps += 1),
+            Action::Watermark { page: Some(page), .. } => s.pages[*page].images += 1,
+            Action::Watermark { page: None, .. } => s.pages.iter_mut().for_each(|p| p.images += 1),
+            // Taking content out removes data: an appended update would keep it.
+            Action::Unwatermark => {
+                s.pages.iter_mut().for_each(|p| p.images = 0);
+                s.rewrite = true;
+            }
             Action::Unmark { page } => {
                 s.pages[*page].marks -= 1;
                 // Deleting an annotation removes data: an appended update would keep it.
@@ -540,6 +637,7 @@ impl Test for EditingTest {
         match (sent.decode::<Action>()?, reply) {
             (Action::Unmark { page }, Reply::NoHighlight) => Err(Failure::assert("unmark-finds-highlight", format!("page {page} shows no highlight"))),
             (Action::Repeat { page }, Reply::NoStamp) => Err(Failure::assert("repeat-finds-stamp", format!("page {page} shows no stamp"))),
+            (Action::Unwatermark, Reply::NoWatermark) => Err(Failure::assert("remove-finds-watermark", "Remove watermarks found none drawn")),
             (Action::SaveCopy { incremental }, Reply::Saved { mode, pages }) => {
                 expect_eq!("save-mode", mode, if incremental { "incremental" } else { "rewrite" });
                 if incremental {
@@ -572,6 +670,7 @@ impl Test for EditingTest {
         expect_eq!("live-highlights", shown.marks, expected);
         expect_eq!("written-document", shown.written, s.pages);
         shown.fits.map_err(|e| Failure::assert("text-boxes-fit", e))?;
+        shown.named.map_err(|e| Failure::assert("named-images-drawn", e))?;
         expect_eq!("history", shown.history, s.undo.len());
         expect_eq!("can-undo", shown.can_undo, !s.undo.is_empty());
         expect_eq!("can-redo", shown.can_redo, !s.redo.is_empty());

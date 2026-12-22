@@ -2,7 +2,7 @@
 //! stands. The text is set upright in the page's own coordinates, so `runs` must not call it
 //! turned, `edit-text` must change it (shorter, longer, or in a font the run lacks), and the page
 //! must draw it where it was and the way up its turn puts it. Text a producer turned itself (a 45°
-//! watermark) stays blocked.
+//! watermark) stays blocked. And a watermark removed takes its image out of the file with it.
 
 use crate::common::*;
 use std::path::Path;
@@ -143,4 +143,22 @@ fn text_on_a_page_stored_turned_is_edited_where_it_stands() {
             assert!(allowed.iter().any(|a| within(*a, b)), "{deg}°: the render changed at {b:?}, outside the edited lines {allowed:?}");
         }
     }
+}
+/// Removing a marked watermark took its drawing off the pages and left the image itself in the
+/// saved file, named by the pages' resources, for anyone to take out.
+#[test]
+fn a_removed_image_watermark_leaves_no_image_in_the_file() {
+    let d = tmp("watermark-image");
+    let base = page_pdf(&d, "BT /F1 18 Tf 72 700 Td (Body) Tj ET");
+    let logo = d.join("logo.png");
+    let mut e = png::Encoder::new(std::fs::File::create(&logo).unwrap(), 2, 1);
+    e.set_color(png::ColorType::Rgb);
+    e.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
+    let (marked, clean) = (d.join("marked.pdf"), d.join("clean.pdf"));
+    ok(&["stamp", s(&base), "--watermark-image", s(&logo), "--rotate", "45", "-o", s(&marked)]);
+    let images = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap()).matches("/Subtype/Image").count();
+    assert_eq!(images(&marked), 1);
+    ok(&["watermarks", s(&marked), "--remove", "all", "-o", s(&clean)]);
+    assert_eq!(images(&clean), 0, "the removed watermark's image is still in the file");
+    assert!(ok(&["text", s(&clean)]).contains("Body"));
 }

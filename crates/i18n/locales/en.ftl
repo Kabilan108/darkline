@@ -957,6 +957,14 @@ stamp-on-pages = { $count ->
 stamp-start-invalid = Start at takes a whole number.
 stamp-digits-invalid = Digits takes 1 to 12.
 stamp-text-needed = Type the stamp’s text.
+# What a watermark is made of (a segmented control: Text or Image), and for an image the file dialog's title.
+stamp-source = Watermark from
+stamp-image-title = Choose an image
+stamp-image-needed = Choose an image first.
+# How far an image watermark is turned, in degrees (a slider).
+stamp-rotation = Rotation
+# A checkbox: the image is drawn beneath the page's text and pictures, not over them.
+stamp-behind = Behind the page’s content
 ## Signing, redaction and Edit Text.
 
 # Button that empties a drawing or a set of marks.

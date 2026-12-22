@@ -1,5 +1,5 @@
-//! Stamps (a watermark across the page, or a stamp at an edge), page or Bates numbers, and
-//! 6-slot running headers and footers, in a rune-kit `Dialog` with a live preview of the page
+//! Stamps (a watermark across the page, or a stamp at an edge; text or an image), page or Bates
+//! numbers, and 6-slot running headers and footers, in a rune-kit `Dialog` with a live preview of the page
 //! they'd change: the edit applied to a copy of the document (cheap: the copy shares the file)
 //! and the page drawn small on a worker that always takes the newest request, so dragging a
 //! slider or typing never waits for a render. Applying is one `Op`, undone like any edit.
@@ -9,13 +9,15 @@ use crate::chrome::{self, Countdown};
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_i18n::{Msg, msg, t};
 use reader_ops::edit::{
-    Anchor, EditDoc, FontSpec, HeaderFooterSlot, HeaderFooterSpec, Numbering, Op, StampFont, StampSpec, StandardFont, number_labels, stamp_labels, unknown_macro,
+    Anchor, EditDoc, FontSpec, HeaderFooterSlot, HeaderFooterSpec, ImageStampSpec, Numbering, Op, StampFont, StampSpec, StandardFont, number_labels, stamp_labels, unknown_macro,
 };
+use reader_ops::edit::picture::{self, ImageData};
 use rune::time::Instant;
 use rune::{Color, El, FileDialogOptions, Pixels, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, Slider, TextInput,
 };
+use rune_theme_opencode::icons as ic;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -32,6 +34,17 @@ pub struct State {
     pub open: Option<Kind>,
     pub text: TextEdit,
     pub watermark: bool,
+    /// Made from `image` rather than `text`.
+    pub from_image: bool,
+    pub image: Option<ImageData>,
+    /// Why the file chosen last can't be used; it stays until another is chosen.
+    pub image_error: Option<String>,
+    /// The image's share of the page (`ImageStampSpec::scale`).
+    pub image_scale: f32,
+    /// Degrees counter-clockwise.
+    pub image_rotate: f32,
+    /// Beneath the pages' own content.
+    pub image_under: bool,
     /// 0..9, top-left to bottom-right.
     pub anchor: usize,
     pub size: f32,
@@ -74,6 +87,12 @@ impl Default for State {
             open: None,
             text: TextEdit::new("CONFIDENTIAL"),
             watermark: true,
+            from_image: false,
+            image: None,
+            image_error: None,
+            image_scale: 0.5,
+            image_rotate: 0.0,
+            image_under: false,
             anchor: 2,
             size: 72.0,
             color: 5,
@@ -106,11 +125,19 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// The look each of the Watermark dialog's styles starts with.
+    fn style_defaults(&mut self) {
+        (self.size, self.opacity, self.color, self.image_scale) = if self.watermark { (72.0, 0.25, 5, 0.5) } else { (36.0, 0.6, 4, 0.2) };
+    }
+}
+
 /// A preview's pixels (width, height, RGBA), or why it couldn't be drawn.
 type Rendered = Result<(u32, u32, Vec<u8>), String>;
 
 enum JobOp {
     Stamp { items: Vec<(usize, String)>, spec: StampSpec },
+    StampImage { pages: Vec<usize>, image: ImageData, spec: ImageStampSpec },
     HeaderFooter { spec: HeaderFooterSpec },
 }
 
@@ -159,6 +186,9 @@ fn formats() -> [(String, String); 4] {
 }
 /// The preview's box, in points.
 const PREVIEW: [f32; 2] = [232.0, 300.0];
+/// The most pixels a side the preview draws a stamp's image from: `PREVIEW` on a 2x screen, and to
+/// spare.
+const PREVIEW_IMAGE: f64 = 800.0;
 /// The point unit beside the From edge field.
 const PT: &str = "pt";
 
@@ -186,8 +216,8 @@ pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
         // Each opens with its own defaults for what they share.
         match kind {
             Kind::Stamp => {
-                (st.size, st.opacity) = if st.watermark { (72.0, 0.25) } else { (36.0, 0.6) };
-                st.color = if st.watermark { 5 } else { 4 };
+                st.style_defaults();
+                (st.image_rotate, st.image_under, st.image_error) = (0.0, false, None);
             }
             Kind::Number => {
                 st.size = 10.0;
@@ -212,6 +242,9 @@ pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
     // The words come selected in their field, so typing replaces them (the default
     // "CONFIDENTIAL", or the last ones used) rather than adding to them.
     match kind {
+        // Made from an image: on its size, where Return applies it (the style's segments take
+        // Return themselves), or on Choose file… while there's none.
+        Kind::Stamp if st.from_image => tx.focus_when_shown(if st.image.is_some() { "stamp-image-size" } else { "stamp-choose" }, false),
         Kind::Stamp => {
             let n = st.text.text.len();
             st.text.set_selection(0, n);
@@ -241,8 +274,19 @@ fn close(s: &mut App) {
 /// The preview worker: renders the newest job, dropping the ones it hasn't started.
 fn worker() -> (crate::background::Lane<Job>, Receiver<(u64, Rendered)>) {
     let (out, rx) = channel();
-    let jobs = crate::background::Lane::latest("stamp-preview", move |job: Job| {
+    // The image last drawn, and its small copy.
+    let mut small: Option<(Arc<Vec<u8>>, ImageData)> = None;
+    let jobs = crate::background::Lane::latest("stamp-preview", move |mut job: Job| {
         reader_core::memtag::set(reader_core::memtag::Tag::Edit);
+        if let JobOp::StampImage { image, .. } = &mut job.op {
+            if small.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &image.bytes)) {
+                // One that can't be made is drawn from the image itself, which says why.
+                small = picture::preview_copy(image, PREVIEW_IMAGE).ok().map(|c| (image.bytes.clone(), c));
+            }
+            if let Some((_, c)) = &small {
+                *image = c.clone();
+            }
+        }
         let id = job.job;
         if out.send((id, render(job))).is_err() {
             return false;
@@ -259,6 +303,9 @@ fn render(job: Job) -> Rendered {
     match op {
         JobOp::Stamp { items, spec } if !items.is_empty() => {
             d.apply(Op::Stamp { items, spec }).map_err(|e| e.to_string())?;
+        }
+        JobOp::StampImage { pages, image, spec } => {
+            d.apply(Op::StampImage { pages, image, spec }).map_err(|e| e.to_string())?;
         }
         JobOp::HeaderFooter { spec } if !spec.slots.is_empty() => {
             d.apply(Op::HeaderFooter { spec }).map_err(|e| e.to_string())?;
@@ -328,6 +375,26 @@ fn spec(s: &App) -> StampSpec {
         Some(Kind::Stamp) if st.watermark => stamp_spec(StampFont::HelveticaBold, st.size as f64, color, st.opacity as f64, 45.0, Anchor::Center, 28.0, Some("Watermark".into())),
         Some(Kind::Stamp) => stamp_spec(StampFont::HelveticaBold, st.size as f64, color, st.opacity as f64, 0.0, ANCHORS[st.anchor].0, 28.0, None),
         None => stamp_spec(StampFont::HelveticaBold, st.size as f64, color, st.opacity as f64, 0.0, ANCHORS[st.anchor].0, 28.0, None),
+    }
+}
+
+/// Whether the dialog stamps an image, not text.
+fn stamps_image(st: &State) -> bool {
+    st.open == Some(Kind::Stamp) && st.from_image
+}
+
+fn image_spec(st: &State) -> ImageStampSpec {
+    ImageStampSpec {
+        scale: st.image_scale as f64,
+        opacity: st.opacity as f64,
+        rotate: st.image_rotate as f64,
+        anchor: if st.watermark { Anchor::Center } else { ANCHORS[st.anchor].0 },
+        margin: 28.0,
+        offset: (0.0, 0.0),
+        origin: None,
+        under: st.image_under,
+        ocg: None,
+        artifact_subtype: st.watermark.then(|| "Watermark".into()),
     }
 }
 
@@ -475,6 +542,16 @@ fn items(s: &App) -> Result<Vec<(usize, String)>, String> {
     }
 }
 
+/// Why nothing can go on the pages yet.
+fn problem(s: &App) -> Option<String> {
+    let st = &s.edit.st;
+    match st.open {
+        Some(Kind::HeaderFooter) => hf_problem(s),
+        _ if stamps_image(st) => st.image.is_none().then(|| t::stamp_image_needed().to_string()),
+        _ => items(s).err(),
+    }
+}
+
 /// Ask for a new preview of the page in view (or the first page the edit goes on).
 fn refresh(s: &mut App) {
     let pages = targets(s);
@@ -489,6 +566,11 @@ fn refresh(s: &mut App) {
             spec.pages = Some(vec![page]);
             JobOp::HeaderFooter { spec }
         }
+        _ if stamps_image(&s.edit.st) => match s.edit.st.image.clone() {
+            Some(image) => JobOp::StampImage { pages: vec![page], image, spec: image_spec(&s.edit.st) },
+            // The page as it is, until there's an image.
+            None => JobOp::Stamp { items: Vec::new(), spec: spec(s) },
+        },
         _ => {
             let items: Vec<(usize, String)> = items(s).unwrap_or_default().into_iter().filter(|(p, _)| *p == page).collect();
             JobOp::Stamp { items, spec: spec(s) }
@@ -563,6 +645,16 @@ fn poll_hf_done(s: &mut App) -> bool {
 fn apply(s: &mut App) {
     if s.edit.st.open == Some(Kind::HeaderFooter) {
         apply_header_footer(s);
+        return;
+    }
+    if stamps_image(&s.edit.st) {
+        let Some(image) = s.edit.st.image.clone() else {
+            s.edit.st.pressed = true;
+            return;
+        };
+        let (pages, spec) = (targets(s), image_spec(&s.edit.st));
+        close(s);
+        super::apply(s, Op::StampImage { pages, image, spec });
         return;
     }
     let Ok(items) = items(s) else {
@@ -929,6 +1021,34 @@ fn choose_font(_s: &mut App, tx: &mut Tx) {
     });
 }
 
+/// The file a stamp's image comes from.
+fn choose_image(_s: &mut App, tx: &mut Tx) {
+    let options = FileDialogOptions { title: t::stamp_image_title().into(), ..Default::default() }.filter(t::images_filter(), &super::picture::KINDS);
+    crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
+        let Some(path) = paths.first() else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let bytes = crate::files::read(path);
+        crate::files::release(path);
+        match bytes {
+            Ok(b) => use_image(s, name, b),
+            Err(e) => s.edit.st.image_error = Some(t::stamps_cant_use(name, e)),
+        }
+    });
+}
+
+/// Stamp image file `bytes`, named `name`; one that can't be read leaves the last one there.
+fn use_image(s: &mut App, name: String, bytes: Vec<u8>) {
+    if let Err(e) = picture::natural_size(&name, &bytes) {
+        // Its message alone (no code), without the name it starts with: ours says that already.
+        let why = e.message.strip_prefix(&format!("{name}: ")).unwrap_or(&e.message).to_string();
+        s.edit.st.image_error = Some(t::stamps_cant_use(name, why));
+        return;
+    }
+    let st = &mut s.edit.st;
+    (st.image, st.image_error) = (Some(ImageData { name, bytes: Arc::new(bytes) }), None);
+    refresh(s);
+}
+
 fn swatches(s: &App, k: &Kit) -> El {
     row().gap(6.0).role("radiogroup").label(t::colour()).children((0..super::markup::COLORS.len()).map(|i| {
         let on = i == s.edit.st.color;
@@ -953,9 +1073,10 @@ fn swatches(s: &App, k: &Kit) -> El {
     }))
 }
 
-/// A labelled slider with its value shown beside the label; fractions step by 5%, the rest by 1.
+/// A labelled slider with its value shown beside the label; fractions step by 5%, a turn by 5
+/// degrees (45 and 90 are easy to land on), the rest by 1.
 fn slider(key: &str, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, shown: String, set: fn(&mut App, f32), k: &Kit) -> El {
-    let step = if *range.end() <= 1.0 { 0.05 } else { 1.0 };
+    let step = if *range.end() <= 1.0 { 0.05 } else if *range.end() >= 180.0 { 5.0 } else { 1.0 };
     let head = row().w_full().justify_between().child(text(label.to_string()).font(k.ty.ui_medium).color(k.c.text_base)).child(text(shown.clone()).font(k.ty.ui).color(k.c.text_muted).dir(rune::Direction::Auto));
     let s = Slider::new(key, value)
         .range(range)
@@ -969,7 +1090,7 @@ fn slider(key: &str, label: &str, value: f32, range: std::ops::RangeInclusive<f3
             refresh(s);
         })
         .build(k);
-    col().w_full().gap(6.0).child(head).child(s)
+    col().key(format!("{key}-field")).w_full().gap(6.0).child(head).child(s)
 }
 
 fn input(edit: &TextEdit, key: &str, label: &str, pick: fn(&mut App) -> &mut TextEdit, invalid: bool, k: &Kit) -> El {
@@ -1034,24 +1155,60 @@ fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 let st = &mut s.edit.st;
                 if st.watermark != (i == 0) {
                     st.watermark = i == 0;
-                    (st.size, st.opacity, st.color) = if st.watermark { (72.0, 0.25, 5) } else { (36.0, 0.6, 4) };
+                    st.style_defaults();
                 }
                 refresh(s);
             });
             c = c.child(style.build(k).key("stamp-style"));
-            c = c.child(
-                col()
-                    .w_full()
-                    .gap(6.0)
-                    .child(Field::new().label(t::stamp_text()).control(input(&st.text, "stamp-text", t::stamp_text(), |s| &mut s.edit.st.text, st.text.text.trim().is_empty(), k)).build(k))
-                    .child(text(t::stamp_text_help("{page}", "{pages}", "{file}")).font(k.ty.small).color(k.c.text_muted).wrap().w_full()),
-            );
-            if !st.watermark {
-                c = c.child(Field::new().label(t::stamp_position()).control(grid(s, k)).build(k));
+            let source = SegmentedControl::new(&[t::stamps_text(), t::stamps_image()], Some(st.from_image as usize)).width(Some(296.0)).label(t::stamp_source()).segment_key(0, "stamp-source-text").segment_key(1, "stamp-source-image").on_pick(|s: &mut App, i, tx: &mut Tx| {
+                s.edit.st.from_image = i == 1;
+                s.edit.st.pressed = false;
+                if i == 0 {
+                    tx.focus_when_shown("stamp-text", false);
+                }
+                refresh(s);
+            });
+            c = c.child(source.build(k).key("stamp-source"));
+            if st.from_image {
+                let choose = Button::new(t::stamps_choose_file()).variant(ButtonVariant::Outline).icon(&ic::FOLDER).on_press(choose_image);
+                let mut file = row().w_full().gap(8.0).center_y().child(choose.build(k).key("stamp-choose"));
+                if let Some(image) = &st.image {
+                    file = file.child(text(image.name.clone()).key("stamp-image-name").font(k.ty.ui).color(k.c.text_muted).truncate_middle().grow(1.0).shrink().min_w(0.0));
+                }
+                let mut picker = col().key("stamp-from-image").w_full().gap(6.0).child(file);
+                if let Some(e) = &st.image_error {
+                    picker = picker.child(chrome::inline_error("stamp-image-error", e.clone(), k).w_full());
+                }
+                c = c.child(picker);
+            } else {
+                c = c.child(
+                    col()
+                        .key("stamp-from-text")
+                        .w_full()
+                        .gap(6.0)
+                        .child(Field::new().label(t::stamp_text()).control(input(&st.text, "stamp-text", t::stamp_text(), |s| &mut s.edit.st.text, st.text.text.trim().is_empty(), k)).build(k))
+                        .child(text(t::stamp_text_help("{page}", "{pages}", "{file}")).font(k.ty.small).color(k.c.text_muted).wrap().w_full()),
+                );
             }
-            c = c.child(Field::new().label(t::colour()).control(swatches(s, k)).build(k));
-            c = c.child(slider("stamp-size", t::stamp_size(), st.size, 12.0..=144.0, format!("{:.0} pt", st.size), |s, v| s.edit.st.size = v, k));
+            if !st.watermark {
+                c = c.child(Field::new().label(t::stamp_position()).control(grid(s, k)).build(k).key("stamp-place"));
+            }
+            if st.from_image {
+                c = c.child(slider("stamp-image-size", t::stamp_size(), st.image_scale, 0.05..=1.0, t::zoom_percent(format_args!("{:.0}", st.image_scale * 100.0)), |s, v| s.edit.st.image_scale = v, k));
+                // Adding 0 makes -0 (a drag back to the middle) read 0.
+                c = c.child(slider("stamp-image-rotation", t::stamp_rotation(), st.image_rotate, -180.0..=180.0, format!("{:.0}°", st.image_rotate + 0.0), |s, v| s.edit.st.image_rotate = v, k));
+            } else {
+                c = c.child(Field::new().label(t::colour()).control(swatches(s, k)).build(k).key("stamp-colour"));
+                c = c.child(slider("stamp-size", t::stamp_size(), st.size, 12.0..=144.0, format!("{:.0} pt", st.size), |s, v| s.edit.st.size = v, k));
+            }
             c = c.child(slider("stamp-opacity", t::stamp_opacity(), st.opacity, 0.1..=1.0, t::zoom_percent(format_args!("{:.0}", st.opacity * 100.0)), |s, v| s.edit.st.opacity = v, k));
+            if st.from_image {
+                let behind = Checkbox::new(st.image_under).label(t::stamp_behind()).on_toggle(|s: &mut App| {
+                    s.edit.st.image_under = !s.edit.st.image_under;
+                    refresh(s);
+                });
+                c = c.child(behind.build(k).key("stamp-behind"));
+            }
         }
     }
     // Which pages, when two or more are selected in the sidebar or the grid.
@@ -1091,7 +1248,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         Kind::Stamp => (t::stamp_title(), t::stamp_about(), t::stamp_add()),
     };
     let n = targets(s).len();
-    let why = if kind == Kind::HeaderFooter { hf_problem(s) } else { items(s).err() };
+    let why = problem(s);
     let mut foot = row().w_full().padding(16.0).gap(8.0).center_y();
     // What's missing reads in full ink once OK was pressed without it.
     let pressed = why.is_some() && s.edit.st.pressed;

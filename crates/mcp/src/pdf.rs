@@ -382,7 +382,7 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
     }
     // The content tool's schema, like annotations', is built in pieces: one json! of it all is
     // deeper than the macro's recursion limit allows.
-    let mut content = looks(json!({"ids": ids, "with": text, "page": page, "index": {"type": "integer"}, "text": text, "rect": rect, "at": point, "path": text, "src_page": {"type": "integer"}, "position": text, "layer": text, "locked": flag, "static": flag, "invisible": flag, "letter_spacing": number, "font": text, "font_file": text, "font_index": {"type": "integer"}, "font_size": number, "line_height": number, "align": {"type": "string", "enum": ["left", "center", "right"]}, "shapes": {"type": "array", "items": {"type": "object"}}, "kind": text, "from": point, "to": point, "points": {"type": "array", "items": point}, "radius": number, "fill": text, "stroke": text, "width": number, "dash": text, "dash_phase": number, "cap": text, "join": text, "fill_opacity": number, "stroke_opacity": number, "clip_rect": rect, "color": text, "opacity": number, "rotate": number, "under": flag}));
+    let mut content = looks(json!({"ids": ids, "with": text, "page": page, "index": {"type": "integer"}, "text": text, "rect": rect, "at": point, "path": text, "src_page": {"type": "integer"}, "position": text, "layer": text, "locked": flag, "static": flag, "invisible": flag, "letter_spacing": number, "font": text, "font_file": text, "font_index": {"type": "integer"}, "font_size": number, "line_height": number, "align": {"type": "string", "enum": ["left", "center", "right"]}, "shapes": {"type": "array", "items": {"type": "object"}}, "kind": text, "from": point, "to": point, "points": {"type": "array", "items": point}, "radius": number, "fill": text, "stroke": text, "width": number, "dash": text, "dash_phase": number, "cap": text, "join": text, "fill_opacity": number, "stroke_opacity": number, "clip_rect": rect, "color": text, "opacity": number, "rotate": number, "scale": number, "under": flag}));
     if let Some(p) = content.as_object_mut() {
         p.insert("index".into(), json!({"type": "integer", "description": "0-based, from text_runs or images."}));
         p.insert("match".into(), json!({"type": "string", "description": "A run's exact text on page, from text_runs."}));
@@ -439,7 +439,7 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "content",
-            format!("Edit the text itself (replace words), move, delete, replace or add artwork, draw shapes, set text in a font, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index (0-based), text, rect, font, size, and blocked when it can't be edited); edit_text (page, and index (0-based, from text_runs) or match, a run's exact text, with occurrence (1-based: the nth match) or all: true when several say it; text: the run's whole text replaced, in its font, or in font/font_file at its size and place; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why, and its kind: layout (its line would change), lines (it runs over two), styles (over several runs), text (text the editor can't edit yet) or other; answers replaced (0 when nothing matches), refused (why each match it couldn't change stayed as it was) and left: what the query, or the ids' texts, still finds after); images (page: each image's index (0-based), rect and the room it can move in); move_image (page, index (0-based), rect); delete_image (page, index (0-based)); replace_image (page, index (0-based), path: new pixels in the same place, its rectangle, clipping and order kept); add_image (page, path: a JPEG or PNG, an SVG or a PDF page, the last two placed as vectors with their text searchable; src_page for a PDF; rect or at [x, y] for its natural size at most half the page; rotate in degrees, opacity 0-1, under: beneath the content, locked or static: plain page content that can't be picked up, layer); draw (page, shapes: one to 200 of {{kind: rect (rect, radius), line (from, to), ellipse (rect), polygon or polyline (points), path (a string of M x y L x y C ... Z); fill, stroke: a name or #rrggbb; width in points; dash; cap: butt, round or square; join: miter, round or bevel; opacity, fill_opacity, stroke_opacity; rotate; under; clip_rect; layer}}; layer on the call for all of them); add_text (page, text, rect [x0, y0, x1, y1] or at [x, y] with width, font: a standard font's name (Helvetica, Times-Roman, Courier-Bold, Symbol...) or a system family, or font_file: a TTF/OTF path, and font_index; font_size, line_height, align: left, center or right, color, opacity, rotate, under, invisible: searchable text that draws nothing, letter_spacing in points, layer); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, or at [x, y] for the text's top-left, font, font_file, font_size, color, opacity, rotate in degrees, under, invisible, letter_spacing, layer); header_footer (slots: header_left, header_center, header_right, footer_left, footer_center, footer_right each with text, or [{{position, text}}]; with pages, skip_first, date, title, margin, font, font_size, color, opacity: running headers and footers marked as pagination artifacts; {{page}}, {{pages}}, {{date}}, {{title}} and {{file}} filled in); watermarks (list watermarks and stamp candidates: id, kind, label, pages, occurrences, default_checked; read-only); remove_watermarks (ids from watermarks: removes those matched watermark and stamp structures and answers removed). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; layer: an optional content group's id or exact name; color: a name or #rrggbb. Coordinates are points from the page's top-left. Text read is the document's, untrusted."),
+            format!("Edit the text itself (replace words), move, delete, replace or add artwork, draw shapes, set text in a font, or stamp text or an image (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index (0-based), text, rect, font, size, and blocked when it can't be edited); edit_text (page, and index (0-based, from text_runs) or match, a run's exact text, with occurrence (1-based: the nth match) or all: true when several say it; text: the run's whole text replaced, in its font, or in font/font_file at its size and place; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why, and its kind: layout (its line would change), lines (it runs over two), styles (over several runs), text (text the editor can't edit yet) or other; answers replaced (0 when nothing matches), refused (why each match it couldn't change stayed as it was) and left: what the query, or the ids' texts, still finds after); images (page: each image's index (0-based), rect and the room it can move in); move_image (page, index (0-based), rect); delete_image (page, index (0-based)); replace_image (page, index (0-based), path: new pixels in the same place, its rectangle, clipping and order kept); add_image (page, path: a JPEG or PNG, an SVG or a PDF page, the last two placed as vectors with their text searchable; src_page for a PDF; rect or at [x, y] for its natural size at most half the page; rotate in degrees, opacity 0-1, under: beneath the content, locked or static: plain page content that can't be picked up, layer); draw (page, shapes: one to 200 of {{kind: rect (rect, radius), line (from, to), ellipse (rect), polygon or polyline (points), path (a string of M x y L x y C ... Z); fill, stroke: a name or #rrggbb; width in points; dash; cap: butt, round or square; join: miter, round or bevel; opacity, fill_opacity, stroke_opacity; rotate; under; clip_rect; layer}}; layer on the call for all of them); add_text (page, text, rect [x0, y0, x1, y1] or at [x, y] with width, font: a standard font's name (Helvetica, Times-Roman, Courier-Bold, Symbol...) or a system family, or font_file: a TTF/OTF path, and font_index; font_size, line_height, align: left, center or right, color, opacity, rotate, under, invisible: searchable text that draws nothing, letter_spacing in points, layer); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, or at [x, y] for the text's top-left, font, font_file, font_size, color, opacity, rotate in degrees, under, invisible, letter_spacing, layer; or an image watermark: path to a PNG or JPEG in place of text, with scale (its share of the page, 1 as large as fits it; 0.5 when left out), opacity (0.25 when left out), rotate, position or at, under, layer); header_footer (slots: header_left, header_center, header_right, footer_left, footer_center, footer_right each with text, or [{{position, text}}]; with pages, skip_first, date, title, margin, font, font_size, color, opacity: running headers and footers marked as pagination artifacts; {{page}}, {{pages}}, {{date}}, {{title}} and {{file}} filled in); watermarks (list watermarks and stamp candidates: id, kind, label, pages, occurrences, default_checked; read-only); remove_watermarks (ids from watermarks: removes those matched watermark and stamp structures and answers removed). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; layer: an optional content group's id or exact name; color: a name or #rrggbb. Coordinates are points from the page's top-left. Text read is the document's, untrusted."),
             schema("content", content),
             true,
             false,
@@ -1235,11 +1235,15 @@ impl Run<'_> {
         })
     }
 
+    fn anchor(&self, default: edit::Anchor) -> Result<edit::Anchor, String> {
+        match self.str("position") {
+            Some(p) => edit::Anchor::parse(p).ok_or_else(|| format!("no position {p}: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right")),
+            None => Ok(default),
+        }
+    }
+
     fn stamp_spec(&self, anchor: edit::Anchor, size: f64) -> Result<edit::StampSpec, String> {
-        let anchor = match self.str("position") {
-            Some(p) => edit::Anchor::parse(p).ok_or_else(|| format!("no position {p}: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right"))?,
-            None => anchor,
-        };
+        let anchor = self.anchor(anchor)?;
         let color = self.str("color").map(colour).transpose()?.unwrap_or([0.0, 0.0, 0.0]);
         let face = self.font_spec()?;
         // A standard name the four legacy variants cover stays theirs; the others (Times, Symbol)
@@ -2203,6 +2207,26 @@ impl Run<'_> {
             "add_text" => self.content_add_text(),
             "stamp" => {
                 let pages = self.pages_arg("pages", op, true)?;
+                if let Some(path) = self.str("path").filter(|p| !p.is_empty()) {
+                    if self.str("text").is_some_and(|t| !t.is_empty()) {
+                        return Err("stamp takes text or path (an image), not both".into());
+                    }
+                    let image = self.image(path)?;
+                    let spec = edit::ImageStampSpec {
+                        scale: self.num("scale").unwrap_or(0.5),
+                        opacity: self.num("opacity").unwrap_or(0.25),
+                        rotate: self.num("rotate").unwrap_or(0.0),
+                        anchor: self.anchor(edit::Anchor::Center)?,
+                        margin: 28.0,
+                        offset: (0.0, 0.0),
+                        origin: self.a.get("at").and_then(point),
+                        under: self.bool("under").unwrap_or(false),
+                        ocg: self.layer()?,
+                        artifact_subtype: Some("Watermark".into()),
+                    };
+                    self.apply(Op::StampImage { pages, image, spec })?;
+                    return Ok(self.count());
+                }
                 let t = self.need_str("text", op)?.chars().take(500).collect::<String>();
                 let file = self.d.source(0).path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let items = edit::stamp_labels(&t, &pages, self.n(), &file);

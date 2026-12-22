@@ -3,7 +3,10 @@
 //! whose words get smaller to fit it, its outline following the drag), copied and pasted into the
 //! same document or another while the system's clipboard holds their words (and not once
 //! something else is copied); a stamp picked from the library and put down with Return, repeated
-//! on every page as one edit, and Edit ▸ Stamp… reached from the library and applied with Return;
+//! on every page as one edit, and Edit ▸ Stamp… reached from the library and applied with Return,
+//! or made a watermark from an image chosen with its file picker (a file that isn't an image
+//! first, said under the picker, and OK doing nothing without one), behind the page's content or
+//! over it, on every page as one edit;
 //! and the pages scrolling while a text selection or a redaction is dragged near or past their
 //! edge: still inside, gentle then smoothly faster past it, never past its cap, and still again
 //! the frame the pointer comes back or lets go. Text boxes are set in Helvetica, Times or Courier,
@@ -17,7 +20,8 @@
 //!
 //! --plant-bug lets the edge scroll run on after the release, as a repeat that was never stopped
 //! would: the checks that pass clean runs must fail. By --bug-name, `toolbar-redo-drops-typing`:
-//! Redo pressed while a box is typed in drops the words and redoes.
+//! Redo pressed while a box is typed in drops the words and redoes; `watermark-image-dialog-cancelled`:
+//! the Watermark dialog is closed with Esc once its image is chosen, not OK.
 
 use super::{FRAME, Pdf, Rt, Snap, primary_mod, settle, stream};
 use crate::common;
@@ -32,6 +36,11 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, Wor
 const HOST: &str = "desktop-ui-markup-ux";
 const BUG: &str = "edge-scroll-runs-on-after-release";
 const BUG_REDO_TYPING: &str = "toolbar-redo-drops-typing";
+const BUG_WATERMARK: &str = "watermark-image-dialog-cancelled";
+/// What the Watermark dialog's file picker is answered with, in the trial's folder: an image, and
+/// a file named like one that isn't.
+const LOGO: &str = "logo.png";
+const BROKEN: &str = "broken.png";
 /// The fonts offered first in a box's Font menu on these pages (their own Helvetica, then the
 /// standard Times and Courier): `own-menu-font-<i>`.
 const FONTS: [Option<StandardFont>; 3] = [None, Some(StandardFont::TimesRoman), Some(StandardFont::Courier)];
@@ -113,6 +122,9 @@ pub(super) enum Action {
     /// The library's Apply to all pages…, then Return: in the words it opens with, or (`slider`) on
     /// its opacity, moved there with the keys.
     StampAll { slider: bool },
+    /// Apply to all pages… made a watermark from an image: Image, its file chosen (a broken one
+    /// first when `bad`), Behind the page's content when `behind`, then OK.
+    WatermarkImage { bad: bool, behind: bool },
     /// A text selection dragged from the middle of the view to `depth` past its bottom or top
     /// edge (negative: inside), held, then back inside before letting go (`back`) or let go there.
     EdgeSelect { down: bool, depth: i8, back: bool, fast: bool },
@@ -128,6 +140,9 @@ pub(super) struct Doc {
     /// The text boxes in each of `FONTS`.
     fonts: [usize; 3],
     stamps: usize,
+    /// Images the pages draw: the watermarks made from one.
+    #[serde(default)]
+    images: usize,
     edits: usize,
 }
 
@@ -147,6 +162,9 @@ pub(super) struct Model {
     tool_font: u8,
     picked_font: Option<u8>,
     clip_font: Option<u8>,
+    /// Edit ▸ Stamp… last made a watermark from an image: it opens so again, with that image.
+    #[serde(default)]
+    image_mode: bool,
 }
 
 impl Model {
@@ -225,6 +243,7 @@ fn count(s: &reader_desktop::app::App, i: usize) -> Result<Doc, String> {
                 _ => {}
             }
         }
+        d.images += reader_ops::edit::page_images::list(&ed.doc, p).map_err(|e| e.to_string())?.len();
     }
     Ok(d)
 }
@@ -525,7 +544,17 @@ fn pick_font_in_menu(rt: &mut Rt, i: u8) -> Result<(), String> {
 /// The picked text box's font, read after `PickBox` (the model can't tell which box is latest).
 static PICKED_FONT: std::sync::Mutex<Option<u8>> = std::sync::Mutex::new(None);
 
-fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool) -> Result<(), String> {
+/// The Watermark dialog's ▸ Choose file…, answered with `name` from the trial's folder.
+fn choose_image(rt: &mut Rt, name: &str) -> Result<(), String> {
+    let dir = rt.state.tabs.first().and_then(|t| t.path.parent()).ok_or("no document open")?.to_path_buf();
+    click(rt, "stamp-choose")?;
+    rt.file_dialog().ok_or("Choose file… opened no file picker")?;
+    rt.resolve_file_dialog(Some(dir.join(name))).map_err(|e| e.to_string())?;
+    settle(rt);
+    Ok(())
+}
+
+fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool, cancels: bool) -> Result<(), String> {
     match a {
         Action::Switch => {
             let to = 1 - rt.state.active;
@@ -700,8 +729,10 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool)
                 rt.update(|_, tx: &mut Tx| on.set(tx.focus_within(key)));
                 on.get()
             };
-            if !within(rt, "stamp-text") {
-                return Err(format!("Edit ▸ Stamp… opened with focus on {:?}, not its words", rt.presented_focus_key()));
+            // It opens as it was last used: in its words, or on the image's size once an image made one.
+            let first = if m.image_mode { "stamp-image-size" } else { "stamp-text" };
+            if !within(rt, first) {
+                return Err(format!("Edit ▸ Stamp… opened with focus on {:?}, not {first}", rt.presented_focus_key()));
             }
             if slider {
                 rt.update(|_, tx: &mut Tx| tx.focus("stamp-opacity", true));
@@ -721,6 +752,51 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool)
             settle(rt);
             if rt.find("stamp-ok").is_some() {
                 return Err(format!("Return didn't apply Edit ▸ Stamp… (focus {:?}, said {:?})", rt.presented_focus_key(), rt.elements().iter().filter(|e| e.key.as_deref() == Some("stamp-note")).filter_map(|e| e.text.clone()).collect::<Vec<_>>()));
+            }
+        }
+        Action::WatermarkImage { bad, behind } => {
+            click(rt, "tool-stamps")?;
+            click(rt, "stamps-apply-all")?;
+            if rt.find("stamp-ok").is_none() {
+                return Err("Apply to all pages… didn't open Edit ▸ Stamp…".into());
+            }
+            click(rt, "stamp-source-image")?;
+            if bad {
+                // One chosen before stays chosen.
+                let had = rt.find("stamp-image-name").is_some();
+                choose_image(rt, BROKEN)?;
+                if rt.find("stamp-image-error").is_none() || rt.find("stamp-image-name").is_some() != had {
+                    return Err(format!("a file that isn't an image was taken, or nothing said why not (an image chosen before: {had})"));
+                }
+                if !had {
+                    click(rt, "stamp-ok")?;
+                    if rt.find("stamp-ok").is_none() {
+                        return Err("OK closed the dialog with no image chosen".into());
+                    }
+                }
+            }
+            choose_image(rt, LOGO)?;
+            if rt.find("stamp-image-error").is_some() || rt.find("stamp-image-name").is_none() {
+                return Err("the image chosen isn't shown, or an error stayed".into());
+            }
+            if behind {
+                click(rt, "stamp-behind")?;
+            }
+            if cancels {
+                press(rt, Key::Escape, Mods::default());
+            } else {
+                click(rt, "stamp-ok")?;
+            }
+            for _ in 0..300 {
+                if rt.find("stamp-ok").is_none() {
+                    break;
+                }
+                std::thread::yield_now();
+                rt.frame(FRAME);
+            }
+            settle(rt);
+            if rt.find("stamp-ok").is_some() {
+                return Err("OK didn't apply the image watermark".into());
             }
         }
         Action::EdgeSelect { down, depth, back, fast } => {
@@ -789,6 +865,18 @@ fn check(rt: &Rt, m: &Model) -> Result<(), String> {
     Ok(())
 }
 
+/// A 3 x 2 PNG to make a watermark from.
+fn logo() -> Result<Vec<u8>, Failure> {
+    let mut bytes = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut bytes, 3, 2);
+        e.set_color(png::ColorType::Rgb);
+        let mut w = e.write_header().map_err(|e| Failure::assert("png", e.to_string()))?;
+        w.write_image_data(&[200, 0, 0, 0, 120, 0, 0, 0, 200, 0, 0, 0, 90, 90, 90, 250, 250, 250]).map_err(|e| Failure::assert("png", e.to_string()))?;
+    }
+    Ok(bytes)
+}
+
 pub(super) struct MarkupUxHost;
 
 impl Host for MarkupUxHost {
@@ -803,6 +891,8 @@ impl Host for MarkupUxHost {
         for (i, n) in NAMES.iter().enumerate() {
             common::ok(HOST, std::fs::write(dir.join(n), pdf(i)))?;
         }
+        common::ok(HOST, std::fs::write(dir.join(LOGO), logo()?))?;
+        common::ok(HOST, std::fs::write(dir.join(BROKEN), b"not a picture"))?;
         let desktop = super::Desktop::start(dir.clone())?;
         common::ok(
             HOST,
@@ -825,9 +915,10 @@ impl Host for MarkupUxHost {
     fn act(&self, app: &mut super::Desktop, (action, m): Self::Action, ctx: &HostCtx) -> Result<Option<u8>, Failure> {
         let planted = ctx.bug.as_deref() == Some(BUG);
         let drops_typing = ctx.bug.as_deref() == Some(BUG_REDO_TYPING);
+        let cancels = ctx.bug.as_deref() == Some(BUG_WATERMARK);
         *PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         app.run(move |rt| {
-            perform(rt, action, &m, planted, drops_typing)?;
+            perform(rt, action, &m, planted, drops_typing, cancels)?;
             check(rt, &m)?;
             Ok(Snap::default())
         })
@@ -845,7 +936,7 @@ impl Test for MarkupUx {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: HOST.into(),
-            description: Some("Text boxes drawn, fitted, in their fonts, copied and pasted across documents; the toolbar's Undo and Redo, also while a box is typed in; stamps put down with Return and repeated on every page; the pages scrolling at their edge while dragging".into()),
+            description: Some("Text boxes drawn, fitted, in their fonts, copied and pasted across documents; the toolbar's Undo and Redo, also while a box is typed in; stamps put down with Return and repeated on every page; image watermarks from the Watermark dialog's file picker; the pages scrolling at their edge while dragging".into()),
             max_steps: Some(16),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -871,6 +962,8 @@ impl Test for MarkupUx {
             Choice::exact(Stamp { keys: true }).weight(2),
             Choice::exact(StampAll { slider: false }),
             Choice::exact(StampAll { slider: true }),
+            Choice::exact(WatermarkImage { bad: false, behind: false }),
+            Choice::exact(WatermarkImage { bad: true, behind: true }),
             Choice::exact(EdgeRedact { depth: 30, fast: false }),
             Choice::exact(EdgeRedact { depth: -6, fast: true }),
         ];
@@ -989,7 +1082,17 @@ impl Test for MarkupUx {
             Repeat => m.edit(|d| d.stamps += pages - 1),
             // The library lets go of what's picked (another tool's start).
             StampAll { .. } => {
-                m.edit(|_| {});
+                let image = m.image_mode;
+                m.edit(|d| {
+                    if image {
+                        d.images += pages;
+                    }
+                });
+                m.picked = Some(Picked::Nothing);
+            }
+            WatermarkImage { .. } => {
+                m.edit(|d| d.images += pages);
+                m.image_mode = true;
                 m.picked = Some(Picked::Nothing);
             }
             // A press on the pages, off anything placed, lets go of what was picked.

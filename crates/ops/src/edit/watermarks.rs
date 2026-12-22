@@ -602,6 +602,9 @@ where
         total += matched;
         let new_ops: Vec<Operation> = ops.iter().enumerate().filter(|(i, _)| !mask[*i]).map(|(_, o)| o.clone()).collect();
         rewrite_page_content(d, pid, &new_ops)?;
+        // The page's resources still name what the removed content drew: a saved file would keep
+        // a removed watermark's image.
+        super::page_images::prune_page_xobjects(d, pid);
     }
     Ok(total)
 }
@@ -752,6 +755,9 @@ fn remove_repeated_artwork(d: &mut EditDoc, targets: &HashSet<String>) -> Result
         }
         let new_ops: Vec<Operation> = ops.iter().enumerate().filter(|(i, _)| !mask[*i]).map(|(_, o)| o.clone()).collect();
         rewrite_page_content(d, pid, &new_ops)?;
+        // The page's resources still name what the removed content drew: a saved file would keep
+        // a removed watermark's image.
+        super::page_images::prune_page_xobjects(d, pid);
     }
     Ok(total)
 }

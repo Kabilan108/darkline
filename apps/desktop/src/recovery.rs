@@ -500,7 +500,7 @@ fn restore_now(s: &mut App, i: usize, found: Found, dir: &Path) {
 fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
     use reader_core::ErrorKind as K;
     let touched: Vec<usize> = match op {
-        Some(Op::Rotate { pages, .. } | Op::Uncrop { pages } | Op::Resize { pages, .. }) => pages.clone(),
+        Some(Op::Rotate { pages, .. } | Op::Uncrop { pages } | Op::Resize { pages, .. } | Op::StampImage { pages, .. }) => pages.clone(),
         Some(Op::Crop { boxes }) => boxes.iter().map(|b| b.0).collect(),
         Some(Op::Stamp { items, .. }) => items.iter().map(|i| i.0).collect(),
         Some(Op::RepeatStamp { page, pages: p, .. }) => std::iter::once(*page).chain(p.iter().copied()).collect(),

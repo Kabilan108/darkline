@@ -1,5 +1,6 @@
-//! Text stamps: watermarks, headers and footers, page and Bates numbers. Drawn with a standard
-//! font (no embedding), placed in page space so they sit the same way on rotated pages.
+//! Stamps: watermarks (text or an image), headers and footers, page and Bates numbers. Text is
+//! drawn with a standard font (no embedding), and everything is placed in page space so it sits
+//! the same way on rotated pages.
 
 use super::images::fmt;
 use super::{EditDoc, PageGeom};
@@ -577,4 +578,96 @@ fn stamp_descent(font: StampFont, size: f64) -> f64 {
         StampFont::Courier | StampFont::CourierBold => 0.157 * size,
         _ => 0.207 * size,
     }
+}
+
+/// How an image is stamped on pages.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImageStampSpec {
+    /// Its size as a share of the page: at 1 the image, before it's turned, is as large as fits
+    /// the page whole. A share rather than points, so pages of different sizes look alike.
+    pub scale: f64,
+    pub opacity: f64,
+    /// Degrees counter-clockwise as seen on the page, about the image's centre.
+    pub rotate: f64,
+    pub anchor: Anchor,
+    /// Distance from the page edge to the image as turned, points.
+    pub margin: f64,
+    /// Extra offset in page space (x right, y down).
+    pub offset: (f64, f64),
+    /// Where the image's top-left corner goes before it's turned, page space: it sets the anchor,
+    /// margin and offset aside.
+    #[serde(default)]
+    pub origin: Option<[f64; 2]>,
+    /// Draw beneath the page content instead of over it.
+    pub under: bool,
+    /// An optional content group (layer) the image belongs to.
+    #[serde(default)]
+    pub ocg: Option<Ref>,
+    /// Marked-content artifact subtype (`Watermark`).
+    #[serde(default)]
+    pub artifact_subtype: Option<String>,
+}
+
+/// Stamp a PNG or JPEG on `pages` (0-based) with `spec`. The file gets one image object however
+/// many pages draw it. Returns each stamp's page-space box, as turned.
+pub fn stamp_image(d: &mut EditDoc, pages: &[usize], image: &super::picture::ImageData, spec: &ImageStampSpec) -> Result<Vec<[f64; 4]>> {
+    if !(spec.scale > 0.0 && spec.scale.is_finite()) {
+        return Err(invalid("the image's scale must be a number above 0 (1 fits the page)"));
+    }
+    let numbers = [spec.opacity, spec.rotate, spec.margin, spec.offset.0, spec.offset.1];
+    if !numbers.iter().chain(spec.origin.iter().flatten()).all(|v| v.is_finite()) {
+        return Err(invalid("a stamp's opacity, rotation and position must be numbers"));
+    }
+    let (im, made) = super::images::image_object(d, &image.name, &image.bytes)?;
+    // Only the shape matters here: pixels that aren't square keep theirs.
+    let dpi = made.dpi.filter(|v| *v > 0.0).unwrap_or(96.0);
+    let dpi_y = made.dpi_y.filter(|v| *v > 0.0).unwrap_or(dpi);
+    let (iw, ih) = (made.w as f64 / dpi, made.h as f64 / dpi_y);
+    let alpha = spec.opacity.clamp(0.0, 1.0);
+    let gs_id = (alpha < 1.0).then(|| {
+        let mut gs = Dict::new();
+        gs.set("Type", Obj::name(b"ExtGState"));
+        gs.set("ca", Obj::Real(alpha));
+        gs.set("CA", Obj::Real(alpha));
+        d.add(Obj::Dict(gs))
+    });
+    let (a_open, a_close) = artifact_markers(spec.artifact_subtype.as_deref()).unwrap_or_default();
+    let turn = Affine::rotate(-spec.rotate.to_radians());
+    let mut boxes = Vec::new();
+    for (i, &p) in pages.iter().enumerate() {
+        d.relax(i);
+        let id = d.page(p)?;
+        let g = PageGeom::of(d, id);
+        let (pw, ph) = g.size();
+        let k = (pw / iw).min(ph / ih) * spec.scale;
+        let (w, h) = (iw * k, ih * k);
+        // Half the turned image's box: what the margin is measured to.
+        let (sin, cos) = spec.rotate.to_radians().sin_cos();
+        let (bw, bh) = ((w * cos.abs() + h * sin.abs()) / 2.0, (w * sin.abs() + h * cos.abs()) / 2.0);
+        let (cx, cy) = match spec.origin {
+            Some([x, y]) => (x + w / 2.0, y + h / 2.0),
+            None => {
+                let (ha, va) = spec.anchor.align();
+                let m = spec.margin;
+                ([m + bw, pw / 2.0, pw - m - bw][ha as usize] + spec.offset.0, [m + bh, ph / 2.0, ph - m - bh][va as usize] + spec.offset.1)
+            }
+        };
+        boxes.push([cx - bw, cy - bh, cx + bw, cy + bh]);
+        let mut pd = d.get_dict(id).ok_or_else(|| invalid("page object missing"))?;
+        let name = add_resource(d, id, &mut pd, b"XObject", "RdrIm", im);
+        let gs = match gs_id {
+            Some(r) => format!("/{} gs ", add_resource(d, id, &mut pd, b"ExtGState", "RdrGS", r)),
+            None => String::new(),
+        };
+        let (layer, layer_end) = match spec.ocg {
+            Some(r) => (format!("/OC /{} BDC ", add_resource(d, id, &mut pd, b"Properties", "RdrOC", r)), "EMC "),
+            None => (String::new(), ""),
+        };
+        // The unit square an image fills, upright and centred, then turned and put in its place.
+        let c = (g.to_page().inverse() * Affine::translate((cx, cy)) * turn * Affine::new([w, 0.0, 0.0, -h, -w / 2.0, h / 2.0])).as_coeffs().map(fmt);
+        let content = format!("{a_open}q {layer}{gs}{} cm /{name} Do {layer_end}Q\n{a_close}", c.join(" "));
+        add_content(d, &mut pd, content.as_bytes(), spec.under);
+        d.set(id, Obj::Dict(pd));
+    }
+    Ok(boxes)
 }

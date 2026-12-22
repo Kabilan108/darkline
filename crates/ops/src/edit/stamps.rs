@@ -913,7 +913,7 @@ fn crop(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
     ((x1 - x0) as u32, (y1 - y0) as u32, out)
 }
 
-fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     {
         let mut e = png::Encoder::new(&mut png, w, h);

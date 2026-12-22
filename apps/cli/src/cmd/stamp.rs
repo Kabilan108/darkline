@@ -79,22 +79,26 @@ impl Look {
         }
     }
 
+    fn anchor(&self, default: Anchor) -> Result<Anchor, Fail> {
+        match &self.position {
+            Some(p) => Anchor::parse(p).ok_or_else(|| Fail::usage(format!("--position `{p}` is not one of top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right"))),
+            None => Ok(default),
+        }
+    }
+
+    fn nudge(&self) -> Result<(f64, f64), Fail> {
+        let Some(o) = &self.offset else { return Ok((0.0, 0.0)) };
+        let v: Vec<f64> = o.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| Fail::usage("--offset takes dx,dy"))?;
+        match v[..] {
+            [dx, dy] => Ok((dx, dy)),
+            _ => Err(Fail::usage("--offset takes dx,dy")),
+        }
+    }
+
     fn spec(&self, position: Anchor, size: f64, color: &str, opacity: f64, rotate: f64) -> Result<StampSpec, Fail> {
-        let anchor = match &self.position {
-            Some(p) => Anchor::parse(p).ok_or_else(|| Fail::usage(format!("--position `{p}` is not one of top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right")))?,
-            None => position,
-        };
+        let anchor = self.anchor(position)?;
         let c = crate::cmd::render::parse_color(self.color.as_deref().unwrap_or(color))?;
-        let offset = match &self.offset {
-            Some(o) => {
-                let v: Vec<f64> = o.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| Fail::usage("--offset takes dx,dy"))?;
-                match v[..] {
-                    [dx, dy] => (dx, dy),
-                    _ => return Err(Fail::usage("--offset takes dx,dy")),
-                }
-            }
-            None => (0.0, 0.0),
-        };
+        let offset = self.nudge()?;
         Ok(StampSpec {
             font: self.legacy(),
             size: self.size.unwrap_or(size),
@@ -121,11 +125,20 @@ pub struct StampArgs {
     pub files: EditFiles,
     /// The text; `{page}`, `{pages}` and `{file}` are filled in (with --annotation, `{date}`,
     /// `{name}`, `{page}` and `{pages}`; a newline starts a smaller line).
-    #[arg(long, short = 't', required_unless_present_any = ["standard", "image"])]
+    #[arg(long, short = 't', required_unless_present_any = ["standard", "image", "watermark_image"])]
     pub text: Option<String>,
     /// A diagonal watermark across the page centre (large, light, 45 degrees).
     #[arg(long)]
     pub diagonal: bool,
+    /// An image watermark drawn into the pages: a PNG (its transparency kept) or a JPEG, centred,
+    /// half the page's size and light unless --position, --scale, --opacity or --rotate say
+    /// otherwise. (--image makes a stamp annotation instead.)
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["text", "annotation", "standard", "image", "invisible", "letter_spacing", "size", "font", "font_file", "font_index", "color", "width"])]
+    pub watermark_image: Option<String>,
+    /// The watermark image's size as a share of the page: 1 is as large as fits it whole
+    /// (default 0.5).
+    #[arg(long)]
+    pub scale: Option<f64>,
     /// A stamp annotation (movable in any reader, its words as outlines) instead of text in the page.
     #[arg(long)]
     pub annotation: bool,
@@ -155,7 +168,7 @@ pub struct StampArgs {
     #[arg(long, default_value_t = 140.0)]
     pub width: f64,
     /// Where the stamp goes, `x,y` in points from the page's top left: a text stamp's top-left
-    /// corner, or a stamp annotation's centre (default the middle).
+    /// or a watermark image's top-left corner, or a stamp annotation's centre (default the middle).
     #[arg(long, value_name = "X,Y")]
     pub at: Option<String>,
     /// Invisible text (`3 Tr`): found and searched, drawing nothing (a text layer over a scan).
@@ -185,6 +198,12 @@ fn report_boxes(boxes: &[[f64; 4]], items: &[(usize, String)]) -> serde_json::Va
 }
 
 pub fn stamp(a: &StampArgs, g: &Global) -> Result<(), Fail> {
+    if let Some(path) = &a.watermark_image {
+        return watermark_image(a, path, g);
+    }
+    if a.scale.is_some() {
+        return Err(Fail::usage("--scale goes with --watermark-image; text takes --size, a stamp annotation --width"));
+    }
     if a.annotation || a.standard.is_some() || a.image.is_some() {
         return stamp_annotation(a, g);
     }
@@ -205,6 +224,39 @@ pub fn stamp(a: &StampArgs, g: &Global) -> Result<(), Fail> {
             _ => vec![],
         };
         Ok((edit::SaveOptions::default(), report_boxes(&boxes, &items), vec![]))
+    })
+}
+
+/// `stamp --watermark-image`: the image drawn into each page asked for.
+fn watermark_image(a: &StampArgs, path: &str, g: &Global) -> Result<(), Fail> {
+    crate::confine::read(path)?;
+    let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Checked now, so a bad file is refused before anything is opened.
+    edit::picture::natural_size(&name, &bytes).map_err(Fail::from)?;
+    let image = edit::picture::ImageData { name: name.clone(), bytes: std::sync::Arc::new(bytes) };
+    let spec = edit::ImageStampSpec {
+        scale: a.scale.unwrap_or(0.5),
+        opacity: a.look.opacity.unwrap_or(0.25),
+        rotate: a.look.rotate.unwrap_or(if a.diagonal { 45.0 } else { 0.0 }),
+        anchor: a.look.anchor(Anchor::Center)?,
+        margin: a.look.margin,
+        offset: a.look.nudge()?,
+        origin: a.at.as_deref().map(at_point).transpose()?,
+        under: a.look.under,
+        ocg: None,
+        artifact_subtype: Some("Watermark".into()),
+    };
+    edit_each("stamp", &a.files, g, |_, doc| {
+        let pages = parse_pages(&a.look.pages, doc.page_count(), false)?;
+        let mut spec = spec.clone();
+        spec.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
+        let boxes = match doc.apply(edit::Op::StampImage { pages: pages.clone(), image: image.clone(), spec }).map_err(Fail::from)? {
+            edit::OpResult::Boxes(b) => b,
+            _ => vec![],
+        };
+        let stamps: Vec<_> = pages.iter().zip(&boxes).map(|(p, b)| serde_json::json!({"page": p + 1, "image": name, "bbox": b.map(|v| (v * 100.0).round() / 100.0)})).collect();
+        Ok((edit::SaveOptions::default(), serde_json::json!({ "stamps": stamps }), vec![]))
     })
 }
 

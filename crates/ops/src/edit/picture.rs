@@ -65,10 +65,36 @@ pub struct Placed {
 pub fn natural_size(name: &str, bytes: &[u8]) -> Result<[f64; 2]> {
     let mut scratch = EditDoc::blank();
     let (_, m) = super::images::image_object(&mut scratch, name, bytes)?;
+    Ok(natural(&m))
+}
+
+fn natural(m: &super::images::ImageMade) -> [f64; 2] {
     let dpi = m.dpi.filter(|d| *d > 0.0).unwrap_or(96.0);
     // Pixels that aren't square (a fax's 204 × 98 dpi, an image a page stretched) keep their shape.
     let dpi_y = m.dpi_y.filter(|d| *d > 0.0).unwrap_or(dpi);
-    Ok([m.w as f64 * 72.0 / dpi, m.h as f64 * 72.0 / dpi_y])
+    [m.w as f64 * 72.0 / dpi, m.h as f64 * 72.0 / dpi_y]
+}
+
+/// `image` for a small preview: itself while it's at most `side` pixels each way, else a PNG drawn
+/// down to that, its transparency kept. A preview redrawn at every slider step would otherwise
+/// embed and decode a camera's full picture each time.
+pub fn preview_copy(image: &ImageData, side: f64) -> Result<ImageData> {
+    let mut scratch = EditDoc::blank();
+    let (_, m) = super::images::image_object(&mut scratch, &image.name, &image.bytes)?;
+    if m.w.max(m.h) as f64 <= side {
+        return Ok(image.clone());
+    }
+    let [w, h] = natural(&m);
+    let k = side / w.max(h);
+    // A page is at least 3 points a side.
+    let (w, h) = ((w * k).max(3.0), (h * k).max(3.0));
+    let mut d = super::new_blank(1, [w, h])?;
+    add(&mut d, 0, [0.0, 0.0, w, h], image, "preview")?;
+    let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
+    let mut req = reader_core::RenderRequest::page(0, 1.0);
+    req.background = [0, 0, 0, 0];
+    let b = doc.render(&req, &reader_core::CancelToken::new())?;
+    Ok(ImageData { name: "preview.png".into(), bytes: Arc::new(super::stamps::encode_png(b.width, b.height, &b.data)?) })
 }
 
 /// The page's own transform from user space to page space, and the matrix drawing the unit
