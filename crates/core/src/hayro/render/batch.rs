@@ -2,7 +2,7 @@
 //! winding, clip intersection and antialiasing, without retaining a command
 //! (or a copy of the current clip) for each primitive.
 use super::{GlobalState, Guard, Renderer, canvas::Canvas, convert_fill_rule, glyph_cache};
-use crate::hayro::raster::{ExactFill, paint_exact};
+use crate::hayro::raster::{ClipRun, ClipStep, ExactFill, NestedClip, paint_exact};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_syntax::{object::Name, page::Page};
 use hayro_interpret::{BlendMode, ClipPath, DrawMode, DrawProps, Paint};
@@ -19,8 +19,25 @@ use vello_cpu::{Image, ImageSource, Pixmap, RenderSettings};
 type Color = [u8; 4];
 
 enum Clip {
-    Path(ClipPath),
+    Path(Arc<ClipPath>),
     Rect(Rect),
+}
+
+impl Clip {
+    fn step(&self) -> ClipStep {
+        match self {
+            Clip::Path(p) => ClipStep::Path(p.clone()),
+            Clip::Rect(r) => ClipStep::Rect(*r),
+        }
+    }
+}
+
+/// Fills of the whole clip region while the clip narrows, kept exact by [`NestedClip`].
+struct Run {
+    clip: ClipRun,
+    /// Clips and fills not applied yet, and their path elements.
+    queue: Vec<ClipStep>,
+    elements: usize,
 }
 
 pub(super) struct Batch {
@@ -37,6 +54,12 @@ pub(super) struct Batch {
     bounds: Rect,
     dirty: bool,
     empty_at: Option<usize>,
+    guard: Guard,
+    /// An opaque fill of the whole clip region not painted yet, with the clip depth and bounds
+    /// it filled: clips pushed since are in `clips`, not in the strip mask. Another such fill
+    /// after them starts a [`Run`] with both; anything else paints it as it would have been.
+    deferred: Option<(Color, usize, Rect)>,
+    run: Option<Run>,
 }
 
 impl Renderer<'_> {
@@ -46,7 +69,8 @@ impl Renderer<'_> {
         }
     }
 
-    fn submit_batch(&mut self, batch: Batch) {
+    fn submit_batch(&mut self, mut batch: Batch) {
+        batch.settle();
         let Batch { pixels, clips, target, .. } = batch;
         self.ctx.set_transform(Affine::IDENTITY);
         self.ctx.set_paint_transform(Affine::IDENTITY);
@@ -123,13 +147,20 @@ impl Batch {
             bounds: target,
             dirty: false,
             empty_at: None,
+            guard: guard.clone(),
+            deferred: None,
+            run: None,
         })))
     }
 
     pub(super) fn push(&mut self, path: &ClipPath, guard: &Guard) {
         guard.account(path.path.elements().len() as u64 + 1, 0);
         self.restore(guard);
-        let clip = Clip::Path(path.clone());
+        let clip = Clip::Path(Arc::new(path.clone()));
+        if self.run.is_some() || self.deferred.is_some() {
+            self.queue(clip);
+            return;
+        }
         self.intersect(&clip, self.clips.len(), guard);
         self.clips.push(clip);
     }
@@ -137,11 +168,16 @@ impl Batch {
     pub(super) fn push_rect(&mut self, rect: Rect, guard: &Guard) {
         guard.account(5, 0);
         self.restore(guard);
+        if self.run.is_some() || self.deferred.is_some() {
+            self.queue(Clip::Rect(rect));
+            return;
+        }
         self.intersect(&Clip::Rect(rect), self.clips.len(), guard);
         self.clips.push(Clip::Rect(rect));
     }
 
     pub(super) fn pop(&mut self) {
+        self.settle();
         self.clips.pop();
         // Q usually pops many clips at once. Regenerate a surviving prefix
         // only if a subsequent operation actually needs it.
@@ -231,8 +267,10 @@ impl Batch {
             return true;
         }
         if !self.clips.is_empty() && rect.contains_rect(self.bounds.expand()) {
-            paint(&mut self.pixels, &self.mask, color);
+            self.cover(color);
         } else {
+            self.settle();
+            self.restore(&global.guard);
             let clip = (!self.clips.is_empty()).then(|| ClipRef {
                 path: data(&self.mask),
                 shape: self.shape,
@@ -245,6 +283,12 @@ impl Batch {
 
     pub(super) fn path(&mut self, path: &BezPath, props: &DrawProps<'_>, mode: &DrawMode, r: &Renderer<'_>) -> bool {
         let guard = &r.global.guard;
+        if self.run.is_some() || self.deferred.is_some() {
+            if let (DrawMode::Fill(_), Some(rect)) = (mode, rect_shape(path)) {
+                return self.rect(rect, props, mode, r.global);
+            }
+            self.settle();
+        }
         self.restore(guard);
         guard.stream(path.elements().len() * size_of::<PathEl>() / size_of::<Color>() + 1);
         if self.bounds.is_zero_area() {
@@ -256,11 +300,8 @@ impl Batch {
         let large = path.elements().len() as u64 > guard.max_calls;
         match mode {
             DrawMode::Fill(rule) => {
-                // Filling implicitly closes the final side as well.
-                if let [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d)] = path.elements()
-                    && ((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y) || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
-                {
-                    return self.rect(Rect::from_points(*a, *c), props, mode, r.global);
+                if let Some(rect) = rect_shape(path) {
+                    return self.rect(rect, props, mode, r.global);
                 }
                 let bbox = t.transform_rect_bbox(path.control_box());
                 if !bbox.overlaps(self.bounds) {
@@ -429,6 +470,106 @@ impl Batch {
             }
         }
     }
+}
+
+impl Batch {
+    /// An opaque fill of the whole clip region (its bounds inside the fill). Held back while
+    /// clips may narrow the region: a second such fill there would be painted over the first by
+    /// coverage along the edges they share, with their clips' coverages multiplied. On a
+    /// [`NestedClip`] run both are exact.
+    fn cover(&mut self, color: Color) {
+        let depth = self.clips.len();
+        if let Some(run) = &mut self.run {
+            run.queue.push(ClipStep::Cover(color));
+            return;
+        }
+        match self.deferred {
+            // The same region again: this one hides it.
+            Some((_, d, bounds)) if d == depth => self.deferred = Some((color, depth, bounds)),
+            Some((first, d, bounds)) => {
+                self.deferred = None;
+                // From the whole of the first one's bounds, the clips again with the fills
+                // between them.
+                let b = bounds.expand().intersect(self.target);
+                self.guard.stream(b.area() as usize * NestedClip::BYTES_PER_PIXEL / 4);
+                let at = (b.x0 as usize, b.y0 as usize, b.x1 as usize, b.y1 as usize);
+                let clip = ClipRun::new(at, workers(self.settings), self.guard.cancel.clone());
+                let mut queue: Vec<ClipStep> = self.clips[..d].iter().map(Clip::step).collect();
+                queue.push(ClipStep::Cover(first));
+                queue.extend(self.clips[d..].iter().map(Clip::step));
+                queue.push(ClipStep::Cover(color));
+                let elements = queue.iter().map(ClipStep::elements).sum();
+                self.run = Some(Run { clip, queue, elements });
+                if elements >= ClipRun::BATCH {
+                    self.apply_run();
+                }
+            }
+            None => self.deferred = Some((color, depth, self.bounds)),
+        }
+    }
+
+    /// Paint a fill held back, or composite a run: as everything else needs the pixels and the
+    /// strip mask.
+    fn settle(&mut self) {
+        if self.run.is_some() {
+            self.end_run();
+        }
+        let Some((color, depth, _)) = self.deferred.take() else { return };
+        // The mask is still the one it was held back with.
+        paint(&mut self.pixels, &self.mask, color);
+        let guard = self.guard.clone();
+        for i in depth..self.clips.len() {
+            let clip = match &self.clips[i] {
+                Clip::Path(p) => Clip::Path(p.clone()),
+                Clip::Rect(r) => Clip::Rect(*r),
+            };
+            self.intersect(&clip, i, &guard);
+        }
+    }
+
+    fn queue(&mut self, clip: Clip) {
+        let bounds = match &clip {
+            Clip::Path(p) => p.path.bounding_box(),
+            Clip::Rect(r) => r.abs(),
+        };
+        self.bounds = self.bounds.intersect(bounds);
+        let step = clip.step();
+        self.clips.push(clip);
+        let Some(run) = &mut self.run else { return };
+        run.elements += step.elements();
+        run.queue.push(step);
+        if run.elements >= ClipRun::BATCH {
+            self.apply_run();
+        }
+    }
+
+    fn apply_run(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        run.clip.apply(std::mem::take(&mut run.queue));
+        run.elements = 0;
+    }
+
+    /// Composite a [`NestedClip`] run into the pixels. The strip mask lacks the clips it took.
+    fn end_run(&mut self) {
+        self.apply_run();
+        let Some(run) = self.run.take() else { return };
+        let w = usize::from(self.pixels.width());
+        let crossings = run.clip.finish(self.pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0, w);
+        // Charged as the strip rasteriser's work is, an edge a pixel row.
+        self.guard.stream(crossings as usize / 4);
+        self.dirty = true;
+        self.empty_at = None;
+    }
+}
+
+/// The rectangle a path of four sides parallel to the axes outlines (filling closes the last).
+fn rect_shape(path: &BezPath) -> Option<Rect> {
+    if let [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d)] = path.elements()
+        && ((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y) || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
+    {
+        return Some(Rect::from_points(*a, *c));
+    }
+    None
 }
 
 fn segment(distance: f64) -> f64 {

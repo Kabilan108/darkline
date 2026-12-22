@@ -6,7 +6,8 @@
 //! (#463, #465, #468), non-embedded fonts drawn in another's place (#477), fonts whose text
 //! or glyphs were lost or wrong, and vertical text, from pdf.js's test files (#458 to #462, #467),
 //! a line a tiny space broke (#564), distinct Type 3 fonts kept page after page (#549), a
-//! sampled shading's edge pixels, and a fill overlapping itself inside pixels drawn too dark.
+//! sampled shading's edge pixels, a fill overlapping itself inside pixels drawn too dark, and a
+//! clip narrowed and filled again blending its fills along the edges.
 
 mod actions;
 mod cjk_and_jpx;
@@ -18,6 +19,7 @@ mod knockout_and_clips;
 mod limits;
 mod media;
 mod media_appearance;
+mod nested_clips;
 mod ocr_cache;
 mod ocr_merge;
 mod page_order;
