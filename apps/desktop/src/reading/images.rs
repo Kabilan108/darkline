@@ -195,7 +195,7 @@ fn render_rect(doc: &Document, page: usize, r: Rect, scale: f32) -> Option<reade
     let px = |v: f32| (v * scale).round().max(0.0) as u32;
     let mut req = RenderRequest::page(page, scale).threads(std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)) as u16);
     req.region = Some(reader_core::PixelRect { x: px(r.x0), y: px(r.y0), w: px(r.width()).max(1), h: px(r.height()).max(1) });
-    doc.render(&req, &CancelToken::new()).ok()
+    doc.render_complete(&req, &CancelToken::new()).ok()
 }
 
 fn save_dialog_options(stem: &str, ordinal: usize, ext: &str) -> FileDialogOptions {

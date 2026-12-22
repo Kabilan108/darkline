@@ -123,11 +123,18 @@ impl Handoff {
     }
 }
 
+fn print_error(e: reader_core::Error) -> String {
+    if e.kind == reader_core::ErrorKind::IncompleteRender {
+        return t::page_incomplete().into();
+    }
+    reader_log::chain(&e)
+}
+
 /// Make what the OS is handed for `doc` printed with `o`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn prepare(doc: &EditDoc, o: &PrintOptions) -> Result<Handoff, String> {
     let out = job_path()?;
-    let r = reader_ops::print::print_document(doc, o, &out).map_err(|e| reader_log::chain(&e))?;
+    let r = reader_ops::print::print_document(doc, o, &out).map_err(print_error)?;
     let t = &r.timings;
     trace(&format!(
         "print job: {} pages, {} bytes in {:.1} ms (fields {:.1}, pages {:.1}, write {:.1}, images {:.1})",
@@ -539,7 +546,7 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
                     Ok((tmp, _)) => tmp,
                     Err(e) => return Err(Failure::new(t::print_cant_save(&title), reader_log::chain(&e), &path)),
                 };
-                let r = reader_ops::print::print_document(&d, &o, &tmp).map_err(|e| reader_log::chain(&e)).and_then(|_| reader_ops::pdf::durable::replace(&tmp, &out).map_err(|e| reader_log::chain(&e)));
+                let r = reader_ops::print::print_document(&d, &o, &tmp).map_err(print_error).and_then(|_| reader_ops::pdf::durable::replace(&tmp, &out).map_err(|e| reader_log::chain(&e)));
                 if r.is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 }

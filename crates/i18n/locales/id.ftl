@@ -301,6 +301,7 @@ markup-move-down = Pindahkan ke bawah
 markup-delete-note = Hapus catatan
 page-n = Halaman { $n }
 page-failed = Halaman ini tidak dapat ditampilkan
+page-incomplete = Tidak dapat menggambar seluruh halaman. Coba resolusi yang lebih rendah.
 pages-duplicate = Duplikat
 pages-delete = Hapus
 pages-extract = Ekstrak…

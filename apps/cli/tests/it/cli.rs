@@ -519,3 +519,25 @@ fn render_trailing_output_and_help_discovery() {
     assert!(help.contains("--replace"), "edit-image's --replace isn't in the help: {help}");
     assert!(help.contains("use `form` to add") && help.contains("use `forms` to inspect"), "{help}");
 }
+
+#[test]
+fn incomplete_render_fails_before_writing() {
+    let d = tmp("incomplete-render");
+    let input = d.join("page.pdf");
+    let out = d.join("page.png");
+    let pdf = pdf_bytes(&[
+        b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+        b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec(),
+        b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources <</XObject <</X 5 0 R>>>>>>".to_vec(),
+        stream_obj("", &b"q 50 0 0 50 0 0 cm /X Do Q\n".repeat(125)),
+        stream_obj("/Type /XObject /Subtype /Image /Width 30000 /Height 30000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", b"a"),
+    ]);
+    std::fs::write(&input, pdf).unwrap();
+    let o = run(&["render", s(&input), "-o", s(&out)]);
+    assert_eq!(o.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("render_failed"));
+    assert!(!out.exists());
+    let o = run(&["render", s(&input), "--json", "-o", "-"]);
+    assert_eq!(o.status.code(), Some(6));
+    assert!(o.stdout.is_empty());
+}

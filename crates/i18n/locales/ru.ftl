@@ -338,6 +338,7 @@ markup-move-down = Сдвинуть вниз
 markup-delete-note = Удалить примечание
 page-n = Страница { $n }
 page-failed = Не удалось показать эту страницу
+page-incomplete = Не удалось отрисовать страницу целиком. Попробуйте уменьшить разрешение.
 pages-duplicate = Дублировать
 pages-delete = Удалить
 pages-extract = Извлечь…

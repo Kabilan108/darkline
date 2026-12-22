@@ -30,7 +30,7 @@ struct Image {
 
 /// Rewrite `vector` (a print-ready job) to `out` with `which` pages (0-based) as images.
 /// `all`: every page, so the job's vector content is left out entirely.
-pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], dpi: f32, all: bool, warnings: &mut Vec<String>) -> Result<()> {
+pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], pages: &[usize], dpi: f32, all: bool) -> Result<()> {
     let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("{}: {e}", out.display()));
     let doc = Document::open(vector)?;
     let mut d = edit::open(Arc::new(Bytes::open(vector)?), None, Some(vector))?;
@@ -38,7 +38,6 @@ pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], dpi: f
     let mut spill = std::io::BufWriter::new(spill);
     let mut placed = Vec::with_capacity(which.len());
     let mut off = 0usize;
-    let mut truncated = 0;
     // A few pages at a time: each holds its compressed image until it is spilled. Without
     // `threads` (the browser) each page renders in this thread, one at a time.
     #[cfg(feature = "threads")]
@@ -48,12 +47,11 @@ pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], dpi: f
     let r = (|| -> Result<()> {
         for chunk in which.chunks(batch) {
             #[cfg(feature = "threads")]
-            let images: Vec<Result<(Image, bool)>> = chunk.par_iter().map(|&p| render(&doc, p, dpi)).collect();
+            let images: Vec<Result<Image>> = chunk.par_iter().map(|&p| render(&doc, p, pages[p], dpi)).collect();
             #[cfg(not(feature = "threads"))]
-            let images: Vec<Result<(Image, bool)>> = chunk.iter().map(|&p| render(&doc, p, dpi)).collect();
+            let images: Vec<Result<Image>> = chunk.iter().map(|&p| render(&doc, p, pages[p], dpi)).collect();
             for (&p, img) in chunk.iter().zip(images) {
-                let (img, cut) = img?;
-                truncated += cut as usize;
+                let img = img?;
                 spill.write_all(&img.data).map_err(io)?;
                 placed.push((p, img.width, img.height, img.gray, off, img.data.len()));
                 off += img.data.len();
@@ -101,18 +99,14 @@ pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], dpi: f
     {
         d.set(root, Obj::Dict(cat));
     }
-    if truncated > 0 {
-        warnings.push(format!("{truncated} page(s) stopped drawing at the renderer's limit and print as far as they were drawn"));
-    }
     let save = edit::SaveOptions { mode: edit::SaveMode::Rewrite, object_streams: Some(false), new_file: true, ..Default::default() };
     let f = std::fs::File::create(out).map_err(io)?;
     d.save_to(f, &save)?;
     Ok(())
 }
 
-/// Page `p` at `dpi`, compressed: grey when nothing on it has colour. Returns whether the
-/// renderer stopped at its limit.
-fn render(doc: &Document, p: usize, dpi: f32) -> Result<(Image, bool)> {
+/// Page `p` at `dpi`, compressed: grey when nothing on it has colour.
+fn render(doc: &Document, p: usize, source: usize, dpi: f32) -> Result<Image> {
     let size = doc.page_size(p)?;
     let mut scale = dpi / 72.0;
     let px = size.w as f64 * size.h as f64 * (scale as f64).powi(2);
@@ -124,14 +118,12 @@ fn render(doc: &Document, p: usize, dpi: f32) -> Result<(Image, bool)> {
     let mut rgb = ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
     let mut gray = Some(ZlibEncoder::new(Vec::new(), flate2::Compression::new(6)));
     let mut line = Vec::with_capacity(w as usize * 3);
-    let mut cut = false;
     let cancel = CancelToken::new();
     let mut y = 0;
     while y < h {
         let bh = rows.min(h - y);
         let req = RenderRequest::page(p, scale).region(PixelRect::new(0, y, w, bh));
-        let b = doc.render(&req, &cancel)?;
-        cut |= b.truncated;
+        let b = doc.render(&req, &cancel)?.require_complete(source)?;
         for row in b.data.chunks_exact(b.width as usize * 4) {
             line.clear();
             let mut colour = false;
@@ -154,5 +146,5 @@ fn render(doc: &Document, p: usize, dpi: f32) -> Result<(Image, bool)> {
         Some(g) => (g.finish().map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?, true),
         None => (rgb.finish().map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?, false),
     };
-    Ok((Image { width: w, height: h, gray: is_gray, data }, cut))
+    Ok(Image { width: w, height: h, gray: is_gray, data })
 }

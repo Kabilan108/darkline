@@ -342,6 +342,7 @@ markup-move-down = Sposta in basso
 markup-delete-note = Elimina nota
 page-n = Pagina { $n }
 page-failed = Impossibile mostrare questa pagina
+page-incomplete = Impossibile disegnare l’intera pagina. Prova una risoluzione più bassa.
 pages-duplicate = Duplica
 pages-delete = Elimina
 pages-extract = Estrai…

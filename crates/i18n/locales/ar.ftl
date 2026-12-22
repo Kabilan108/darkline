@@ -359,6 +359,7 @@ markup-move-down = انقل للأسفل
 markup-delete-note = حذف الملاحظة
 page-n = صفحة { $n }
 page-failed = تعذر عرض هذه الصفحة
+page-incomplete = تعذّر رسم الصفحة بالكامل. جرّب دقة أقل.
 pages-duplicate = تكرار
 pages-delete = حذف
 pages-extract = استخراج…

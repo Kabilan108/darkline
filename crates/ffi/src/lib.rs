@@ -520,7 +520,7 @@ impl From<reader_core::Error> for Fail {
             ErrorKind::PageOutOfRange => ReaderStatus::PageOutOfRange,
             ErrorKind::InvalidArgument => ReaderStatus::InvalidArgument,
             ErrorKind::Cancelled => ReaderStatus::Cancelled,
-            ErrorKind::Render => ReaderStatus::RenderFailed,
+            ErrorKind::Render | ErrorKind::IncompleteRender => ReaderStatus::RenderFailed,
             ErrorKind::Unsupported => ReaderStatus::Unsupported,
             // The decoder's message says which limit, so the app can tell a huge model from a
             // broken one.

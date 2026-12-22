@@ -225,7 +225,7 @@ impl From<Error> for Fail {
             ErrorKind::Io | ErrorKind::Changed => 3,
             ErrorKind::InvalidPdf | ErrorKind::Truncated => 4,
             ErrorKind::Encrypted => 5,
-            ErrorKind::Render | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit => 6,
+            ErrorKind::Render | ErrorKind::IncompleteRender | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit => 6,
         };
         let hint = match e.kind {
             ErrorKind::Encrypted => Some("give its password with --password-file PATH or --password-stdin".to_string()),

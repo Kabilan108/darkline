@@ -754,7 +754,7 @@ impl Ocr {
         self.enqueue_visible();
         self.enqueue_neighbours();
         let start = Instant::now();
-        loop {
+        'jobs: loop {
             // A page in view never waits behind a batch page already being rendered.
             if self.web.render.as_ref().is_some_and(|render| self.web.queue.iter().any(|job| job.priority < render.job.priority && self.web.alive(job)))
                 && let Some(render) = self.web.render.take()
@@ -774,7 +774,11 @@ impl Ocr {
             let done = {
                 let render = self.web.render.as_mut().expect("a render was just started");
                 while render.next_y < render.height && start.elapsed().as_micros() < FRAME_BUDGET_US {
-                    draw_band(render);
+                    if let Err(error) = draw_band(render) {
+                        let failed = self.web.render.take().expect("the band being drawn");
+                        self.page_failed(&failed.job, error.message);
+                        break 'jobs;
+                    }
                 }
                 render.next_y >= render.height
             };
@@ -1126,7 +1130,7 @@ fn plan_scale(size: Size, profile: &Profile) -> f32 {
 }
 
 /// Draw one 128 px band into the page's buffer (over opaque white, so premultiplied is straight).
-fn draw_band(render: &mut Render) {
+fn draw_band(render: &mut Render) -> reader_core::Result<()> {
     let height = (render.height - render.next_y).min(BAND);
     let request = RenderRequest {
         region: Some(PixelRect::new(0, render.next_y, render.width, height)),
@@ -1138,8 +1142,9 @@ fn draw_band(render: &mut Render) {
     let stride = render.width;
     let start = render.next_y as usize * stride as usize * 4;
     let end = start + height as usize * stride as usize * 4;
-    let _ = render.job.doc.render_into(&request, &mut render.buf[start..end], stride, &CancelToken::new());
+    render.job.doc.render_into(&request, &mut render.buf[start..end], stride, &CancelToken::new())?.require_complete(request.page)?;
     render.next_y += height;
+    Ok(())
 }
 
 fn size_scale(render: &Render) -> f32 {

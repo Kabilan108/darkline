@@ -46,7 +46,7 @@ pub(crate) fn changed_outside(before: &EditDoc, after: &EditDoc, page: usize, ar
         // (Its changes so far, whether an operation's recorded yet or not: one checking itself
         // isn't till it's done.)
         let doc = base.with_overlay(d.overlay()?)?;
-        doc.render(&RenderRequest::page(page, 1.0), &CancelToken::new())
+        doc.render_complete(&RenderRequest::page(page, 1.0), &CancelToken::new())
     };
     let Ok(a) = draw(before) else { return Ok(None) };
     let b = draw(after)?;
@@ -83,7 +83,7 @@ fn within(a: &reader_core::Bitmap, area: [f64; 4]) -> impl Fn(usize, usize) -> b
 pub(crate) fn blank_below(d: &EditDoc, page: usize, [x0, top, x1, _]: [f64; 4], most: f64) -> Result<f64> {
     let base = Document::from_engine(d.source(0).pdf.clone())?;
     let doc = base.with_overlay(d.overlay()?)?;
-    let a = doc.render(&RenderRequest::page(page, 1.0), &CancelToken::new())?;
+    let a = doc.render_complete(&RenderRequest::page(page, 1.0), &CancelToken::new())?;
     let (w, h) = (a.width as i64, a.height as i64);
     let t = a.page_to_pixel;
     let px = |x: f64, y: f64| {
@@ -114,7 +114,7 @@ pub(crate) fn blank_below(d: &EditDoc, page: usize, [x0, top, x1, _]: [f64; 4], 
 pub(crate) fn obstacle(d: &EditDoc, page: usize, [x0, top, x1, bottom]: [f64; 4], text: &[[f64; 4]]) -> Result<Option<f64>> {
     let base = Document::from_engine(d.source(0).pdf.clone())?;
     let doc = base.with_overlay(d.overlay()?)?;
-    let a = doc.render(&RenderRequest::page(page, 1.0), &CancelToken::new())?;
+    let a = doc.render_complete(&RenderRequest::page(page, 1.0), &CancelToken::new())?;
     let (w, h) = (a.width as i64, a.height as i64);
     let t = a.page_to_pixel;
     let px = |x: f64, y: f64| {

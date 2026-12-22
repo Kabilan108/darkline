@@ -41,10 +41,9 @@ struct Slot {
 const RENDERS_PER_CACHE: u32 = 400;
 /// Documents a thread keeps caches for.
 const SLOTS: usize = 3;
-/// Drawing budget per render, in the guard's units (about one per path segment; glyphs and
-/// image pixels are weighted). The heaviest real page we have (the USGS map at 2x) uses 660 k
-/// units and 41 k calls; a page past twelve times that stops drawing instead of growing
-/// without bound (a 400 KB flate bomb otherwise took 3 GB and 10 s).
+/// Drawing budget per scene, in the guard's units (retained geometry, glyphs and
+/// weighted samples). Bound each scene, including a retry tile: a 400 KB flate
+/// bomb otherwise took 3 GB and 10 s.
 pub(crate) const DRAW_BUDGET: u64 = 8_000_000;
 /// Drawing calls per render (paths, glyph runs, images).
 pub(crate) const MAX_CALLS: u64 = 500_000;
@@ -621,6 +620,52 @@ fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Des
 }
 
 pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut dest: Dest<'_>, layer_override: Option<Arc<hayro_interpret::OcgVisibility>>) -> Result<Bitmap> {
+    let visibility = layer_override.unwrap_or_else(|| b.current_visibility());
+    let mut bitmap = render_once(b, req, cancel, dest.as_mut().map(|(px, stride)| (&mut **px, *stride)), visibility.clone(), None)?;
+    if !bitmap.truncated || (bitmap.width <= crate::TILE && bitmap.height <= crate::TILE) {
+        return Ok(bitmap);
+    }
+
+    // A full page or print band can exhaust a scene on coverage or masks
+    // that fit easily in the viewer's tiles. Drop that scene first, then
+    // replace its pixels one tile at a time. Never subdivide a failed tile:
+    // content that exhausts even one tile stops the retry immediately.
+    let region = req.resolved_region(crate::backend::Backend::page_size(b, req.page)?);
+    let _slot = heavy_slot(cancel).ok_or_else(Error::cancelled)?;
+    let retry = Guard::new(Some(cancel.clone()), DRAW_BUDGET, MAX_CALLS);
+    let mut scratch = Vec::new();
+    for y in (0..region.h).step_by(crate::TILE as usize) {
+        for x in (0..region.w).step_by(crate::TILE as usize) {
+            let w = (region.w - x).min(crate::TILE);
+            let h = (region.h - y).min(crate::TILE);
+            let tile = crate::PixelRect::new(region.x + x, region.y + y, w, h);
+            // No new worker pool or page recording per tile.
+            let part = RenderRequest { region: Some(tile), display_list: false, threads: 0, ..*req };
+            // Caller-owned pixels are premultiplied, Bitmap::data is straight.
+            let target = dest.as_ref().map(|_| {
+                scratch.resize((w * h * 4) as usize, 0);
+                (scratch.as_mut_slice(), w)
+            });
+            retry.next_tile();
+            let drawn = render_once(b, &part, cancel, target, visibility.clone(), Some(&retry))?;
+            if drawn.truncated {
+                return Ok(bitmap);
+            }
+            let (src, dst, stride) = match &mut dest {
+                Some((px, stride)) => (&scratch, &mut **px, *stride),
+                None => (&drawn.data, bitmap.data.as_mut_slice(), region.w),
+            };
+            for (i, row) in src.chunks_exact(w as usize * 4).enumerate() {
+                let at = ((y as usize + i) * stride as usize + x as usize) * 4;
+                dst[at..at + row.len()].copy_from_slice(row);
+            }
+        }
+    }
+    bitmap.truncated = false;
+    Ok(bitmap)
+}
+
+fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut dest: Dest<'_>, visibility: Arc<hayro_interpret::OcgVisibility>, retry: Option<&Guard>) -> Result<Bitmap> {
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
@@ -635,7 +680,6 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     {
         return Err(Error::new(ErrorKind::InvalidArgument, format!("{} bytes at a stride of {stride} pixels can't hold {}x{}", px.len(), region.w, region.h)));
     }
-    let visibility = layer_override.unwrap_or_else(|| b.current_visibility());
     let layer_key = visibility.fingerprint();
     let mut settings = b.settings.clone();
     settings.ocg_visibility = Some(visibility);
@@ -702,7 +746,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
         None
     };
     let mut ctx = RenderContext::new_with(w, h, raster_settings(req.threads));
-    let guard = Guard::new(Some(cancel.clone()), DRAW_BUDGET, MAX_CALLS);
+    let guard = retry.cloned().unwrap_or_else(|| Guard::new(Some(cancel.clone()), DRAW_BUDGET, MAX_CALLS));
     {
         let mut tracked = Tracked::new(&mut ctx);
         let finished = guarded(b, || {
@@ -723,6 +767,9 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
         return Err(Error::cancelled());
     }
     let mut data = finish(ctx, w, h, paper, dest.take());
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
     super::pdf3d::composite_posters(b, req, region, &mut data, page_to_pixel, cancel)?;
     Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: guard.exceeded.get(), provisional: false })
 }

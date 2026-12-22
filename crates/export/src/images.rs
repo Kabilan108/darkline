@@ -120,7 +120,7 @@ pub fn render_page_image(
         );
         req = req.region(pr);
     }
-    let bm = doc.render(&req, cancel)?;
+    let bm = doc.render_complete(&req, cancel)?;
     let bytes = encode_rgba(bm.width, bm.height, &bm.data, format, quality)?;
     Ok((bytes, bm.width, bm.height))
 }

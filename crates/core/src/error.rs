@@ -20,6 +20,8 @@ pub enum ErrorKind {
     Cancelled,
     /// The engine failed to render.
     Render,
+    /// The engine returned only part of the requested page.
+    IncompleteRender,
     /// The engine cannot do this.
     Unsupported,
     /// A count, byte or operation budget was exceeded (a 3D model past its limits).
@@ -39,7 +41,7 @@ impl ErrorKind {
             ErrorKind::PageOutOfRange => "page_out_of_range",
             ErrorKind::InvalidArgument => "invalid_argument",
             ErrorKind::Cancelled => "cancelled",
-            ErrorKind::Render => "render_failed",
+            ErrorKind::Render | ErrorKind::IncompleteRender => "render_failed",
             ErrorKind::Unsupported => "unsupported",
             ErrorKind::Limit => "limit",
             ErrorKind::Changed => "changed",

@@ -222,7 +222,15 @@ impl State {
         // at the largest that fits, less sharp, not blank.
         let scale = reader_core::RenderRequest::fitting_scale(doc.page_size(0).ok()?, (dpi / 72.0).clamp(0.1, 12.0));
         let req = reader_core::RenderRequest::page(0, scale).threads(4);
-        let b = doc.render(&req, &reader_core::CancelToken::new()).ok()?;
+        let b = match doc.render_complete(&req, &reader_core::CancelToken::new()) {
+            Ok(bitmap) => bitmap,
+            Err(error) => {
+                if !self.handed && error.kind == reader_core::ErrorKind::IncompleteRender {
+                    self.events.send(Event::Failed(Failure::new(reader_i18n::t::print_failed(), super::print_error(error), &self.job.path)));
+                }
+                return None;
+            }
+        };
         let data = CFData::from_bytes(&b.data);
         let provider = CGDataProvider::with_cf_data(Some(&data))?;
         let rgb = CGColorSpace::new_device_rgb()?;
@@ -380,13 +388,18 @@ impl PrintView {
         let m = p.matrix();
         CGContext::concat_ctm(c, CGAffineTransform { a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5] });
         CGContext::clip_to_rect(c, CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(size.0, size.1)));
-        if st.as_image && st.job.permission == PrintPermission::Allowed {
+        let image = if st.as_image && st.job.permission == PrintPermission::Allowed {
             let dpi = if gc.isDrawingToScreen() { PREVIEW_DPI } else { IMAGE_DPI };
-            if let Some(img) = st.image(idx, dpi * p.scale as f32) {
-                CGContext::set_interpolation_quality(c, CGInterpolationQuality::High);
-                CGContext::draw_image(c, CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(size.0, size.1)), Some(&img));
-            }
+            st.image(idx, dpi * p.scale as f32)
+        } else {
+            None
+        };
+        if let Some(img) = image {
+            CGContext::set_interpolation_quality(c, CGInterpolationQuality::High);
+            CGContext::draw_image(c, CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(size.0, size.1)), Some(&img));
         } else if let Some((_, pdf)) = st.made(idx) {
+            // Fall back to the complete vector page for AppKit's preview and
+            // workflows. The spooler's raster job fails in prepare instead.
             let page = CGPDFDocument::page(Some(pdf), 1);
             CGContext::draw_pdf_page(c, page.as_deref());
         }

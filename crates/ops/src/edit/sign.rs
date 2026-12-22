@@ -159,7 +159,7 @@ pub fn image(name: &str, bytes: &[u8]) -> Result<Signature> {
     let pdf = reader_core::Document::from_bytes(doc.to_bytes(&Default::default())?, None)?;
     let sz = pdf.page_sizes()[0];
     let scale = (1200.0 / sz.w).min(600.0 / sz.h).min(1.0);
-    let b = pdf.render(&reader_core::RenderRequest::page(0, scale), &reader_core::CancelToken::new())?;
+    let b = pdf.render_complete(&reader_core::RenderRequest::page(0, scale), &reader_core::CancelToken::new())?;
     let (w, h) = (b.width as usize, b.height as usize);
     let lum: Vec<f32> = b.data.as_chunks::<4>().0.iter().map(|c| 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32).collect();
     let paper = paper_shade(&b.data, &lum, w, h);
@@ -501,6 +501,6 @@ pub fn render(sig: &Signature, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     let mut d = super::open(std::sync::Arc::new(crate::Bytes::Owned(out)), None, None)?;
     add(&mut d, 0, [0.0, 0.0, w, h], sig, "preview", "D:20260101000000Z")?;
     let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
-    let b = doc.render(&reader_core::RenderRequest::page(0, height as f32 / h as f32), &reader_core::CancelToken::new())?;
+    let b = doc.render_complete(&reader_core::RenderRequest::page(0, height as f32 / h as f32), &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }

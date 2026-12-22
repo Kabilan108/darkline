@@ -498,10 +498,6 @@ impl Renderer<'_> {
         full_charge: bool,
     ) {
         let local = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64);
-        if self.misses_target(props.transform.transform_rect_bbox(local)) {
-            return;
-        }
-
         let mut transform = props.transform;
         let (x, y) = x_y_advances(&transform);
         let target_width = reduce::extent(image.width(), x.length()).ceil() as u32;
@@ -522,6 +518,7 @@ impl Renderer<'_> {
             self.ctx.scale_bound();
         }
 
+        let mut decoded = false;
         match image {
             hayro_interpret::Image::Stencil(s) => {
                 // A colour stencil decodes only what this target shows: a tile of a zoomed-in
@@ -529,6 +526,7 @@ impl Renderer<'_> {
                 let window = matches!(s.paint(), Paint::Color(_)).then(|| self.visible_window(transform, local)).flatten();
                 s.with_stencil_window(
                     |stencil, paint, origin| {
+                        decoded = true;
                         transform *= Affine::translate((origin.0 as f64, origin.1 as f64))
                             * Affine::scale_non_uniform(stencil.scale_factors.0 as f64, stencil.scale_factors.1 as f64);
 
@@ -673,6 +671,7 @@ impl Renderer<'_> {
                 && u64::from(r.width()) * u64::from(r.height()) > (DECODED_IMAGES_BYTES.min(hayro_interpret::hayro_syntax::max_decoded_len()) / 3) as u64
                 && let Some((pixmap, at, bounds)) = reduce::streamed(r, transform, self.global.level, &self.global.guard) =>
             {
+                decoded = true;
                 self.ctx.scale_bound();
                 self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
             }
@@ -684,6 +683,7 @@ impl Renderer<'_> {
                 let mut keep = None;
                 let mut draw =
                     |mut image: ImageData, mut alpha: Option<LumaData>| {
+                        decoded = true;
                         let night = self.theme == crate::PageTheme::Night && {
                             // Scanners can split one page into full-width or full-height bands.
                             // Compare with the whole crop, not with the tile being rendered.
@@ -728,6 +728,11 @@ impl Renderer<'_> {
             }
         }
 
+        // The decoder can decline a reduced allocation without invoking
+        // its callback. That's a budget stop, not a successful blank image.
+        if !full_charge && !decoded {
+            self.global.guard.stop();
+        }
         self.ctx
             .set_aliasing_threshold(self.global.aliasing_threshold);
     }

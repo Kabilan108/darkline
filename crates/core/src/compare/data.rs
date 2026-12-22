@@ -25,7 +25,7 @@ fn b_of_a(al: &Alignment, na: usize) -> Vec<usize> {
 fn gray(d: &Document, page: usize, cancel: &CancelToken) -> Result<Gray> {
     let mut req = RenderRequest::page(page, 1.0);
     req.annotations = false;
-    Ok(Gray::from_bitmap(&d.render(&req, cancel)?))
+    Ok(Gray::from_bitmap(&d.render_complete(&req, cancel)?))
 }
 
 fn one(page: usize, r: Rect, text: String) -> Side {
@@ -36,7 +36,7 @@ fn one(page: usize, r: Rect, text: String) -> Side {
 fn page_pair(a: &Document, b: &Document, x: usize, y: usize, mask: &[Rect], cancel: &CancelToken) -> Result<Vec<Change>> {
     let (ga, gb) = match (gray(a, x, cancel), gray(b, y, cancel)) {
         (Ok(ga), Ok(gb)) => (ga, gb),
-        (Err(e), _) | (_, Err(e)) if e.kind == ErrorKind::Cancelled => return Err(e),
+        (Err(e), _) | (_, Err(e)) if matches!(e.kind, ErrorKind::Cancelled | ErrorKind::IncompleteRender) => return Err(e),
         // A page that can't be drawn isn't compared by its pixels.
         _ => return Ok(Vec::new()),
     };

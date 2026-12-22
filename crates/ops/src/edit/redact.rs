@@ -347,7 +347,7 @@ fn fill_rasters(d: &mut EditDoc, page: usize, patches: &[(Ref, reader_core::Pixe
     let doc = reader_core::Document::from_bytes(src.data().to_vec(), src.password())?.with_overlay(d.overlay()?)?;
     for (id, px, s) in patches {
         let req = reader_core::RenderRequest { annotations: false, ..reader_core::RenderRequest::page(page, *s).region(*px) };
-        let b = doc.render(&req, &reader_core::CancelToken::new())?;
+        let b = doc.render_complete(&req, &reader_core::CancelToken::new())?;
         let (w, h) = (b.width as usize, b.height as usize);
         let mut rgb = Vec::with_capacity(w * h * 3);
         for y in 0..h {

@@ -1,5 +1,6 @@
 use super::{Renderer, convert_fill_rule};
 use crate::hayro::raster::{ExactFill, exact_workers, paint_exact};
+use hayro_interpret::util::RectExt;
 use hayro_interpret::{BlendMode, DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 use std::f64::consts::SQRT_2;
@@ -84,7 +85,51 @@ fn clip_line(a: Point, b: Point, r: Rect) -> Option<(f64, f64)> {
     (t0 < t1).then_some((t0, t1))
 }
 
+/// The strip generator retains coverage, not the path. For a dense polyline
+/// in a small box, charge for its alpha bytes in RGBA-sized units, plus
+/// the transient geometry at the guard's byte rate. The immediate paths
+/// have already streamed part of that cost. Keep the segment charge for
+/// dashes, curves and round joins/caps, and paths too large for the queue.
+pub(super) fn stroke_units(path: &BezPath, stroke: &StrokeProps, bounds: Rect, target: Rect, streamed: usize) -> u64 {
+    let elements = path.elements();
+    let count = elements.len() as u64;
+    // A grazing stroke is still expanded in full before clipping.
+    let pixels = if bounds.overlaps(target) { bounds.expand().area() as u64 } else { 0 };
+    let coverage = pixels.div_ceil(4);
+    if coverage < count && elements.len() <= super::QUEUED_ELEMENTS && bounds.is_finite()
+        && stroke.dash_array.is_empty()
+        && stroke.line_cap != kurbo::Cap::Round && stroke.line_join != kurbo::Join::Round
+        && elements.iter().all(|el| matches!(el, PathEl::MoveTo(_) | PathEl::LineTo(_) | PathEl::ClosePath))
+    {
+        let transient = (size_of_val(elements) - streamed) as u64;
+        count.min(coverage + transient.div_ceil(256))
+    } else {
+        count
+    }
+}
+
 impl Renderer<'_> {
+    /// A display list keeps geometry. On the direct page the rasteriser
+    /// retains strips; Reuse::queue bounds the geometry awaiting its workers.
+    pub(super) fn charge_path(&self, path: &BezPath, props: &DrawProps<'_>, mode: &DrawMode) {
+        let guard = &self.global.guard;
+        let elements = path.elements();
+        let mut units = elements.len() as u64;
+        if self.runs && elements.len() > 2
+            && let DrawMode::Stroke(s) = mode
+            && s.dash_array.is_empty()
+            && props.soft_mask.is_none()
+            && matches!(props.paint, Paint::Color(_))
+        {
+            let stroke = self.stroke_spec(s, false).stroke(&props.transform);
+            let extent = stroke.width * 0.5 * stroke.miter_limit.max(SQRT_2);
+            let bounds = props.transform.transform_rect_bbox(path.control_box().inflate(extent, extent));
+            let target = Rect::new(0., 0., self.ctx.width().into(), self.ctx.height().into());
+            units = stroke_units(path, s, bounds, target, 0);
+        }
+        guard.charge(units + 1);
+    }
+
     pub(super) fn stroke_spec(&self, stroke_props: &StrokeProps, is_text: bool) -> StrokeSpec {
         StrokeSpec {
             line_width: stroke_props.line_width,

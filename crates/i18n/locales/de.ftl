@@ -330,6 +330,7 @@ markup-move-down = Nach unten verschieben
 markup-delete-note = Notiz löschen
 page-n = Seite { $n }
 page-failed = Seite konnte nicht dargestellt werden
+page-incomplete = Die Seite konnte nicht vollständig gezeichnet werden. Versuche es mit einer niedrigeren Auflösung.
 pages-duplicate = Duplizieren
 pages-delete = Löschen
 pages-extract = Extrahieren …

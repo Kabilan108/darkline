@@ -134,6 +134,14 @@ impl std::fmt::Debug for Bitmap {
 }
 
 impl Bitmap {
+    /// A partial image is useful on screen, but must not become a finished file or print job.
+    pub fn require_complete(self, page: usize) -> crate::Result<Self> {
+        if self.truncated {
+            return Err(crate::Error::new(crate::ErrorKind::IncompleteRender, format!("page {} is incomplete: drawing stopped at the renderer’s limit", page + 1)));
+        }
+        Ok(self)
+    }
+
     pub fn byte_len(&self) -> usize {
         self.data.len()
     }

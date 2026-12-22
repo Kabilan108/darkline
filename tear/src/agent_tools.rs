@@ -178,7 +178,7 @@ pub struct Session {
 /// The CLI's binary: READER_CLI_BIN, else the [[bin]] apps/cli/Cargo.toml names, beside this host
 /// (both built into the same target folder). The repository is found from this crate's path to
 /// reader-ops.
-fn cli_binary() -> Result<PathBuf, Failure> {
+pub(crate) fn cli_binary() -> Result<PathBuf, Failure> {
     if let Ok(p) = std::env::var("READER_CLI_BIN") {
         return Ok(PathBuf::from(p));
     }

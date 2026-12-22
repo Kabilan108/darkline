@@ -145,8 +145,8 @@ fn run(job: Job, parent: &str) -> Result<(), Fail> {
         .spawn(move || {
             let t = rune::time::now();
             let mut w = std::io::BufWriter::with_capacity(1 << 20, writer);
-            let r = reader_ops::print::print_to(&doc, &options, &mut w).map_err(|e| reader_log::chain(&e));
-            let r = r.and_then(|r| std::io::Write::flush(&mut w).map(|_| r).map_err(|e| reader_log::chain(&e)));
+            let r = reader_ops::print::print_to(&doc, &options, &mut w);
+            let r = r.and_then(|r| std::io::Write::flush(&mut w).map(|_| r).map_err(|e| reader_core::Error::new(reader_core::ErrorKind::Io, reader_log::chain(&e))));
             if let Ok(r) = &r {
                 super::trace(&format!("print job: {} pages, {} bytes into the portal's pipe in {:.1} ms", r.pages, r.bytes, t.elapsed().as_secs_f64() * 1000.0));
             }
@@ -162,9 +162,13 @@ fn run(job: Job, parent: &str) -> Result<(), Fail> {
     // writer (a broken pipe) instead of leaving it waiting.
     let fd = Fd::from(std::os::fd::OwnedFd::from(reader));
     let sent = request(&conn, "Print", &(parent, job.title.as_str(), fd, o), &t);
-    let written = writing.join().unwrap_or_else(|_| Err("the job's writer stopped".into()));
-    sent?;
-    written.map_err(Fail::Other)
+    let written = writing.join().map_err(|_| Fail::Other("the job's writer stopped".into()))?;
+    // A failed raster job closes the pipe before its first byte. Don't
+    // replace the drawing failure with the portal's empty-file error.
+    if !written.as_ref().is_err_and(|e| e.kind == reader_core::ErrorKind::IncompleteRender) {
+        sent?;
+    }
+    written.map_err(|e| Fail::Other(super::print_error(e)))
 }
 
 trait CloneAll {

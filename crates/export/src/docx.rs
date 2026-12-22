@@ -338,7 +338,7 @@ impl Writer {
         // Drawn directly: a page's display list would be kept for one figure (progit's 186 took
         // 585 MB with them, 255 MB without).
         let bmp = match doc.render(&RenderRequest { region: Some(region), display_list: false, ..RenderRequest::page(page, scale) }, cancel) {
-            Ok(b) => b,
+            Ok(b) => b.require_complete(page)?,
             Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
             // A figure that won't draw is left out, as an image that won't save is.
             Err(_) => return Ok(None),

@@ -301,6 +301,7 @@ markup-move-down = 下移
 markup-delete-note = 删除备注
 page-n = 第 { $n } 页
 page-failed = 无法显示此页面
+page-incomplete = 无法完整绘制页面。请尝试降低分辨率。
 pages-duplicate = 制作副本
 pages-delete = 删除
 pages-extract = 提取…

@@ -314,7 +314,7 @@ fn write_job(doc: &EditDoc, o: &PrintOptions, out: Out) -> Result<PrintReport> {
             let which: Vec<usize> = if dpi.is_some() { (0..o.pages.len()).collect() } else { hidden_layers.clone() };
             report.image_dpi = Some(dpi.unwrap_or(IMAGE_DPI));
             report.image_pages = which.len();
-            let r = raster::pages_as_images(&vector, out, &which, dpi.unwrap_or(IMAGE_DPI), dpi.is_some(), &mut report.warnings);
+            let r = raster::pages_as_images(&vector, out, &which, &o.pages, dpi.unwrap_or(IMAGE_DPI), dpi.is_some());
             report.timings.images_ms = ms(t);
             r
         });

@@ -985,3 +985,66 @@ fn invalid_stroke_width_cannot_make_pattern_coverage_negative() {
     let doc = open(pdf_with_resources("[0 0 1 1]", content.as_bytes(), resources, vec![]));
     doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
 }
+
+#[path = "../fixtures/heavy_page.rs"]
+mod heavy_page;
+
+/// #641: a wide band exhausts the scene on declared image sizes. The same
+/// images fit in their own tiles. Check both caller-owned and straight RGBA.
+#[test]
+fn dense_band_retries_in_tiles() {
+    let mut body: String = (0..24).map(|i| format!("q 10 0 0 10 {} 20 cm /Im Do Q\n", i * 128)).collect();
+    body.push_str("0 0 1 rg 20 0 3010 8 re f");
+    let dict = "/Type /XObject /Subtype /Image /Width 30000 /Height 30000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
+    let doc = open(pdf("[0 0 3072 32]", body.as_bytes(), Some((dict, &fixture("jpeg-8-black.jpg")))));
+    let req = RenderRequest::page(0, 1.).region(PixelRect::new(1, 1, 3070, 31));
+    let cancel = CancelToken::new();
+    let b = doc.render(&req, &cancel).unwrap();
+    assert!(!b.truncated);
+    let mut pixels = vec![0; 3072 * 31 * 4];
+    assert!(!doc.render_into(&req, &mut pixels, 3072, &cancel).unwrap().truncated);
+    for (row, direct) in b.data.as_chunks::<{ 3070 * 4 }>().0.iter().zip(pixels.as_chunks::<{ 3072 * 4 }>().0) {
+        assert!(row.as_slice() == &direct[..row.len()]);
+    }
+    let px = |x: usize, y: usize| &b.data[(y * 3070 + x) * 4..][..3];
+    for i in 0..24usize {
+        assert_eq!(px(i * 128 + 4, 6), [0; 3]);
+    }
+    assert_eq!(px(3000, 27), [0, 0, 255]);
+
+    // A reduced decode that never supplied pixels is not a successful retry.
+    let missing = open(pdf("[0 0 3072 32]", body.as_bytes(), Some((dict, b"a"))));
+    assert!(missing.render(&req, &cancel).unwrap().truncated);
+}
+
+/// #641: the page's last rows and the bar painted after all 9 million segments
+/// disappeared, even from a strip containing only a few rows.
+#[test]
+#[ignore = "full nine-million-segment print sweep; run with --release --ignored"]
+fn heavy_page_is_complete() {
+    let objects = heavy_page::objects().into_iter().map(String::into_bytes).collect();
+    let doc = open(with_xref(objects));
+    for (scale, bands) in [(1., false), (1.64, false), (3., false), (600. / 72., true), (600. / 72., false)] {
+        let (w, h) = RenderRequest::full_pixels(doc.page_size(0).unwrap(), scale);
+        let rows = if bands { (16 << 20) / (4 * w) } else { h };
+        let mut count = 0;
+        for y in (0..h).step_by(rows as usize) {
+            let req = RenderRequest::page(0, scale).region(PixelRect::new(0, y, w, rows)).threads(4);
+            let b = doc.render(&req, &CancelToken::new()).unwrap();
+            assert!(!b.truncated, "{scale}x at {y}");
+            let sample = |x: u32, row: u32| &b.data[((row - y) * w + x) as usize * 4..][..3];
+            let px = |n| (n as f32 * scale) as u32;
+            for i in 0..1000 {
+                let row = px(714 - i / 40 * 28);
+                if (y..y + b.height).contains(&row) {
+                    assert!((px(22 + i % 40 * 14)..px(32 + i % 40 * 14)).any(|x| sample(x, row)[0] < 160), "{scale}x shape {i}");
+                    count += 1;
+                }
+            }
+            if y + b.height == h {
+                assert_eq!(sample(px(300), px(745)), [0, 0, 255]);
+            }
+        }
+        assert_eq!(count, 1000);
+    }
+}

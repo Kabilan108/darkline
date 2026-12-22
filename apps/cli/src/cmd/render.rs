@@ -87,8 +87,7 @@ struct Output {
     height: u32,
     scale: f32,
     ms: f32,
-    /// Drawing stopped at the safety budget (a hostile or absurdly heavy page).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// False for a completed image. An incomplete page fails before encoding.
     truncated: bool,
 }
 
@@ -177,7 +176,7 @@ pub fn render_page(doc: &Document, req: &RenderRequest, on: &[LayerId], off: &[L
     } else {
         doc.render_with_layers(req, on, off, preserve_rb, &cancel)?
     };
-    Ok((bm, t0.elapsed().as_secs_f32() * 1000.0))
+    Ok((bm.require_complete(req.page)?, t0.elapsed().as_secs_f32() * 1000.0))
 }
 
 /// Resolve every `--layer-on` / `--layer-off` query once for a document: its exact name, its

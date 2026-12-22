@@ -315,6 +315,7 @@ markup-move-down = Aşağı taşı
 markup-delete-note = Notu Sil
 page-n = Sayfa { $n }
 page-failed = Bu sayfa gösterilemedi
+page-incomplete = Sayfanın tamamı çizilemedi. Daha düşük bir çözünürlük deneyin.
 pages-duplicate = Çoğalt
 pages-delete = Sil
 pages-extract = Çıkar…

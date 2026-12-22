@@ -42,7 +42,8 @@ impl Renderer<'_> {
             Mask::from_parts(Vec::new(), 0, 0)
         } else {
             // Like a decoded image, charge the RGBA scratch in 256-byte units.
-            self.global.guard.charge((area.area() as u64 * 4).div_ceil(256));
+            self.global.guard.charge(0);
+            self.global.guard.charge_scene((area.area() as u64 * 4).div_ceil(256));
             raster_mask(mask, *self.ctx.render_settings(), area, self.global)
         };
         let coverage = mask.placed(origin, size, outside[0]);

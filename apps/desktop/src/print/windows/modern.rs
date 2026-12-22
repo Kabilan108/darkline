@@ -365,7 +365,7 @@ impl IPrintPreviewPageCollection_Impl for Collection_Impl {
         let bmp = Document::open(handoff.path()).map_err(|e| fail(reader_log::chain(&e))).and_then(|sheets| {
             let mut req = RenderRequest::page(0, scale);
             req.threads = threads();
-            sheets.render(&req, &CancelToken::new()).map_err(|e| fail(reader_log::chain(&e)))
+            sheets.render_complete(&req, &CancelToken::new()).map_err(|e| fail(super::super::print_error(e)))
         });
         handoff.done();
         let bmp = bmp?;
@@ -470,7 +470,7 @@ fn print(job: &Job, plan: &Plan, target: &IPrintDocumentPackageTarget) -> Result
                     let t = rune::time::now();
                     let mut req = RenderRequest::page(i, scale).region(PixelRect::new(0, y, w, bh));
                     req.threads = threads();
-                    let bmp = sheets.render(&req, &cancel).map_err(|e| reader_log::chain(&e))?;
+                    let bmp = sheets.render_complete(&req, &cancel).map_err(super::super::print_error)?;
                     spent[0] += t.elapsed().as_secs_f64() * 1000.0;
                     let t = rune::time::now();
                     let png = png(&wic, &bmp.data, bmp.width, bmp.height, plan.grey).map_err(e)?;

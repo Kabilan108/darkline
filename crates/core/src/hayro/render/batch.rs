@@ -131,7 +131,8 @@ impl Batch {
         // stream costs one more target of pixels.
         let (w, h) = (ctx.width(), ctx.height());
         let area = u64::from(w) * u64::from(h);
-        guard.charge(64 + area / 256);
+        guard.charge(64);
+        guard.charge_scene(area / 256);
         let target = Rect::new(0., 0., w.into(), h.into());
         let mut pixels = Pixmap::new(w, h);
         pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0.fill(paper);
@@ -355,7 +356,8 @@ impl Batch {
                 }
                 let stroke = r.stroke_spec(s, false).stroke(&t);
                 let extent = stroke_extent(&stroke);
-                if !t.transform_rect_bbox(path.control_box().inflate(extent, extent)).overlaps(self.target) {
+                let bounds = t.transform_rect_bbox(path.control_box().inflate(extent, extent));
+                if !bounds.overlaps(self.target) {
                     return true;
                 }
                 if large && s.dash_array.is_empty() {
@@ -366,7 +368,7 @@ impl Batch {
                 if !s.dash_array.is_empty() && (stroke.dash_pattern.is_empty() || super::path::many_dashes(path, &stroke)) {
                     return false;
                 }
-                guard.account(path.elements().len() as u64 + 1, 0);
+                guard.account(super::path::stroke_units(path, s, bounds, self.target, size_of_val(path.elements()) / 4) + 1, 0);
                 self.generator.generate_stroked_path(path.iter(), &stroke, t, None, &mut self.scratch, None);
             }
             _ => return false,

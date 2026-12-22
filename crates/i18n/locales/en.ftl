@@ -633,6 +633,8 @@ markup-delete-note = Delete note
 page-n = Page { $n }
 # Over a page the engine couldn't draw (the rest of the document still works).
 page-failed = Couldn’t draw this page
+# Details when image export or printing stops rather than give a partial page.
+page-incomplete = Couldn’t draw the entire page. Try a lower resolution.
 # Page thumbnails' context menu: copies the selected pages.
 pages-duplicate = Duplicate
 # Page thumbnails' context menu: deletes the selected pages.

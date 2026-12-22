@@ -301,6 +301,7 @@ markup-move-down = 下へ移動
 markup-delete-note = ノートを削除
 page-n = ページ{ $n }
 page-failed = このページを表示できませんでした
+page-incomplete = ページ全体を描画できませんでした。解像度を下げてお試しください。
 pages-duplicate = 複製
 pages-delete = 削除
 pages-extract = 抽出…

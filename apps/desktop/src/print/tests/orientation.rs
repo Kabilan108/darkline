@@ -84,3 +84,29 @@ fn mixed_crops_and_quarter_turns_print_once_inside_asymmetric_margins() {
         }
     }
 }
+
+#[test]
+fn incomplete_page_cannot_be_exported_or_spooled() {
+    use reader_export::images::{PageImageFormat, render_page_image};
+    let content = "q 50 0 0 50 0 0 cm /X Do Q\n".repeat(125);
+    let bytes = super::pdf(&[
+        "<</Type /Catalog /Pages 2 0 R>>",
+        "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+        "<</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources <</XObject <</X 5 0 R>>>>>>",
+        &format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<</Type /XObject /Subtype /Image /Width 30000 /Height 30000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Length 1>>\nstream\na\nendstream",
+    ]);
+    let doc = Document::from_bytes(bytes.clone(), None).unwrap();
+    let cancel = CancelToken::new();
+    assert!(doc.render(&RenderRequest::page(0, 1.), &cancel).unwrap().truncated);
+    for fmt in [PageImageFormat::Png, PageImageFormat::Jpeg] {
+        let err = render_page_image(&doc, 0, 72., None, fmt, 90, &cancel).unwrap_err();
+        assert_eq!(err.kind, reader_core::ErrorKind::IncompleteRender);
+    }
+    let edit = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).unwrap();
+    let options = PrintOptions { as_image: Some(72.), ..PrintOptions::all(1) };
+    let mut spool = Vec::new();
+    let err = reader_ops::print::print_to(&edit, &options, &mut spool).unwrap_err();
+    assert_eq!(err.kind, reader_core::ErrorKind::IncompleteRender);
+    assert!(spool.is_empty());
+}

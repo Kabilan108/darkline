@@ -583,6 +583,11 @@ impl Document {
         crate::error::contained(ErrorKind::Render, "drawing the page", || self.inner.backend.rasterizer().render(req, cancel))
     }
 
+    /// Rasterise for output: fail rather than return a partially drawn page.
+    pub fn render_complete(&self, req: &RenderRequest, cancel: &CancelToken) -> Result<Bitmap> {
+        self.render(req, cancel)?.require_complete(req.page)
+    }
+
     /// Rasterise a page region with `turn_on` then `turn_off` applied to the document's default
     /// layer state, without changing the document's own state (a print, a preview).
     pub fn render_with_layers(&self, req: &RenderRequest, turn_on: &[LayerId], turn_off: &[LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
@@ -854,7 +859,7 @@ impl Document {
                     (r.height() * scale).ceil() as u32,
                 ));
             }
-            let image = self.render(&req, cancel)?;
+            let image = self.render_complete(&req, cancel)?;
             let mut got = r.recognize(&image, cancel)?;
             for l in &mut got.lines {
                 l.block += 1000 * n as u32;

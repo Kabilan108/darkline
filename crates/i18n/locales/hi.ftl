@@ -312,6 +312,7 @@ markup-move-down = नीचे ले जाएँ
 markup-delete-note = नोट हटाएँ
 page-n = पृष्ठ { $n }
 page-failed = यह पृष्ठ दिखाया नहीं जा सका
+page-incomplete = पूरा पेज नहीं बनाया जा सका। कम रिज़ॉल्यूशन आज़माएँ।
 pages-duplicate = डुप्लिकेट करें
 pages-delete = हटाएँ
 pages-extract = निकालें…

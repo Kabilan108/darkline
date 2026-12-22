@@ -301,6 +301,7 @@ markup-move-down = 아래로 이동
 markup-delete-note = 메모 삭제
 page-n = 페이지 { $n }
 page-failed = 이 페이지를 표시할 수 없음
+page-incomplete = 페이지 전체를 그리지 못했습니다. 해상도를 낮춰 보세요.
 pages-duplicate = 복제
 pages-delete = 삭제
 pages-extract = 추출…

@@ -811,7 +811,7 @@ pub fn render(look: &Look, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
     let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
     req.background = [0, 0, 0, 0];
-    let b = doc.render(&req, &reader_core::CancelToken::new())?;
+    let b = doc.render_complete(&req, &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }
 
@@ -858,7 +858,7 @@ fn pdf_page(bytes: &[u8], white: bool) -> Result<(u32, u32, Vec<u8>)> {
     if !white {
         req.background = [0, 0, 0, 0];
     }
-    let b = doc.render(&req, &reader_core::CancelToken::new())?;
+    let b = doc.render_complete(&req, &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }
 
@@ -886,7 +886,7 @@ fn as_rgba(name: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let pdf = reader_core::Document::from_bytes(doc.to_bytes(&Default::default())?, None)?;
     let sz = pdf.page_sizes()[0];
     let scale = (MAX_SIDE / sz.w).min(MAX_SIDE / sz.h).min(1.0);
-    let b = pdf.render(&reader_core::RenderRequest::page(0, scale), &reader_core::CancelToken::new())?;
+    let b = pdf.render_complete(&reader_core::RenderRequest::page(0, scale), &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }
 

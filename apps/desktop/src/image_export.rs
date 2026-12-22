@@ -579,6 +579,9 @@ fn start_write_entries(s: &mut App, entries: Vec<(String, Vec<u8>)>, folder: Pat
 }
 
 fn render_error(e: reader_core::Error) -> String {
+    if e.kind == reader_core::ErrorKind::IncompleteRender {
+        return t::page_incomplete().into();
+    }
     e.message
 }
 

@@ -311,7 +311,7 @@ fn sheet_page(sheets: &Document, i: usize, device: &Device, spent: &mut [f64; 3]
         let t = rune::time::now();
         let mut req = RenderRequest::page(i, scale).region(PixelRect::new(0, y, w, bh));
         req.threads = threads();
-        let bmp = sheets.render(&req, &cancel).map_err(|e| reader_log::chain(&e))?;
+        let bmp = sheets.render_complete(&req, &cancel).map_err(super::print_error)?;
         let (bits, info) = dib(&bmp.data, bmp.width, bmp.height, grey);
         spent[0] += t.elapsed().as_secs_f64() * 1000.0;
         let t = rune::time::now();

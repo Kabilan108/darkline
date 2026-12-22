@@ -231,7 +231,7 @@ pub fn content_bounds(doc: &Document, page: usize) -> Result<Option<[f64; 4]>> {
     let size = doc.page_size(page)?;
     // One pixel a point, fewer for very large pages (a 1 m map stays under 16 M pixels).
     let scale = (16e6 / (size.w as f64 * size.h as f64).max(1.0)).sqrt().min(1.0) as f32;
-    let b = doc.render(&RenderRequest::page(page, scale), &CancelToken::new())?;
+    let b = doc.render_complete(&RenderRequest::page(page, scale), &CancelToken::new())?;
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for y in 0..b.height {
         let row = &b.data[(y * b.width * 4) as usize..((y + 1) * b.width * 4) as usize];

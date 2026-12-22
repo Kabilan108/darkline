@@ -584,7 +584,7 @@ fn page_image(session: &Session, doc: u64, a: &Map<String, Value>) -> Result<Mcp
     let want = a.get("scale").and_then(|s| s.as_f64()).unwrap_or(1.5) as f32;
     let scale = want.clamp(0.1, 4.0).min(MAX_SIDE / size.w.max(size.h).max(1.0));
     let req = RenderRequest::page(page, scale);
-    let bmp = d.render(&req, &CancelToken::new()).map_err(|e| e.to_string())?;
+    let bmp = d.render_complete(&req, &CancelToken::new()).map_err(|e| e.to_string())?;
     // Premultiplied RGBA on white: what the page looks like.
     let mut rgb = Vec::with_capacity(bmp.data.len() / 4 * 3);
     for px in bmp.data.as_chunks::<4>().0 {

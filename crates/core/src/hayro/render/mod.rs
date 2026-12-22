@@ -80,6 +80,7 @@ pub(crate) struct GuardInner {
     budget: u64,
     max_calls: u64,
     used: std::cell::Cell<u64>,
+    scene: std::cell::Cell<u64>,
     calls: std::cell::Cell<u64>,
     samples: std::cell::Cell<u64>,
     pub(crate) exceeded: std::cell::Cell<bool>,
@@ -95,7 +96,7 @@ impl std::ops::Deref for Guard {
 
 impl Guard {
     pub(crate) fn new(cancel: Option<crate::render::CancelToken>, budget: u64, max_calls: u64) -> Self {
-        Self(std::rc::Rc::new(GuardInner { cancel, budget, max_calls, used: Default::default(), calls: Default::default(), samples: Default::default(), exceeded: Default::default(), cancelled: Default::default() }))
+        Self(std::rc::Rc::new(GuardInner { cancel, budget, max_calls, used: Default::default(), scene: Default::default(), calls: Default::default(), samples: Default::default(), exceeded: Default::default(), cancelled: Default::default() }))
     }
 
     /// Long single draws can run for many scanlines between device calls.
@@ -112,6 +113,23 @@ impl Guard {
     fn charge(&self, units: u64) -> bool {
         self.account(units, 1);
         false
+    }
+
+    /// Only the tile's own pixels go away after compositing. Reinterpreting
+    /// content, even offscreen, must share one work and call budget across
+    /// the entire retry, not a fresh allowance per tile.
+    pub(super) fn next_tile(&self) {
+        self.used.set(self.used.get() - self.scene.replace(0));
+    }
+
+    fn charge_scene(&self, units: u64) {
+        self.account(units, 0);
+        self.scene.set(self.scene.get() + units);
+    }
+
+    fn stop(&self) -> ! {
+        self.exceeded.set(true);
+        std::panic::resume_unwind(Box::new(StopRender))
     }
 
     // Streamed pixels and transient edges, like image samples, don't leave a
@@ -348,19 +366,32 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         // limit of a few bytes was a canvas-sized mask, 8 GB in 14 s), and a page gets halves
         // for at most 16 images.
         const SMALLEST_SHARE: u64 = 64 + 64;
+        // A strip doesn't decode the images in the other strips. Still count
+        // every placement: an offscreen form can do just as much interpreter work.
+        let local = Rect::new(0., 0., image.width() as f64, image.height() as f64);
+        let bounds = props.transform.transform_rect_bbox(local);
+        if self.misses_target(bounds) {
+            self.global.guard.charge(64);
+            return;
+        }
         let pixels = u64::from(image.width()) * u64::from(image.height());
         let units = 64 + pixels.min(max_decoded_len() as u64) / 256;
         let left = self.global.guard.left();
         let share = left / 2;
-        if units <= left || share < SMALLEST_SHARE {
-            if self.global.guard.charge(units) {
-                return;
-            }
+        let full = units <= left || share < SMALLEST_SHARE;
+        let decode = if full { units } else { share } - 64;
+        let guard = &self.global.guard;
+        guard.charge(64);
+        // A placement spanning many tiles can incur a full decode in each.
+        // Only release the decode charge for tile-sized placements.
+        if bounds.width() <= f64::from(crate::TILE) && bounds.height() <= f64::from(crate::TILE) {
+            guard.charge_scene(decode);
+        } else {
+            guard.account(decode, 0);
+        }
+        if full {
             Self::draw_pdf_image(self, image, props, true);
         } else {
-            if self.global.guard.charge(share) {
-                return;
-            }
             let bytes = usize::try_from((share - 64).saturating_mul(256)).unwrap_or(usize::MAX);
             with_max_decoded_len(bytes, || Self::draw_pdf_image(self, image, props, false));
         }
@@ -444,9 +475,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             }
             self.finish_batch();
         }
-        if self.global.guard.charge(path.elements().len() as u64 + 1) {
-            return;
-        }
+        self.charge_path(path, &props, draw_mode);
         if self.join_strokes(path, &props, draw_mode) {
             return;
         }
@@ -1016,7 +1045,9 @@ mod sequential {
         };
         let (used, calls) = guard.used();
         let samples = guard.samples.get();
-        guard.charge(64 + area as u64 / 256);
+        let scene = guard.scene.get();
+        guard.charge(64);
+        guard.charge_scene(area as u64 / 256);
         let parallel = r.ctx.render_settings().num_threads > 1;
         // As on the regular batch path, a budget stop submits the prefix
         // already painted. Cancellation still unwinds without submitting.
@@ -1034,6 +1065,7 @@ mod sequential {
             guard.used.set(used);
             guard.calls.set(calls);
             guard.samples.set(samples);
+            guard.scene.set(scene);
             return false;
         }
         surface.settle();
@@ -1326,17 +1358,15 @@ mod sequential {
                     }
                     let stroke = self.r.stroke_spec(s, false).stroke(&t);
                     let extent = stroke.width * 0.5 * stroke.miter_limit.max(2.);
-                    if !t
-                        .transform_rect_bbox(path.control_box().inflate(extent, extent))
-                        .overlaps(self.target)
-                    {
+                    let bounds = t.transform_rect_bbox(path.control_box().inflate(extent, extent));
+                    if !bounds.overlaps(self.target) {
                         return true;
                     }
                     if !s.dash_array.is_empty() && (stroke.dash_pattern.is_empty() || super::path::many_dashes(path, &stroke)) {
                         return false;
                     }
                     if self.mask.is_empty() {
-                        guard.account(path.elements().len() as u64 + 1, 0);
+                        guard.account(super::path::stroke_units(path, s, bounds, self.target, size_of_val(path.elements()) / 4) + 1, 0);
                     }
                     self.generator
                         .generate_stroked_path(path.iter(), &stroke, t, None, &mut self.strips, None);
