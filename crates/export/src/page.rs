@@ -464,13 +464,49 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
     out
 }
 
+/// A raised symbol can break one line into several in the text layer. Appending the next
+/// line to the left piece would read the whole block before the words on the right.
+fn skips_line_end(lines: &[Line], j: usize, i: usize, cancel: &CancelToken, ops: &mut usize) -> reader_core::Result<bool> {
+    // Only a short run in stream order, with the next line under both ends of it.
+    if !(2..=8).contains(&i.saturating_sub(j)) {
+        return Ok(false);
+    }
+    let (left, right, next) = (&lines[j], &lines[i - 1], &lines[i]);
+    let em = left.size;
+    if right.order + 1 != next.order
+        || left.mono || left.bold || right.bold || next.bold
+        || (next.bbox.x0 - left.bbox.x0).abs() > 1.5 * em
+        || next.bbox.x1 < right.bbox.center().x
+        || (right.bbox.y1 - left.bbox.y1).abs() > 0.2 * em
+        || (right.size - em).abs() > 0.2 * em
+    {
+        return Ok(false);
+    }
+    // A subscript may tuck under a superscript. A gap wider than a space may be a gutter.
+    for pair in lines[j..i].windows(2) {
+        check_cancel(cancel, ops)?;
+        let (a, b) = (&pair[0], &pair[1]);
+        let gap = b.bbox.x0 - a.bbox.x1;
+        if *ops > MAX_LINE_SCAN_OPS || a.order + 1 != b.order || b.mono
+            || b.bbox.x0 <= a.bbox.x0 || gap < -1.2 * em || gap > 0.6 * em
+            || b.bbox.y1 <= left.bbox.y0 || b.bbox.y0 >= left.bbox.y1
+        {
+            return Ok(false);
+        }
+    }
+    // Single letters in a displayed formula aren't evidence of prose.
+    let words = |l: &Line| l.text.split(|c: char| !c.is_alphabetic()).filter(|s| s.chars().nth(1).is_some()).take(2).count();
+    Ok(words(left) > 0 && words(right) >= 2 && words(next) >= 2 && !lines[j..=i].iter().any(|l| l.text.chars().any(is_rtl)))
+}
+
 /// Lines into blocks: a line joins the block whose last line is just above it, overlapping it
 /// or aligned with it, in the same size and kind (code, bold); of two as near, the one it starts
 /// under (a CV's bullets under the job title, not the dates at the right on its line).
-fn blocks(lines: Vec<Line>, cancel: &CancelToken, scan_ops: &mut usize) -> reader_core::Result<Vec<Vec<Line>>> {
+fn blocks(lines: Vec<Line>, rtl_page: bool, cancel: &CancelToken, scan_ops: &mut usize) -> reader_core::Result<Vec<Vec<Line>>> {
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by(|&a, &b| lines[a].bbox.y0.total_cmp(&lines[b].bbox.y0).then(lines[a].bbox.x0.total_cmp(&lines[b].bbox.x0)));
     let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut contiguous = vec![true; lines.len()];
     // Regression guard (T14-003): maintain active groups whose last line is still within reach of
     // the top-to-bottom sweep, and poll cancellation + a work budget so thousands of isolated
     // single-line blocks never trigger an uncancellable O(N^2) group scan.
@@ -541,6 +577,19 @@ fn blocks(lines: Vec<Line>, cancel: &CancelToken, scan_ops: &mut usize) -> reade
             && gu - g0 < 0.25 * li.bbox.height().max(1.0)
         {
             best = Some((u, gu));
+        }
+        // Only split an uninterrupted run. If the block already skipped other lines (e.g.
+        // parts of a display equation), they too would come before the continuation.
+        if !rtl_page && let Some((g, _)) = best && contiguous[g] {
+            let j = *groups[g].last().unwrap();
+            // A list or caption owns the lines wrapped under it only within its block.
+            if skips_line_end(&lines, j, i, cancel, &mut ops)?
+                && groups[g].iter().all(|&k| crate::doc::marker(&lines[k].text).is_none() && !crate::doc::caption(&lines[k].text))
+            {
+                best = None;
+            } else {
+                contiguous[g] = j + 1 == i && lines[j].order + 1 == li.order;
+            }
         }
         match best {
             Some((g, _)) => groups[g].push(i),
@@ -1142,7 +1191,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     });
 
     // Blocks, then everything in reading order.
-    let groups = blocks(lines, cancel, &mut scan_ops)?;
+    let groups = blocks(lines, rtl_page, cancel, &mut scan_ops)?;
     enum Raw {
         Block(Vec<Line>),
         Table(usize),

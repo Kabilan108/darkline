@@ -244,6 +244,25 @@ fn first_columns_notes(d: &Path) {
 }
 
 #[test]
+fn raised_brackets_keep_the_end_of_the_line_before_the_next() {
+    let d = tmp("raised-brackets");
+    let f = one_page(&d, r"BT /F1 10 Tf 92 552 Td (We define the variable as) Tj ET
+BT /F1 10 Tf 207 560 Td (\() Tj ET
+BT /F1 10 Tf 212 552 Td (x + y) Tj ET
+BT /F1 10 Tf 234 560 Td (\)) Tj ET
+BT /F1 10 Tf 242 552 Td (for the example. With this in) Tj ET
+BT /F1 10 Tf 92 540 Td (mind, the next sentence continues on this line and the paragraph is now complete.) Tj ET
+BT /F1 10 Tf 92 528 Td (Another two lines repeat the same explanation here for clarity and then go on) Tj ET
+BT /F1 10 Tf 92 516 Td (to the next subject.) Tj ET");
+    let md = ok(&["export", "--to", "md", s(&f)]);
+    let positions = ["We define", "With this in", "mind,", "Another two lines"].map(|phrase| {
+        assert_eq!(md.matches(phrase).count(), 1, "{md}");
+        md.find(phrase).unwrap()
+    });
+    assert!(positions.is_sorted(), "{md}");
+}
+
+#[test]
 fn each_line_is_read_once_and_the_same_each_run() {
     run("lines", &[
         ("88b4018c", "a drop-capped heading isn't doubled", drop_capped_heading),
