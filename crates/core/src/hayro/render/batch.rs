@@ -125,11 +125,12 @@ impl Batch {
             return None;
         }
 
+        // At any size: a whole page drawn from commands instead keeps a copy of the clip's
+        // coverage for each fill under it, more the larger the page (a dense page at 3.75x: 5.3 GB,
+        // and past 2 GiB of it vello's coverage index overflowed), where its tiles stream. The
+        // stream costs one more target of pixels.
         let (w, h) = (ctx.width(), ctx.height());
         let area = u64::from(w) * u64::from(h);
-        if area * 4 > bytes {
-            return None;
-        }
         guard.charge(64 + area / 256);
         let target = Rect::new(0., 0., w.into(), h.into());
         let mut pixels = Pixmap::new(w, h);

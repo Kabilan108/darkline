@@ -136,6 +136,27 @@ struct State {
 }
 
 impl State {
+    /// The first queued job whose tile isn't being drawn (`only`: that job, if it's first),
+    /// taken off the queue and marked in flight. A tile asked for again while its cancelled
+    /// render still runs waits in the queue until that render ends: two renders of one tile
+    /// would share its in-flight entry, and the cancelled one would drop the other's.
+    fn start(&mut self, only: Option<TileKey>) -> Option<(TileJob, CancelToken)> {
+        let at = match only {
+            Some(k) => (self.queue.front()?.key == k && !self.in_flight.contains_key(&k)).then_some(0)?,
+            None => self.queue.iter().position(|j| !self.in_flight.contains_key(&j.key))?,
+        };
+        let job = self.queue.remove(at)?;
+        let cancel = CancelToken::new();
+        self.in_flight.insert(job.key, cancel.clone());
+        Some((job, cancel))
+    }
+
+    /// Whether a queued job can start now (see `start`).
+    #[cfg(feature = "threads")]
+    fn startable(&self) -> bool {
+        self.queue.iter().any(|j| !self.in_flight.contains_key(&j.key))
+    }
+
     fn evict(&mut self, keep: Option<TileKey>) {
         while self.bytes > self.budget {
             // Tiles go before previews: a preview is the fallback everything else draws on.
@@ -301,8 +322,9 @@ impl PageRenderer {
     }
 
     /// Replace the queue with `jobs` (highest priority first). Jobs already cached or in
-    /// flight are skipped; in-flight jobs no longer wanted are told to cancel. Cached entries
-    /// for these jobs are kept out of eviction.
+    /// flight are skipped; in-flight jobs no longer wanted are told to cancel. A job whose
+    /// render was told to cancel (scrolled away and back before it noticed) is queued again: that
+    /// render ends without pixels. Cached entries for these jobs are kept out of eviction.
     pub fn want(&self, jobs: Vec<TileJob>) {
         let mut s = self.shared.state.lock().unwrap();
         // With no workers a queued preview lands several browser frames after the paper
@@ -332,7 +354,8 @@ impl PageRenderer {
                 e.tick = tick;
                 !e.tile.provisional()
             });
-            if exact == Some(true) || s.in_flight.contains_key(&j.key) || s.failed.contains(&j.key) {
+            let drawing = s.in_flight.get(&j.key).is_some_and(|c| !c.is_cancelled());
+            if exact == Some(true) || drawing || s.failed.contains(&j.key) {
                 continue;
             }
             // Provisional tiles are asked for again, after every tile without pixels: the exact
@@ -499,16 +522,14 @@ fn worker(shared: Arc<Shared>) {
                 if s.shutdown {
                     return;
                 }
-                if let Some(job) = s.queue.pop_front() {
-                    let cancel = CancelToken::new();
-                    s.in_flight.insert(job.key, cancel.clone());
-                    break (job, cancel);
+                if let Some(started) = s.start(None) {
+                    break started;
                 }
                 // Idle: let go of closed documents' render caches (`forget` wakes us for it).
                 drop(s);
                 crate::hayro::raster::trim_thread_caches();
                 s = shared.state.lock().unwrap();
-                if s.shutdown || !s.queue.is_empty() {
+                if s.shutdown || s.startable() {
                     continue;
                 }
                 s = shared.work.wait(s).unwrap();
@@ -560,6 +581,10 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
                     s.queue.push_back(job.clone());
                     shared.work.notify_one();
                 }
+                // A cancelled render that finished anyway: the tile asked for again is here.
+                if !bitmap.provisional && cancel.is_cancelled() {
+                    s.queue.retain(|j| j.key != job.key);
+                }
                 let (x, y) = match job.key.kind {
                     TileKind::Preview => (0, 0),
                     TileKind::Tile { col, row } => (col as u32 * TILE, row as u32 * TILE),
@@ -577,6 +602,7 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
             Err(e) if e.kind == crate::error::ErrorKind::Cancelled => false,
             Err(_) => {
                 s.failed.insert(job.key);
+                s.queue.retain(|j| j.key != job.key);
                 false
             }
         }
@@ -589,11 +615,7 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
 /// The next job, marked in flight.
 #[cfg(not(feature = "threads"))]
 fn next_job(shared: &Shared, only: Option<TileKey>) -> Option<(TileJob, CancelToken)> {
-    let mut s = shared.state.lock().unwrap();
-    let job = s.queue.pop_front_if(|j| only.is_none_or(|k| k == j.key))?;
-    let cancel = CancelToken::new();
-    s.in_flight.insert(job.key, cancel.clone());
-    Some((job, cancel))
+    shared.state.lock().unwrap().start(only)
 }
 
 /// Queues a step with the spawner unless one is queued; with no spawner, draws the queue now.

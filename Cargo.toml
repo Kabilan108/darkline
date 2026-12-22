@@ -145,6 +145,10 @@ pkcs12 = { path = "vendor/pkcs12" }
 # vello_common: masks keep only their sampled rectangle and a constant exterior. CPU
 # layers require full target dimensions even for a tiny, translated soft mask.
 vello_common = { path = "vendor/vello_common" }
+# vello_cpu: an axis-aligned image's sample position stepped along a row in f64, as a skewed
+# image's is (an f32 running sum drifted a hundredth of a sample 1537 pixels along, so a page's long
+# row and its tile's shorter one took neighbouring samples: a one-pixel seam at the tile's edge).
+vello_cpu = { path = "vendor/vello_cpu" }
 # vello (only the optional reader-render-gpu): on Rune's GPU device so a page draws directly
 # into the window's frame. Work buffers sized per frame by the caller, with
 # the GPU's use read back (upstream sizes them once, by hand: a USGS map overflows and draws

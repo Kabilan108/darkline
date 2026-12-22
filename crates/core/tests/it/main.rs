@@ -7,8 +7,9 @@
 //! or glyphs were lost or wrong, and vertical text, from pdf.js's test files (#458 to #462, #467),
 //! a line a tiny space broke (#564), distinct Type 3 fonts kept page after page (#549), a
 //! sampled shading's edge pixels, a fill overlapping itself inside pixels drawn too dark, a
-//! clip narrowed and filled again blending its fills along the edges, and abutting strokes of
-//! too fine dashes leaving light seams.
+//! clip narrowed and filled again blending its fills along the edges, abutting strokes of
+//! too fine dashes leaving light seams, a tile scrolled away from and back to while drawn never
+//! coming, and an enlarged image's columns a pixel off a tile's along a page-wide row.
 
 mod actions;
 mod cjk_and_jpx;
@@ -28,5 +29,6 @@ mod page_order;
 mod shading;
 mod substitute_fonts;
 mod syntax_brotli_and_encrypted_xref;
+mod tiles;
 mod transition;
 mod truncated;

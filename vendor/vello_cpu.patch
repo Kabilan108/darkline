@@ -1,0 +1,122 @@
+diff -ruN a/src/fine/common/image.rs b/src/fine/common/image.rs
+--- a/src/fine/common/image.rs
++++ b/src/fine/common/image.rs
+@@ -16,8 +16,6 @@
+ pub(crate) struct PlainNNImagePainter<'a, S: Simd> {
+     data: ImagePainterData<'a, S>,
+     y_positions: f32x4<S>,
+-    cur_x_pos: f32x4<S>,
+-    advance: f32,
+     simd: S,
+ }
+ 
+@@ -46,18 +44,9 @@
+                     data.height_inv,
+                 );
+ 
+-                let cur_x_pos = f32x4::splat_pos(
+-                    simd,
+-                    data.cur_pos.x as f32,
+-                    data.x_advances.0,
+-                    data.y_advances.0,
+-                );
+-
+                 Self {
+                     data,
+-                    advance: image.x_advance.x as f32,
+                     y_positions,
+-                    cur_x_pos,
+                     simd,
+                 }
+             },
+@@ -71,7 +60,12 @@
+     #[inline(always)]
+     fn next(&mut self) -> Option<Self::Item> {
+         let x_pos = extend_mode(
+-            self.cur_x_pos,
++            f32x4::splat_pos(
++                self.simd,
++                self.data.cur_pos.x as f32,
++                self.data.x_advances.0,
++                self.data.y_advances.0,
++            ),
+             self.data.image.sampler.x_extend,
+             self.data.width,
+             self.data.width_inv,
+@@ -79,7 +73,11 @@
+ 
+         let samples = sample(self.simd, &self.data, x_pos, self.y_positions);
+ 
+-        self.cur_x_pos += self.advance;
++        // Step in f64, as `NNImagePainter` does. An f32 running sum drifted (a hundredth
++        // of a source pixel 1537 pixels along a row at 1.875 pixels a sample), so where a pixel's
++        // centre is near a sample's edge a long row took the sample beside it and a shorter one
++        // (a tile's, starting nearer) didn't: a one-pixel seam between a page and its tiles.
++        self.data.cur_pos.x += self.data.image.x_advance.x;
+ 
+         Some(samples)
+     }
+diff -ruN a/src/fine/lowp/image.rs b/src/fine/lowp/image.rs
+--- a/src/fine/lowp/image.rs
++++ b/src/fine/lowp/image.rs
+@@ -125,10 +125,6 @@
+     fy: u16x16<S>,
+     /// Pre-computed inverse y interpolation weight
+     fy_inv: u16x16<S>,
+-    /// Current x position
+-    cur_x_pos: f32x4<S>,
+-    /// X advance per iteration
+-    advance: f32,
+ }
+ 
+ impl<'a, S: Simd> PlainBilinearImagePainter<'a, S> {
+@@ -173,21 +169,12 @@
+                 let fy = widen(fy);
+                 let fy_inv = u16x16::splat(simd, 255) - fy;
+ 
+-                let cur_x_pos = f32x4::splat_pos(
+-                    simd,
+-                    data.cur_pos.x as f32,
+-                    data.x_advances.0,
+-                    data.y_advances.0,
+-                );
+-
+                 Self {
+                     data,
+                     y_pos1,
+                     y_pos2,
+                     fy,
+                     fy_inv,
+-                    cur_x_pos,
+-                    advance: image.x_advance.x as f32,
+                     simd,
+                 }
+             },
+@@ -200,7 +187,13 @@
+ 
+     #[inline(always)]
+     fn next(&mut self) -> Option<Self::Item> {
+-        let x_shifted = self.cur_x_pos + 0.5;
++        let cur_x_pos = f32x4::splat_pos(
++            self.simd,
++            self.data.cur_pos.x as f32,
++            self.data.x_advances.0,
++            self.data.y_advances.0,
++        );
++        let x_shifted = cur_x_pos + 0.5;
+         let x_base = x_shifted.floor();
+ 
+         // Only x needs to be extended per-iteration
+@@ -236,7 +229,11 @@
+         let ip2 = (p01 * fx_inv + p11 * fx).div_255();
+         let res = narrow((ip1 * self.fy_inv + ip2 * self.fy).div_255());
+ 
+-        self.cur_x_pos += self.advance;
++        // Step in f64, as `NNImagePainter` does. An f32 running sum drifted (a hundredth
++        // of a source pixel 1537 pixels along a row at 1.875 pixels a sample), so where a pixel's
++        // centre is near a sample's edge a long row took the sample beside it and a shorter one
++        // (a tile's, starting nearer) didn't: a one-pixel seam between a page and its tiles.
++        self.data.cur_pos.x += self.data.image.x_advance.x;
+ 
+         Some(res)
+     }
