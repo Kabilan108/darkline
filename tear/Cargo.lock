@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
