@@ -831,15 +831,15 @@ fn open_menu(s: &mut App) {
     }
 }
 
-fn popover(s: &App, k: &Kit, joined: bool) -> Popover {
+fn popover(s: &App, k: &Kit) -> Popover {
     let sg = &s.edit.sg;
-    let trigger = crate::tools::arrow_button(k, "sign-arrow", t::sign_help(), sg.menu_open, joined, open_menu);
+    let trigger = crate::tools::arrow_button(k, "sign-arrow", t::sign_help(), sg.menu_open, open_menu);
     Popover::new("sign-menu").label(t::sign_signatures()).trigger(trigger).open(sg.menu_open).placement(Placement::BottomStart).on_close(|s: &mut App| s.edit.sg.menu_open = false)
 }
 
 /// Sign's ▾ in the toolbar: the signatures kept, to place one, delete one, or make a new one.
-pub fn arrow(s: &App, k: &Kit, joined: bool) -> El {
-    popover(s, k, joined).build(k, &mut Vec::new())
+pub fn arrow(s: &App, k: &Kit) -> El {
+    popover(s, k).build(k, &mut Vec::new())
 }
 
 /// What a click on the page does now, while a signature waits to be placed (the pill over the
@@ -875,7 +875,7 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
         list = list.child(Button::new(t::cert_command()).variant(ButtonVariant::Ghost).on_press(crate::signatures::sign).build(k).key("sign-certificate"));
         list = list.child(Button::new(t::web_sign_verify()).variant(ButtonVariant::Ghost).on_press(crate::signatures::open).build(k).key("sign-verify"));
     }
-    let _ = popover(s, k, crate::tools::joined_pill(s, k, "sign")).padding(8.0).child(list).build(k, layer);
+    let _ = popover(s, k).padding(8.0).child(list).build(k, layer);
 }
 
 fn pad(s: &App, c: &Create, k: &Kit) -> El {

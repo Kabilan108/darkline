@@ -1424,8 +1424,8 @@ fn pick_text_option(s: &mut App, picked: &str, fonts: &[Option<FontSpec>], new_b
     }
 }
 
-pub fn text_box_arrow(s: &App, k: &Kit, joined: bool) -> El {
-    crate::tools::arrow_button(k, "text-box-arrow", t::text_box(), crate::own_menu::open_under(s, "text-box-arrow"), joined, open_text_box_options)
+pub fn text_box_arrow(s: &App, k: &Kit) -> El {
+    crate::tools::arrow_button(k, "text-box-arrow", t::text_box(), crate::own_menu::open_under(s, "text-box-arrow"), open_text_box_options)
 }
 
 pub(super) fn open_text_box_options(s: &mut App) {
