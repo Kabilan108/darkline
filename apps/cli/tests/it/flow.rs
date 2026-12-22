@@ -108,6 +108,33 @@ fn hebrew_line_in_touching_pieces(d: &Path) {
 }
 
 #[test]
+fn chart_labels_leave_the_next_columns_paragraph_endings_in_text() {
+    let d = tmp("chart-beside-prose");
+    let mut c = String::from("0.5 w 86 500 m 86 620 l S 86 500 m 274 500 l S 86 500 m 146 584 l 274 606 l S\n");
+    for k in 0..7 {
+        c.push_str(&format!("BT /F1 7 Tf 68 {} Td ({}00) Tj ET\n", 500 + 20 * k, k + 1));
+    }
+    for k in 0..5 {
+        c.push_str(&format!("BT /F1 7 Tf {} 490 Td ({k}.5) Tj ET\n", 81 + 47 * k));
+    }
+    // A label beyond the last tick, then a column whose short lines fit inside the chart's padding.
+    c.push_str("BT /F1 7 Tf 282 606 Td (Peak) Tj ET\n");
+    for (y, line) in [
+        (592, "The final estimate should not be adjusted"),
+        (580, "any further."),
+        (552, "The second paragraph ends with one last word of"),
+        (540, "analysis."),
+    ] {
+        c.push_str(&format!("BT /F1 10 Tf 309 {y} Td ({line}) Tj ET\n"));
+    }
+    let md = ok(&["export", "--to", "md", s(&one_page(&d, &c))]);
+    for sentence in ["The final estimate should not be adjusted any further.", "The second paragraph ends with one last word of analysis."] {
+        assert_eq!(md.matches(sentence).count(), 1, "{md}");
+    }
+    assert!(!md.contains("Peak") && !md.contains(|c: char| c.is_ascii_digit()), "{md}");
+}
+
+#[test]
 fn tables_keep_every_cell_once_in_reading_order() {
     run("tables", &[
         ("45b429d2", "a line across a table's edge is read once", line_across_a_tables_edge),

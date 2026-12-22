@@ -375,7 +375,7 @@ fn drawn_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, image
 /// one baseline running right of it (the x axis). Not in a table, nor on an image figure, nor
 /// a line `taken` already. Each chart's box (up to a line above its y axis, the x axis's spacing
 /// right of its last number) and the short lines in it, its labels.
-fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images: &[Rect], taken: &[usize], scan_ops: &mut usize) -> Vec<(Rect, Vec<usize>)> {
+fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images: &[Rect], taken: &[usize], endings: &mut std::collections::HashSet<usize>, scan_ops: &mut usize) -> Vec<(Rect, Vec<usize>)> {
     let mut is_taken = vec![false; tp.lines.len()];
     for &li in taken {
         if let Some(slot) = is_taken.get_mut(li) {
@@ -431,7 +431,7 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
     let mut free_by_cy: Vec<(f32, usize)> = free_lines.iter().map(|&li| (b(li).center().y, li)).collect();
     free_by_cy.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut out = Vec::new();
-    for col in &columns {
+    'charts: for col in &columns {
         let (top, foot, left, right) = (b(col[0]).y0, b(*col.last().unwrap()).y1, col.iter().map(|&li| b(li).x0).fold(f32::MAX, f32::min), b(col[0]).x1);
         let h = b(col[0]).height().max(1.0);
         let Some(row) = rows.iter().find(|r| {
@@ -440,25 +440,67 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
         }) else {
             continue;
         };
-        let step = (b(*row.last().unwrap()).x0 - b(row[0]).x0) / (row.len() - 1) as f32;
+        let last = b(*row.last().unwrap());
+        let step = (last.x0 - b(row[0]).x0) / (row.len() - 1) as f32;
         let bottom = row.iter().map(|&li| b(li).y1).fold(0.0, f32::max);
-        let area = Rect::new(left, top - 1.5 * h, b(*row.last().unwrap()).x1 + 1.5 * step, bottom);
+        let area = Rect::new(left, top - 1.5 * h, last.x1 + 1.5 * step, bottom);
         if area.width() < 54.0 || area.height() < 54.0 {
             continue;
         }
-        // Running text in it: not a chart (a magazine's columns beside a run of dates).
+        // The padding beyond the last tick can reach into the next column. Its full lines
+        // have centres outside the chart, but a paragraph's last few words can fall inside.
+        // A legend can wrap too. Require two full lines sharing a margin, and a short
+        // line directly under a full one with the same size and spacing as in blocks.
+        let continues = |a: Rect, b: Rect| {
+            let height = a.height().min(b.height());
+            let gap = b.y0 - a.y1;
+            (a.x0 - b.x0).abs() <= 2.0
+                && a.height().max(b.height()) <= 1.2 * height
+                && gap >= -0.4 * height && gap <= 0.9 * height
+        };
         let lo = free_by_cy.partition_point(|&(cy, _)| cy < area.y0);
-        let on: Vec<usize> = free_by_cy[lo..]
-            .iter()
-            .take_while(|&&(cy, _)| cy <= area.y1)
-            .map(|&(_, li)| li)
-            .filter(|&li| area.contains(b(li).center()))
-            .collect();
-        if on.iter().any(|&li| text(li).split_whitespace().count() > 6) {
-            continue;
+        let mut on = Vec::new();
+        let mut above = None::<Rect>;
+        let mut long = None::<Rect>;
+        let mut margin = area.x1;
+        for &(_, li) in free_by_cy[lo..].iter().take_while(|&&(cy, _)| cy <= area.y1) {
+            let r = b(li);
+            let inside = area.contains(r.center());
+            let in_padding = r.x0 > last.x1 && r.x0 < area.x1;
+            if !inside && !in_padding {
+                continue;
+            }
+            let words = text(li).split_whitespace().count();
+            if words > 6 {
+                // Running text inside the original box still rules out a chart.
+                if inside {
+                    continue 'charts;
+                }
+                if let Some(prev) = long && r.y0 > prev.center().y && (r.x0 - prev.x0).abs() <= 2.0 {
+                    margin = margin.min(prev.x0).min(r.x0);
+                }
+                long = Some(r);
+            }
+            // After establishing a margin, use the preceding line's geometry.
+            // Even a few long words can fill a column.
+            if in_padding && !inside {
+                above = Some(r);
+            } else if inside {
+                on.push((li, words <= 4, in_padding && above.is_some_and(|prev| continues(prev, r))));
+            }
         }
-        let labels: Vec<usize> = on.into_iter().filter(|&li| text(li).split_whitespace().count() <= 4).collect();
-        let bbox = labels.iter().fold(area, |r, &li| r.union(&b(li)));
+        let mut bbox = area;
+        let mut labels = Vec::new();
+        for (li, short, continuation) in on {
+            if continuation && margin < area.x1 && (b(li).x0 - margin).abs() <= 2.0 {
+                bbox.x1 = margin;
+                endings.insert(li);
+            } else if short {
+                labels.push(li);
+            }
+        }
+        // Keep other labels whole, including any beyond the last tick.
+        let bbox = labels.iter().fold(bbox, |r, &li| r.union(&b(li)));
         out.push((bbox, labels));
     }
     out
@@ -799,10 +841,11 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // is the figure and the words its labels, where they were text left out. A lone vertical
     // line (an arXiv stamp, spine text) is still left out.
     let images = figures.len();
+    let mut endings = std::collections::HashSet::new();
     let mut drawn = if tp.source == TextSource::Pdf && range.is_none() && content.paths > 0 { drawn_figures(&tp, &in_table, &figures) } else { Vec::new() };
     if tp.source == TextSource::Pdf && range.is_none() && content.paths > 0 {
         let taken: Vec<usize> = drawn.iter().flat_map(|(_, ls)| ls.iter().copied()).collect();
-        drawn.extend(axis_figures(&tp, &in_table, &figures, &taken, &mut scan_ops));
+        drawn.extend(axis_figures(&tp, &in_table, &figures, &taken, &mut endings, &mut scan_ops));
     }
     let mut owner: Vec<Option<usize>> = vec![None; tp.lines.len()];
     for (k, (f, ls)) in drawn.iter().enumerate() {
@@ -1050,7 +1093,9 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     figures.retain_mut(|f| {
         let ours = at.checked_sub(images).map(|k| &drawn[k].1);
         at += 1;
-        let mut on: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !lines[i].invisible && f.contains(lines[i].bbox.center())).collect();
+        // A label above the prose may widen a chart back across the column margin.
+        let eligible = |i: usize| !drop[i] && !lines[i].invisible && (ours.is_none() || !endings.contains(&lines[i].order));
+        let mut on: Vec<usize> = (0..lines.len()).filter(|&i| eligible(i) && f.contains(lines[i].bbox.center())).collect();
         // A title over it: a short line just above (a line and a half at most, nothing between),
         // centred on it, not a numbered heading nor a caption. attention.pdf's Figure 2 titles its
         // two pictures, and the titles came out as body text, one splitting a paragraph.
@@ -1074,7 +1119,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 // Not just under another picture: its caption (Cairo's photos stacked, each named under it).
                 && !boxes.iter().any(|g| g != &*f && b.y0 >= g.y1 - 0.5 && b.y0 - g.y1 <= 1.5 * b.height() && g.x1.min(b.x1) > g.x0.max(b.x0))
         };
-        let titles: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !lines[i].invisible && !on.contains(&i) && above(i)).collect();
+        let titles: Vec<usize> = (0..lines.len()).filter(|&i| eligible(i) && !on.contains(&i) && above(i)).collect();
         let prose = on.iter().filter(|&&i| lines[i].text.split_whitespace().count() > 8).count();
         if prose >= 3 {
             // Not a figure after all: a drawn one's words are left out, as before.
@@ -1119,7 +1164,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         // Its labels whole, and the short lines that box then covers as labels too; not over running
         // text (then the figure's own box).
         let grown = on.iter().fold(*f, |r, &i| r.union(&lines[i].bbox)).intersect(&page_box);
-        let more: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !lines[i].invisible && !on.contains(&i) && !kept.contains(&i) && grown.contains(lines[i].bbox.center())).collect();
+        let more: Vec<usize> = (0..lines.len()).filter(|&i| eligible(i) && !on.contains(&i) && !kept.contains(&i) && grown.contains(lines[i].bbox.center())).collect();
         if !more.iter().any(|&i| lines[i].text.split_whitespace().count() > 8) {
             *f = more.iter().fold(grown, |r, &i| r.union(&lines[i].bbox)).intersect(&page_box);
             on.extend(more);
