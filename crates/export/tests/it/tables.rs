@@ -549,6 +549,62 @@ fn two_identically_spaced_body_dividers_keep_grand_total() {
 }
 
 #[test]
+fn vertical_divider_separates_independent_stream_tables() {
+    let mut c = String::from("250 590 m 250 725 l S\n");
+    for (x, y, label, value) in [
+        (40.0, 700.0, "Region", "Sales"),
+        (40.0, 678.0, "North", "150"),
+        (40.0, 656.0, "South", "120"),
+        (40.0, 634.0, "East", "110"),
+        (40.0, 612.0, "West", "90"),
+        (340.0, 700.0, "Channel", "Orders"),
+        (340.0, 678.0, "Online", "23"),
+        (340.0, 656.0, "Store", "12"),
+    ] {
+        text_at(&mut c, x, y, label);
+        text_at(&mut c, x + 110.0, y, value);
+    }
+    // Optional amounts in the same positions still belong to the rows on the left.
+    let amounts = c.replace("Channel", "Discount").replace("Orders", "Net").replace("Online", "10%").replace("Store", "20%");
+    let (doc, path) = open_temp("optional-amounts", &page_pdf(&amounts));
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| North | 150 | 10% | 23 |"), "{md}");
+    let _ = std::fs::remove_file(path);
+
+    // The right table must not continue into the left one on the next page.
+    let page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> >>".into(),
+        page.into(),
+        page.into(),
+        format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ]);
+    let (doc, path) = open_temp("parallel", &bytes);
+    for tables in [Tables::Auto, Tables::Stream] {
+        let opts = Options { tables, ..Default::default() };
+        let mut buf = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert_eq!(report.tables.len(), 2, "{tables:?}: {md}");
+        assert!(md.contains("| North | 150 |\n| South | 120 |\n| East | 110 |\n| West | 90 |"), "{md}");
+        assert!(md.contains("| Online | 23 |\n| Store | 12 |"), "{md}");
+    }
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0, 1], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
+        assert!(zip.by_name("xl/worksheets/sheet4.xml").is_ok());
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn repeated_columns_keep_a_single_item_section() {
     let mut c = String::new();
     row3(&mut c, 740.0, "Added", "Category", "Share");

@@ -1060,9 +1060,33 @@ fn run_on<'a>(cols: &[(f32, f32)], region: &Rect, end: Option<f32>, hs: &[Seg], 
     (!rows.is_empty()).then_some((rows, bottom))
 }
 
+/// A rule inside a wide gutter can divide two tables. A column rule can look the
+/// same, so require different vertical extents and a divider across the overlap.
+fn divider(vs: &[Seg], anchors: &[f32], words: &[&Word], gap: f32) -> Option<f32> {
+    if vs.is_empty() || anchors.len() < 4 {
+        return None;
+    }
+    // Try just the widest interior gap, leaving at least two columns on either side.
+    let pair = anchors[1..anchors.len() - 1].windows(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))?;
+    let mid = (pair[0] + pair[1]) * 0.5;
+    let (mut left, mut right) = (Rect::EMPTY, Rect::EMPTY);
+    for w in words {
+        let side = if w.bbox.x0 < mid { &mut left } else { &mut right };
+        *side = side.union(&w.bbox);
+    }
+    let top = left.y0.max(right.y0);
+    let bottom = left.y1.min(right.y1);
+    if right.x0 - left.x1 < 6.0 * gap || bottom - top < 2.0 * gap
+        || ((left.y0 - right.y0).abs() < gap && (left.y1 - right.y1).abs() < gap)
+    {
+        return None;
+    }
+    let start = vs.partition_point(|v| v.at < left.x1 + gap);
+    vs[start..].iter().take_while(|v| v.at <= right.x0 - gap).find(|v| v.a <= top && v.b >= bottom).map(|v| v.at)
+}
+
 /// Borderless tables: three rows or more that split into short cells at the same places.
-fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
-    let free: Vec<&Word> = words.iter().enumerate().filter(|(k, _)| !used[*k]).map(|(_, w)| w).collect();
+fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut Vec<Found>) {
     if free.is_empty() {
         return;
     }
@@ -1456,6 +1480,27 @@ fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
                     continue;
                 }
                 let mine: Vec<&Word> = rows[i..j].iter().flatten().copied().collect();
+                // Read each side independently, without further splits. Accept only two
+                // complete tables. The fallback below claims the same words either way.
+                if let Some(x) = divider(vs, &anchors, &mine, gap) {
+                    let (left, right) = mine.iter().copied().partition(|w| w.bbox.x0 < x);
+                    let mut sides = Vec::new();
+                    stream(hs, &[], left, used, &mut sides);
+                    stream(hs, &[], right, used, &mut sides);
+                    // Optional amounts can end early too. Require each side to have
+                    // its own row labels paired with values below the header.
+                    let independent = |t: &Found| {
+                        t.rows.iter().skip(t.header_rows).filter(|r| {
+                            r[0].chars().any(char::is_alphabetic) && !figure(&r[0]) && r[1..].iter().any(|v| figure(v))
+                        }).take(2).count() == 2
+                    };
+                    if sides.len() == 2 && sides.iter().all(independent) && mine.iter().all(|w| used[w.idx]) {
+                        out.extend(sides);
+                        previous = None;
+                        i = j;
+                        continue;
+                    }
+                }
                 let bbox = mine.iter().fold(Rect::EMPTY, |r, w| r.union(&w.bbox));
                 let order = mine.iter().map(|w| w.line).min();
                 for w in &mine {
@@ -1594,20 +1639,20 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
     let mut used = vec![false; words.len()];
     let mut out = Vec::new();
     let mut deferred = Vec::new();
-    let hs = if !rules.is_empty() {
+    let (hs, vs) = if !rules.is_empty() {
         let boxes = checkboxes(rules, cancel, scan_ops)?;
         // Drop non-finite rule rectangles before clustering/merging (T14-001/T14-002 guard).
         let rules: Vec<Rect> = rules.iter().enumerate().filter(|(k, r)| !boxes.contains(k) && finite_rect(r)).map(|(_, r)| *r).collect();
         let hs = merge(rules.iter().filter(|r| r.width() >= r.height()).map(|r| Seg { at: (r.y0 + r.y1) / 2.0, a: r.x0, b: r.x1 }).collect());
+        let vs = merge(rules.iter().filter(|r| r.width() < r.height()).map(|r| Seg { at: (r.x0 + r.x1) / 2.0, a: r.y0, b: r.y1 }).collect());
         if matches!(mode, Tables::Auto | Tables::Lattice) {
-            let vs = merge(rules.iter().filter(|r| r.width() < r.height()).map(|r| Seg { at: (r.x0 + r.x1) / 2.0, a: r.y0, b: r.y1 }).collect());
             let h_used = lattice(&hs, &vs, &words, &mut used, &mut out, cancel, scan_ops)?;
             ruled_heads(&hs, &words, &mut used, &mut out);
             deferred = hybrid(&hs, &h_used, &words, code, &mut used, &mut out, &mut Scan { auto: mode == Tables::Auto, page_w: tp.size.w, cancel, scan_ops })?;
         }
-        hs
+        (hs, vs)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let mut code_words = vec![false; words.len()];
     if matches!(mode, Tables::Auto | Tables::Stream) {
@@ -1629,14 +1674,15 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
                         .any(|window| window == d.enclosed_rows)
             })
         };
+        let free = |used: &[bool]| words.iter().filter(|w| !used[w.idx]).collect();
         if deferred.is_empty() {
-            stream(&hs, &words, &mut used, &mut out);
+            stream(&hs, &vs, free(&used), &mut used, &mut out);
             *scan_ops = scan_ops.saturating_add(words.len());
         } else {
             loop {
                 let mut probe_used = used.clone();
                 let mut probe_tables = Vec::new();
-                stream(&hs, &words, &mut probe_used, &mut probe_tables);
+                stream(&hs, &vs, free(&used), &mut probe_used, &mut probe_tables);
                 *scan_ops = scan_ops.saturating_add(words.len());
                 let mut committed = false;
                 let mut kept = Vec::new();

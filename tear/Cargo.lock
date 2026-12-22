@@ -3528,6 +3528,7 @@ dependencies = [
  "serde_json",
  "tear-host",
  "tear-pbt",
+ "zip",
 ]
 
 [[package]]

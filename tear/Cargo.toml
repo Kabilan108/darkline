@@ -63,7 +63,9 @@ reader-js = { path = "../crates/js" }
 reader-plugins = { path = "../crates/plugins", features = ["engine"] }
 reader-mcp = { path = "../crates/mcp" }
 reader-ops = { path = "../crates/ops", features = ["signing"] }
-reader-export = { path = "../crates/export", features = ["images"] }
+reader-export = { path = "../crates/export", features = ["images", "xlsx"] }
+# Reading the Excel exports the export-tables suite checks.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 reader-scan = { path = "../crates/scan" }
 # The CLI's updates the cli-update suite drives: its releases signed with a key of the suite's own.
 reader-release = { path = "../crates/release" }

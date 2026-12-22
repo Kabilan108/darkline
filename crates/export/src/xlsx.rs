@@ -165,6 +165,7 @@ fn tables(flow: &Flow, join: bool) -> Vec<Table> {
     let mut out: Vec<Table> = Vec::new();
     // Since the last table: something other than page starts and its continuation's caption.
     let mut between = true;
+    let mut last_bounds = None;
     // The caption just before the last table began, and the last caption seen.
     let (mut caption, mut seen): (Option<String>, Option<String>) = (None, None);
     let label = |t: &str| t.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
@@ -175,7 +176,12 @@ fn tables(flow: &Flow, join: bool) -> Vec<Table> {
             Block::Table { rows, header_rows, spans, widths, .. } if !rows.is_empty() => {
                 let page = b.region.map(|r| r.0).or_else(|| b.source.first().map(|s| s.page)).unwrap_or(0);
                 let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-                let runs_on = join && !between && out.last().is_some_and(|t| t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width);
+                // With side-by-side tables, the last table on one page and the first
+                // on the next can have the same column count but occupy opposite sides.
+                let bounds = b.region.map(|(_, r)| (r.x0, r.x1));
+                let disjoint = last_bounds.zip(bounds).is_some_and(|((a, b), (x, y))| b <= x || y <= a);
+                last_bounds = bounds;
+                let runs_on = join && !between && !disjoint && out.last().is_some_and(|t| t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width);
                 if runs_on && let Some(t) = out.last_mut() {
                     let repeats = *header_rows > 0 && rows.len() > *header_rows && t.rows.len() >= *header_rows && rows[..*header_rows] == t.rows[..*header_rows];
                     let skip = if repeats { *header_rows } else { 0 };
