@@ -1453,6 +1453,23 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                     rows[r].iter().any(|w| w.bbox.height() > 1.4 * m)
                 };
                 let mixed = keyed.iter().filter(|&&r| larger(r)).count() * 2 >= keyed.len();
+                // A plot's y ticks can line up with the prose of the next column.
+                // The small numbers run up the page while the text runs down.
+                let tick = |r: usize| {
+                    // A second scale (for an inset) can sit between them.
+                    let [a, .., b] = cells[r].as_slice() else { return None };
+                    if b.0 - a.1 < 3.0 * size {
+                        return None;
+                    }
+                    let (n, prose) = if numeric(&a.2) { (a, b) } else if numeric(&b.2) { (b, a) } else { return None };
+                    let label = rows[r].iter().find(|w| w.text == n.2 && w.bbox.x0 == n.0)?;
+                    let body = rows[r].iter().find(|w| w.bbox.x0 == prose.0)?;
+                    (label.bbox.height() < 0.9 * body.bbox.height()).then_some((label, body.line, prose.2.split_whitespace().count()))
+                };
+                let ticks = anchors.len() <= 3 && (!hs.is_empty() || !vs.is_empty()) && keyed.windows(2).any(|w| {
+                    let (Some((a, p, m)), Some((b, q, n))) = (tick(w[0]), tick(w[1])) else { return false };
+                    a.line > b.line && p < q && (a.bbox.x1 - b.bbox.x1).abs() < 2.0 && m.min(n) >= 2 && m.max(n) >= 5
+                });
                 // The page's own columns, not a table's: the same columns go on, line after line
                 // at the same left edges, as far past the rows as they are tall. A report set in
                 // three columns reads as rows wherever a few of its lines happen to be short
@@ -1475,7 +1492,7 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                     n
                 };
                 let page_columns = anchors.len() >= 3 && run_on(i, -1) + run_on(j - 1, 1) >= j - i;
-                if mixed || page_columns || (!figures && !regular && !headed) || justified_list(&table) {
+                if mixed || ticks || page_columns || (!figures && !regular && !headed) || justified_list(&table) {
                     i = j;
                     continue;
                 }

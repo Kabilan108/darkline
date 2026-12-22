@@ -1038,7 +1038,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // keeps their characters, and takes them in whole: a cover's title set large over its picture
     // (the Arabic UDHR's) was cropped to the picture's box.
     let mut drop = vec![false; lines.len()];
-    let mut labels: Vec<Vec<(Range<usize>, Rect)>> = Vec::new();
+    let mut labels = Vec::new();
     let mut at = 0usize;
     let page_box = Rect::new(0.0, 0.0, size.w, size.h);
     let middle = {
@@ -1129,7 +1129,13 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         on.extend(titles);
         let mut l: Vec<(Range<usize>, Rect)> = on.iter().flat_map(|&i| lines[i].chars.iter().map(|r| (r.clone(), lines[i].bbox)).collect::<Vec<_>>()).collect();
         l.extend(ours.into_iter().flatten().map(|&li| (tp.lines[li].chars.clone(), tp.lines[li].bbox)));
-        labels.push(l);
+        // Padding past the last tick can bridge the gutter between columns.
+        // Use the last label for reading order only. Keep the full crop.
+        let mut bounds = *f;
+        if ours.is_some() && !l.is_empty() {
+            bounds.x1 = l.iter().map(|(_, r)| r.x1).fold(bounds.x0, f32::max);
+        }
+        labels.push((l, bounds));
         for i in on {
             drop[i] = true;
         }
@@ -1159,8 +1165,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         let order = table_first[t].or(f.order);
         raws.push((Raw::Table(t), f.bbox, order, f.rows.len()));
     }
-    for (f, l) in figures.iter().zip(labels) {
-        raws.push((Raw::Figure(*f, l), *f, None, 0));
+    for (f, (l, bounds)) in figures.iter().zip(labels) {
+        raws.push((Raw::Figure(*f, l), bounds, None, 0));
     }
     // The page's own order, when it reads top to bottom within each column: no paragraph
     // comes after one that it sits above.
@@ -1183,6 +1189,18 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 let rb = raws[b].1;
                 let overlap = ra.x1.min(rb.x1) - ra.x0.max(rb.x0);
                 if rb.y1 <= ra.y0 + 1.0 && overlap > 0.5 * ra.width().min(rb.width()) {
+                    // An inset can be drawn after the larger plot. Two rows of
+                    // ticks with the same axis title tell us nothing about the
+                    // order of the surrounding paragraphs.
+                    if content.paths > 0 && raws[a].3 == 2 && raws[b].3 == 2
+                        && let (Raw::Block(x), Raw::Block(y)) = (&raws[a].0, &raws[b].0)
+                        && x[1].text.len() <= 80 && x[1].text == y[1].text
+                        && [x, y].iter().all(|l| l[0].text.len() <= 80
+                            && l[0].text.contains(|c: char| c.is_ascii_digit())
+                            && l[0].text.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '.' | '-' | '−')))
+                    {
+                        continue;
+                    }
                     consistent = false;
                     break 'cons;
                 }

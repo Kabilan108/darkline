@@ -272,6 +272,31 @@ fn horizontal_divider_rule_ends_stream_table() {
 }
 
 #[test]
+fn chart_ticks_beside_prose_do_not_make_a_table() {
+    let mut c = String::from("88 680 m 88 590 l 240 590 l S 88 590 m 240 680 l S\n");
+    let lines = [
+        "The selection of the site for each study was",
+        "based on the maps available before the visit.",
+        "We repeated this survey over several weeks",
+        "to account for the changing weather patterns.",
+        "At every site we counted the number of trees",
+        "and checked for changes to the forest canopy.",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        text_at_size(&mut c, 10.0, 300.0, 675.0 - i as f32 * 15.0, line);
+    }
+    for i in 0..6 {
+        text_at_size(&mut c, 7.0, 74.0, 600.0 + i as f32 * 15.0, &format!("0.{}", i + 1));
+        text_at_size(&mut c, 7.0, 88.0 + i as f32 * 30.0, 580.0, &(i * 10).to_string());
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(report.tables.is_empty() && md.contains(&lines.join(" ")), "{md}");
+}
+
+#[test]
 fn large_vertical_gap_separates_chart_axis_from_stream_table() {
     // Exact #455 related reproduction: four chart year ticks 75pt above a 3-row table with 22pt
     // row spacing must stay outside the table.
