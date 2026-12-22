@@ -1092,6 +1092,7 @@ fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
         .collect();
     let tabular = |c: &Vec<(f32, f32, String)>| c.len() >= 2 && c.iter().map(|x| x.2.chars().count()).sum::<usize>() / c.len() <= 28 && !c.iter().any(|x| x.2.contains("..") || x.2.contains(". ."));
     let figure = |s: &str| s.chars().filter(|c| c.is_ascii_digit()).count() * 2 > s.chars().filter(|c| !c.is_whitespace()).count().max(1);
+    let mut previous: Option<(usize, usize)> = None;
     let mut i = 0;
     while i < rows.len() {
         if !tabular(&cells[i]) {
@@ -1298,11 +1299,21 @@ fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
             keyed.retain(|&k| k < j);
             groups.retain(|&k| k < j);
         }
-        // Or a header over one row (a VAT breakdown with one rate): three headings or more (a few
-        // words each, no sentence: not a diagram's labels), no figures, over a row with figures in
-        // two cells.
+        // A header over one row normally needs figures in two cells to rule out diagram labels.
+        // An adjacent section can have just one value if it repeats the previous table's
+        // column headings and positions. The first heading may name the section.
         let heading = |s: &str| !figure(s) && s.split_whitespace().count() <= 4 && !s.trim_end().ends_with('.');
-        let head_and_row = keyed.len() == 2 && cells[keyed[0]].len() >= 3 && cells[keyed[0]].iter().all(|c| heading(&c.2)) && cells[keyed[1]].iter().filter(|c| figure(&c.2)).count() >= 2;
+        let head_and_row = keyed.len() == 2 && cells[i].len() >= 3 && cells[i].iter().all(|c| heading(&c.2)) && {
+            let data = &cells[keyed[1]];
+            data.iter().filter(|c| figure(&c.2)).count() >= 2 || previous.is_some_and(|(start, end)| {
+                end == i && j == i + 2 && cells[start].len() == cells[i].len() && data.len() == cells[i].len()
+                    && cells[i].iter().enumerate().all(|(k, h)| {
+                        let prior = &cells[start][k];
+                        (k == 0 || prior.2 == h.2) && (prior.0 - h.0).abs() < gap && (data[k].0 - h.0).abs() < gap
+                    })
+                    && data[1..].iter().any(|c| c.2.chars().any(|ch| ch.is_ascii_digit()) && !c.2.chars().any(char::is_alphabetic))
+            })
+        };
         if keyed.len() >= 3 || head_and_row {
             let mut xs: Vec<f32> = keyed.iter().flat_map(|&r| cells[r].iter().map(|c| c.0)).collect();
             xs.sort_by(f32::total_cmp);
@@ -1442,6 +1453,7 @@ fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
                     extent[k] = Some(extent[k].map_or((*x, *x1), |(a, b)| (a.min(*x), b.max(*x1))));
                 }
                 let spans = header_spans(&table[0], &extent, &anchors, 0.5 * gap);
+                previous = Some((i, j));
                 out.push(Found { bbox, rows: table, header_rows: 1, method: TableMethod::Stream, order, cols: Vec::new(), spans, widths: Vec::new(), chars: Vec::new() });
             }
         }

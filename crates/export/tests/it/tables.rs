@@ -547,3 +547,20 @@ fn two_identically_spaced_body_dividers_keep_grand_total() {
     }
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn repeated_columns_keep_a_single_item_section() {
+    let mut c = String::new();
+    row3(&mut c, 740.0, "Added", "Category", "Share");
+    row3(&mut c, 710.0, "Alpha", "Retail", "12%");
+    row3(&mut c, 680.0, "Beta", "Energy", "8%");
+    row3(&mut c, 610.0, "Reduced", "Category", "Share");
+    row3(&mut c, 580.0, "Delta", "Retail", "5.5% -1.0%");
+    let (doc, path) = open_temp("single-item-section", &page_pdf(&c));
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 2, "{md}");
+    assert!(md.contains("| Reduced | Category | Share |\n| --- | --- | --- |\n| Delta | Retail | 5.5% -1.0% |"), "{md}");
+    let _ = std::fs::remove_file(path);
+}
