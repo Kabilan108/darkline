@@ -44,17 +44,45 @@ if ! gh release view "$tag" -R "$repo" --json isDraft > "$temporary/release.json
   gh release create "$tag" -R "$repo" "${args[@]}"
 fi
 gh release view "$tag" -R "$repo" --json assets,isDraft > "$temporary/release.json"
-# SHA256SUMS last: installs read it first.
-assets=$(cd "$dist" && find . -maxdepth 1 -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort; echo SHA256SUMS)
-mkdir -p "$temporary/mirror"
-for name in $assets; do
+upload_and_verify() {
+  local name=$1
+  local workdir="$temporary/mirror/$name.d"
+  mkdir -p "$workdir"
   if ! jq -e --arg name "$name" '.assets | any(.name == $name)' "$temporary/release.json" > /dev/null; then
-    gh release upload "$tag" "$dist/$name" -R "$repo"
+    gh release upload "$tag" "$dist/$name" -R "$repo" --clobber
   fi
-  gh release download "$tag" -R "$repo" --pattern "$name" --dir "$temporary/mirror" --clobber
-  cmp -s "$dist/$name" "$temporary/mirror/$name" || die "GitHub's $name differs from the release bytes."
-  rm -f "$temporary/mirror/$name"
-done
+  gh release download "$tag" -R "$repo" --pattern "$name" --dir "$workdir" --clobber
+  cmp -s "$dist/$name" "$workdir/$name" || die "GitHub's $name differs from the release bytes."
+  rm -rf "$workdir"
+}
+
+if [ "${PUBLISH_FINALIZE_ONLY:-0}" != 1 ]; then
+  # Upload and verify all release files in parallel (6 workers), then SHA256SUMS last: installs read it first.
+  other_assets=$(cd "$dist" && find . -maxdepth 1 -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
+  mkdir -p "$temporary/mirror"
+  pids=()
+  rc=0
+  for name in $other_assets; do
+    upload_and_verify "$name" &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge 6 ]; then
+      wait "${pids[0]}" || rc=$?
+      pids=("${pids[@]:1}")
+    fi
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || rc=$?
+  done
+  [ "$rc" = 0 ] || exit "$rc"
+  if [ -f "$dist/SHA256SUMS" ]; then
+    upload_and_verify "SHA256SUMS"
+  fi
+fi
+
+if [ "${PUBLISH_DRAFT_ONLY:-0}" = 1 ]; then
+  exit 0
+fi
+
 if [ "$(jq -r .isDraft "$temporary/release.json")" = true ]; then
   if [ "$RELEASE_CHANNEL" = stable ]; then
     gh release edit "$tag" -R "$repo" --draft=false --latest

@@ -109,7 +109,7 @@ jobs:
   build-linux-arm64:
     name: Build Linux arm64
     needs: plan
-    runs-on: blacksmith-8vcpu-ubuntu-2404-arm
+    runs-on: blacksmith-32vcpu-ubuntu-2404-arm
     timeout-minutes: 120
     env:
       READER_VERSION: ${{ needs.plan.outputs.release-version }}
@@ -432,16 +432,34 @@ jobs:
           bash .github/release/with-secrets.sh \
             RELEASE_SIGNING_KEY=darkline/release/RELEASE_SIGNING_KEY \
             -- bash .github/release/assemble.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/dist"
-      - name: Publish desktop and CLI to Anomaly Release service
+      - name: Publish to Anomaly Release service and mirror to GitHub Releases
         if: needs.plan.outputs.channel != 'check'
-        run: |
-          bash .github/release/release-service.sh publish desktop "$RUNNER_TEMP/dist" "$NOTES_URL"
-          bash .github/release/release-service.sh publish cli "$RUNNER_TEMP/dist" "$NOTES_URL"
-      - name: Mirror stable release to GitHub Releases
-        if: needs.plan.outputs.channel == 'stable'
         env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist"
+        run: |
+          # Publish desktop and CLI to Anomaly's release service in parallel while uploading the
+          # GitHub Release draft in parallel; only flip the GitHub draft public once the release
+          # service has published cleanly.
+          bash .github/release/release-service.sh publish desktop "$RUNNER_TEMP/dist" "$NOTES_URL" &
+          pid_desktop=$!
+          bash .github/release/release-service.sh publish cli "$RUNNER_TEMP/dist" "$NOTES_URL" &
+          pid_cli=$!
+          pid_gh=""
+          if [ "$CHANNEL" = stable ]; then
+            PUBLISH_DRAFT_ONLY=1 bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist" &
+            pid_gh=$!
+          fi
+          rc=0
+          wait "$pid_desktop" || rc=$?
+          wait "$pid_cli" || rc=$?
+          if [ -n "$pid_gh" ]; then
+            wait "$pid_gh" || rc=$?
+          fi
+          [ "$rc" = 0 ] || exit "$rc"
+          if [ "$CHANNEL" = stable ]; then
+            PUBLISH_FINALIZE_ONLY=1 bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist"
+          fi
       - name: Verify tagging on check run
         if: needs.plan.outputs.channel == 'check'
         env:

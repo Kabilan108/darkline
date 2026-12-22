@@ -21,11 +21,23 @@ ln -s /Applications "$stage/Applications"
 cp "$assets/dmg/background.tiff" "$stage/.background.tiff"
 cp "$assets/dmg/DS_Store" "$stage/.DS_Store"
 cp "$assets/icon/icon.icns" "$stage/.VolumeIcon.icns"
+# macOS CI runners intermittently hit exit 16 (Resource busy) when Spotlight or
+# diskimages-helper holds a freshly staged or mounted volume briefly.
+retry_hdiutil() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if hdiutil "$@"; then return 0; fi
+    [ "$attempt" -lt 5 ] || return 1
+    sleep 3
+  done
+}
+
 # Read-write first, to mark the volume as having a custom icon, then compressed.
-hdiutil create -quiet -fs HFS+ -format UDRW -volname "$NAME" -srcfolder "$stage" "$work/rw.dmg"
-hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$work/mnt" "$work/rw.dmg"
+retry_hdiutil create -quiet -ov -fs HFS+ -format UDRW -volname "$NAME" -srcfolder "$stage" "$work/rw.dmg"
+retry_hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$work/mnt" "$work/rw.dmg"
 SetFile -a C "$work/mnt"
 rm -rf "$work/mnt/.fseventsd"
-hdiutil detach -quiet "$work/mnt"
+sync
+retry_hdiutil detach -quiet "$work/mnt" || hdiutil detach -quiet -force "$work/mnt"
 rm -f "$dmg"
-hdiutil convert -quiet "$work/rw.dmg" -format UDZO -o "$dmg"
+retry_hdiutil convert -quiet -ov "$work/rw.dmg" -format UDZO -o "$dmg"
