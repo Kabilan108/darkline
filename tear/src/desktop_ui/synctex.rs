@@ -11,7 +11,8 @@
 //! write (Undo is still there).
 //!
 //! --plant-bug keeps the old build's highlight once the new build is in (the host puts it back):
-//! the checks must fail.
+//! the checks must fail. By --bug-name, `synctex-editor-menu-offscreen` places the editor menu at
+//! an off-screen point as before the scrolled fix; the checks must fail.
 
 use super::{Desktop, FRAME, Pdf, Rt, field_index, settle, stream};
 use crate::common;
@@ -23,6 +24,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "desktop-synctex";
 const BUG: &str = "synctex-highlight-outlives-rebuild";
+const BUG_CHOOSE_OFFSCREEN: &str = "synctex-editor-menu-offscreen";
 const PDF: &str = "paper.pdf";
 /// The source's name: shell metacharacters where the file system takes them, so an editor started
 /// through a shell would run `touch` (the check looks for what it would make).
@@ -162,6 +164,8 @@ pub(super) enum Action {
     Tick,
     /// Cmd/Ctrl+S.
     Save,
+    /// Settings > General > SyncTeX: choose an editor from the scrolled TeX Editor row.
+    ChooseEditor,
 }
 
 /// What the step expects, from the model before it.
@@ -234,7 +238,8 @@ fn near(a: f32, b: f64) -> bool {
     (f64::from(a) - b).abs() < 0.05
 }
 
-fn apply(rt: &mut Rt, e: &Expect, dir: &Path, planted: bool) -> Result<(), String> {
+fn apply(rt: &mut Rt, e: &Expect, dir: &Path, bug: Option<&str>) -> Result<(), String> {
+    let planted = bug == Some(BUG);
     let source = dir.join(TEX);
     let pdf_path = dir.join(PDF);
     match e.action {
@@ -338,6 +343,67 @@ fn apply(rt: &mut Rt, e: &Expect, dir: &Path, planted: bool) -> Result<(), Strin
                 return Err(format!("after Save the document was read back from its own write (undo {can_undo}, ticked {}, asked {:?})", ticked(rt), rt.state.recovery.changed));
             }
         }
+        Action::ChooseEditor => {
+            rt.update(|s, tx| reader_desktop::settings::open_at(s, "general", tx));
+            settle(rt);
+            rt.update(|_, tx| tx.scroll_into_view("synctex-editor-choice"));
+            settle(rt);
+            if rt.presented("synctex-editor-choice").is_none() {
+                return Err("synctex-editor-choice is not presented after scrolling".into());
+            }
+            rt.try_click("synctex-editor-choice").map_err(|e| e.to_string())?;
+            settle(rt);
+            let button = rt
+                .presented("synctex-editor-choice")
+                .map(|r| r.0)
+                .ok_or_else(|| "synctex-editor-choice is not presented with the editor menu open".to_string())?;
+            if bug == Some(BUG_CHOOSE_OFFSCREEN) {
+                if let Some(m) = rt.state.own_menu.as_mut() {
+                    m.at = reader_desktop::own_menu::At::Point(button[0], super::WINDOW.1 + 160.0);
+                }
+                rt.invalidate();
+                settle(rt);
+            }
+            if rt.state.own_menu.is_none() {
+                return Err("clicking synctex-editor-choice opened no menu".into());
+            }
+            for key in ["own-menu-vscode", "own-menu-cursor", "own-menu-zed", "own-menu-sublime", "own-menu-emacs", "own-menu-vimtex", "own-menu-custom"] {
+                let [x, y, w, h] = rt
+                    .presented(key)
+                    .map(|r| r.0)
+                    .ok_or_else(|| format!("{key} is not presented with the editor menu open"))?;
+                if x < 0.0 || y < 0.0 || x + w > super::WINDOW.0 || y + h > super::WINDOW.1 {
+                    return Err(format!("{key} rect [{x}, {y}, {w}, {h}] is outside window {}x{}", super::WINDOW.0, super::WINDOW.1));
+                }
+                if y < button[1] + button[3] && button[1] < y + h {
+                    return Err(format!("{key} rect [{x}, {y}, {w}, {h}] overlaps synctex-editor-choice {button:?} vertically"));
+                }
+            }
+            rt.try_click("own-menu-zed").map_err(|e| e.to_string())?;
+            settle(rt);
+            if reader_desktop::config::string("synctex.editor").as_deref() != Some("zed") {
+                return Err(format!("picking Zed set synctex.editor to {:?}, not Some(\"zed\")", reader_desktop::config::string("synctex.editor")));
+            }
+            if rt.state.own_menu.is_some() {
+                return Err("the editor menu stayed open after picking Zed".into());
+            }
+            rt.update(|_, tx| tx.scroll_into_view("synctex-editor-choice"));
+            settle(rt);
+            rt.try_click("synctex-editor-choice").map_err(|e| e.to_string())?;
+            settle(rt);
+            rt.try_click("own-menu-custom").map_err(|e| e.to_string())?;
+            settle(rt);
+            if reader_desktop::config::string("synctex.editor").as_deref() != Some("custom") {
+                return Err(format!("picking Other set synctex.editor to {:?}, not Some(\"custom\")", reader_desktop::config::string("synctex.editor")));
+            }
+            for key in ["synctex-editor-program-input", "synctex-editor-args-input"] {
+                if rt.find(key).is_none() {
+                    return Err(format!("{key} is not mounted after picking the custom editor"));
+                }
+            }
+            rt.update(reader_desktop::settings::leave);
+            settle(rt);
+        }
     }
     Ok(())
 }
@@ -370,9 +436,9 @@ impl Host for SyncTexHost {
     }
 
     fn act(&self, app: &mut Desktop, e: Expect, ctx: &HostCtx) -> Result<(), Failure> {
-        let planted = ctx.bug.as_deref() == Some(BUG);
+        let bug = ctx.bug.clone();
         let dir = app.dir.clone();
-        app.run(move |rt| apply(rt, &e, &dir, planted).map(|()| super::snap(rt))).map(drop).map_err(|e| Failure::assert(HOST, e))
+        app.run(move |rt| apply(rt, &e, &dir, bug.as_deref()).map(|()| super::snap(rt))).map(drop).map_err(|e| Failure::assert(HOST, e))
     }
 }
 
@@ -400,7 +466,7 @@ impl Test for SyncTex {
 
     fn choices(&self, w: &World<'_, Model>) -> Vec<Choice<Action>> {
         let m: &Model = w.state;
-        let mut c = vec![Choice::exact(Action::Rebuild).weight(3), Choice::exact(Action::Tick).weight(2)];
+        let mut c = vec![Choice::exact(Action::Rebuild).weight(3), Choice::exact(Action::Tick).weight(2), Choice::exact(Action::ChooseEditor).weight(2)];
         if m.dirty {
             c.push(Choice::exact(Action::Save).weight(2));
         }
@@ -431,7 +497,7 @@ impl Test for SyncTex {
             }
             Action::Save => m.dirty = false,
             Action::Inverse { .. } => m.launches += 1,
-            Action::Forward { .. } => {}
+            Action::Forward { .. } | Action::ChooseEditor => {}
         }
         w.send(HOST, e);
         Ok(())

@@ -2060,7 +2060,7 @@ mod tests {
                 let k = kit(false);
                 let mut layer = Vec::new();
                 let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
-                    Some(crate::own_menu::At::Under(key)) => cx.layout_with(key.as_str(), |r| r),
+                    Some(crate::own_menu::At::Under(key)) => cx.window_layout_with(key.as_str(), |r| r),
                     _ => None,
                 };
                 crate::own_menu::layer(s, k, under, Some(s.canvas[0]), &mut layer);

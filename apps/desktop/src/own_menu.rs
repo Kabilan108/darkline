@@ -206,17 +206,20 @@ pub const GUTTER: f32 = 6.0;
 const IN_PLACE_BELOW: f32 = 600.0;
 
 /// The open menu, over the window. `under`: the box an `At::Under` or `At::Selection` menu opens
-/// beneath, from the layout (none yet: it opens next frame); `window_w`: the window's width.
+/// beneath, in window coordinates (none yet: it opens next frame); `window_w`: the window's width.
 pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, layer: &mut Vec<El>) {
     let Some(o) = &s.own_menu else { return };
-    let (x, y) = match &o.at {
-        At::Point(x, y) => (*x, *y),
-        At::Under(_) | At::Selection(_) => match under {
-            Some([x, y, _, h]) => (x, y + h + GUTTER),
-            None => return,
-        },
-    };
-    let mut m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0).at(x, y).on_close(closed);
+    let mut m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0).on_close(closed);
+    match &o.at {
+        At::Point(x, y) => m = m.at(*x, *y),
+        At::Under(_) | At::Selection(_) => {
+            let Some([x, y, w, h]) = under else { return };
+            // A synthetic trigger in window coordinates, so the menu flips and stays inside the
+            // window instead of overflowing below a button inside a scrolled page.
+            layer.push(rune::el().key("own-menu-trigger").absolute(x, y).size(w, h).unmirrored().a11y_hidden());
+            m = m.gutter(GUTTER);
+        }
+    }
     if window_w.is_some_and(|w| w < IN_PLACE_BELOW) {
         // The submenu open (`o.sub`, from the top) in the menu's place, under its parent's name.
         let (mut rows, mut parent) = (&o.rows, None);
@@ -253,7 +256,7 @@ pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, l
                 }
             };
         }
-        let _ = m.build(k, layer);
+        m.build_overlay(k, layer);
         return;
     }
     let pad = inset(&o.rows);
@@ -263,7 +266,7 @@ pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, l
             Row::Item(it) => m.item(item(it, pad, k, vec![i], &o.sub, &o.pick)),
         };
     }
-    let _ = m.build(k, layer);
+    m.build_overlay(k, layer);
 }
 
 /// Row `it` at `path` (its index in each menu from the top), `pad` when a row beside it has an

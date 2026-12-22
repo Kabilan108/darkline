@@ -301,8 +301,26 @@ fn find_program(name: &str, mac_fallback: &str, win_install: Option<(&str, &str)
         }
     }
     #[cfg(target_os = "macos")]
-    if Path::new(mac_fallback).is_file() {
-        return PathBuf::from(mac_fallback);
+    {
+        // GUI apps launched from Finder or the Dock get a minimal PATH: check the usual install
+        // folders, and the per-user Applications copy of the app bundle's binary.
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let mut candidates = vec![PathBuf::from(mac_fallback)];
+        if let Some(rest) = mac_fallback.strip_prefix("/Applications/")
+            && let Some(home) = &home
+        {
+            candidates.push(home.join("Applications").join(rest));
+        }
+        candidates.push(Path::new("/opt/homebrew/bin").join(name));
+        candidates.push(Path::new("/usr/local/bin").join(name));
+        if let Some(home) = &home {
+            candidates.push(home.join(".local/bin").join(name));
+        }
+        for p in candidates {
+            if p.is_file() {
+                return p;
+            }
+        }
     }
     let _ = (mac_fallback, win_install);
     PathBuf::from(name)

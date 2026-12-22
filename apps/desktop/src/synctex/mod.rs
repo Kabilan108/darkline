@@ -645,4 +645,100 @@ mod tests {
             assert_eq!(extract_cli_forward(&args, None).unwrap().pdf, ipc::canonical_pdf(Path::new("/tmp/a.pdf")));
         }
     }
+
+    #[test]
+    fn settings_choose_editor_menu_opens_on_screen_when_scrolled() {
+        const ITEMS: &[&str] = &["own-menu-vscode", "own-menu-cursor", "own-menu-zed", "own-menu-sublime", "own-menu-emacs", "own-menu-vimtex", "own-menu-custom"];
+        let mut all = Vec::new();
+        for &(win_w, win_h) in &[crate::WINDOW, (1100.0, 760.0), (560.0, 700.0)] {
+            let mut failures: Vec<String> = Vec::new();
+            crate::config::with_test("version = 1\n", || {
+                let mut app = crate::app::init_headless();
+                app.dirs = None;
+                app.settings.open = true;
+                settings_opened(&mut app);
+                let mut rt = rune::Runtime::new(app, crate::view, (win_w, win_h), rune::Env::new(false, 1.0));
+                rt.frame(0.0);
+                rt.frame(1.0 / 60.0);
+                for _ in 0..4 {
+                    rt.frame(1.0 / 60.0);
+                }
+                rt.update(|_, tx| tx.scroll_into_view("synctex-editor-choice"));
+                for _ in 0..4 {
+                    rt.frame(1.0 / 60.0);
+                }
+                if rt.presented("synctex-editor-choice").is_none() {
+                    failures.push("synctex-editor-choice is not presented after scrolling".into());
+                    return;
+                }
+                if let Err(err) = rt.try_click("synctex-editor-choice") {
+                    failures.push(format!("cannot click synctex-editor-choice: {err}"));
+                    return;
+                }
+                if rt.state.own_menu.is_none() {
+                    failures.push("own_menu is not open after clicking synctex-editor-choice".into());
+                }
+                for _ in 0..2 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let Some((button, _)) = rt.presented("synctex-editor-choice") else {
+                    failures.push("synctex-editor-choice is not presented with the editor menu open".into());
+                    return;
+                };
+                let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+                for key in ITEMS {
+                    match rt.presented(key) {
+                        Some(([x, y, w, h], _)) if x >= 0.0 && y >= 0.0 && x + w <= win_w && y + h <= win_h => {
+                            top = top.min(y);
+                            bottom = bottom.max(y + h);
+                        }
+                        Some(([x, y, w, h], _)) => failures.push(format!("{key} rect [{x}, {y}, {w}, {h}] is outside window {win_w}x{win_h}")),
+                        None => failures.push(format!("{key} is not presented")),
+                    }
+                }
+                if top <= bottom && win_w >= 600.0 && button[1] < bottom && top < button[1] + button[3] {
+                    failures.push(format!("own-menu rows [{top}..{bottom}] overlap synctex-editor-choice {button:?} vertically"));
+                }
+                if let Err(err) = rt.try_click("own-menu-zed") {
+                    failures.push(format!("cannot click own-menu-zed: {err}"));
+                }
+                if rt.state.own_menu.is_some() {
+                    failures.push("own_menu is still open after picking Zed".into());
+                }
+                if crate::config::string("synctex.editor").as_deref() != Some("zed") {
+                    failures.push(format!("synctex.editor is {:?}, expected Some(\"zed\")", crate::config::string("synctex.editor")));
+                }
+                if editor_name() != "Zed" {
+                    failures.push(format!("editor_name() is {:?}, expected \"Zed\"", editor_name()));
+                }
+
+                // Re-open the menu and pick the custom editor: its program and args fields appear.
+                rt.update(|_, tx| tx.scroll_into_view("synctex-editor-choice"));
+                for _ in 0..4 {
+                    rt.frame(1.0 / 60.0);
+                }
+                if let Err(err) = rt.try_click("synctex-editor-choice") {
+                    failures.push(format!("cannot click synctex-editor-choice again: {err}"));
+                }
+                for _ in 0..2 {
+                    rt.frame(1.0 / 60.0);
+                }
+                if let Err(err) = rt.try_click("own-menu-custom") {
+                    failures.push(format!("cannot click own-menu-custom: {err}"));
+                }
+                if crate::config::string("synctex.editor").as_deref() != Some("custom") {
+                    failures.push(format!("synctex.editor is {:?}, expected Some(\"custom\")", crate::config::string("synctex.editor")));
+                }
+                for key in ["synctex-editor-program-input", "synctex-editor-args-input"] {
+                    if rt.find(key).is_none() {
+                        failures.push(format!("{key} is not mounted after picking the custom editor"));
+                    }
+                }
+            });
+            if !failures.is_empty() {
+                all.push(format!("win=({win_w}, {win_h}): {}", failures.join("; ")));
+            }
+        }
+        assert!(all.is_empty(), "#671 failures: {}", all.join(" | "));
+    }
 }
