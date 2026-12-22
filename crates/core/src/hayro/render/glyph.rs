@@ -382,18 +382,18 @@ impl Stamp {
         });
     }
 
-    pub(super) fn paint(
+    /// The bitmap to paint for the glyph at `transform` on a target of `size`, and where; none
+    /// (inner) when it leaves no ink there, or none at all when it has to be drawn as a path.
+    pub(super) fn bitmap(
         &mut self,
         renderer: &Renderer<'_>,
-        pixels: &mut vello_cpu::Pixmap,
+        (w, h): (u16, u16),
         transform: Affine,
-        color: [u8; 4],
-    ) -> Option<()> {
+    ) -> Option<Option<(Arc<super::glyph_cache::CachedGlyph>, i32, i32)>> {
         let [a, b, c, d, e, f] = transform.as_coeffs();
-        let (w, h) = (usize::from(pixels.width()), usize::from(pixels.height()));
-        if self.bounds.x1 + e <= 0. || self.bounds.y1 + f <= 0. || self.bounds.x0 + e >= w as f64 || self.bounds.y0 + f >= h as f64
+        if self.bounds.x1 + e <= 0. || self.bounds.y1 + f <= 0. || self.bounds.x0 + e >= f64::from(w) || self.bounds.y0 + f >= f64::from(h)
         {
-            return Some(());
+            return Some(None);
         }
         let steps = (e * 4.).round() as i64;
         let phase = steps.rem_euclid(4) as usize;
@@ -401,7 +401,7 @@ impl Stamp {
         // transform must not keep evicted bitmap data alive.
         let cached = match &self.phases[phase] {
             Some(Some(g)) => g.upgrade(),
-            Some(None) => return Some(()),
+            Some(None) => return Some(None),
             None => None,
         };
         let g = if let Some(g) = cached {
@@ -421,12 +421,25 @@ impl Stamp {
                 .filter(|g| g.pixmap().data_as_u8_slice().as_chunks::<4>().0.iter().any(|p| p[3] != 0));
             self.phases[phase] = Some(g.as_ref().map(Arc::downgrade));
             let Some(g) = g else {
-                return Some(());
+                return Some(None);
             };
             g
         };
+        Some(Some((g, steps.div_euclid(4) as i32, f.round() as i32)))
+    }
+
+    /// Paint `g` (placed at whole pixels `x`, `y`) in `color`.
+    pub(super) fn blit(
+        renderer: &Renderer<'_>,
+        g: &super::glyph_cache::CachedGlyph,
+        x: i32,
+        y: i32,
+        pixels: &mut vello_cpu::Pixmap,
+        color: [u8; 4],
+    ) {
+        let (w, h) = (usize::from(pixels.width()), usize::from(pixels.height()));
         renderer.global.guard.stream(g.bytes() / 4);
-        let rect = g.rect(steps.div_euclid(4) as i32, f.round() as i32);
+        let rect = g.rect(x, y);
         let image = g.pixmap();
         let pixels = pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
         for (row, line) in image
@@ -445,7 +458,12 @@ impl Stamp {
                 }
             }
         }
-        Some(())
+    }
+
+    /// Whether the glyph is proven to leave no ink at every horizontal phase: anywhere it's
+    /// placed at this transform (vertically it's snapped to whole pixels).
+    pub(super) fn blank(&self) -> bool {
+        self.phases.iter().all(|p| matches!(p, Some(None)))
     }
 
     // Uncached, horizontally stretched glyphs still use the same snapped

@@ -30,10 +30,15 @@ assert!(matches!(iter.next(), Some(TypedInstruction::FillPathNonZero(_))));
 ```
 */
 
+#[cfg(feature = "std")]
+mod blank;
 #[allow(missing_docs)]
 pub mod ops;
 #[cfg(feature = "unsafe")]
 pub mod stream;
+
+#[cfg(feature = "std")]
+pub use blank::{BlankText, Installed};
 
 use crate::content::ops::TypedInstruction;
 use crate::object;
@@ -450,18 +455,22 @@ fn numeric<'a, 'b>(reader: &mut Reader<'a>) -> Option<TypedInstruction<'b, 'a>> 
 #[derive(Clone)]
 pub struct TypedIter<'a> {
     untyped: UntypedIter<'a>,
+    #[cfg(feature = "std")]
+    blank: Option<alloc::rc::Rc<BlankText>>,
 }
 
 impl<'a> TypedIter<'a> {
     /// Create a new typed iterator.
     pub fn new(data: &'a [u8]) -> Self {
-        Self {
-            untyped: UntypedIter::new(data),
-        }
+        Self::from_untyped(UntypedIter::new(data))
     }
 
     pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
-        Self { untyped }
+        Self {
+            untyped,
+            #[cfg(feature = "std")]
+            blank: BlankText::installed(),
+        }
     }
 
     /// Return the next typed instruction.
@@ -524,6 +533,13 @@ impl<'a> TypedIter<'a> {
             token(&mut r, b"Tj")?;
         }
         token(&mut r, b"ET")?;
+        #[cfg(feature = "std")]
+        let text = match &self.blank {
+            Some(blank) if blank.run(font, size, &matrix, text.as_bytes()) => {
+                Reader::new(b"()").read_without_context::<object::String<'_>>()?
+            }
+            _ => text,
+        };
         self.untyped.reader.jump(r.offset());
         Some((size, matrix, text))
     }
@@ -589,11 +605,19 @@ impl<'a> TypedIter<'a> {
     /// A block boundary may bisect any operand, escape or operator. Commit
     /// only instructions whose operator has a following delimiter.
     pub fn next_complete(&mut self, last: bool) -> Option<TypedInstruction<'_, 'a>> {
-        let start = self.offset();
-        if !last && let Some(op) = numeric(&mut self.untyped.reader) {
+        let op = Self::complete(&mut self.untyped, last);
+        #[cfg(feature = "std")]
+        if let (Some(blank), Some(op)) = (&self.blank, &op) {
+            blank.read(op);
+        }
+        op
+    }
+
+    fn complete<'s>(u: &'s mut UntypedIter<'a>, last: bool) -> Option<TypedInstruction<'s, 'a>> {
+        let start = u.reader.offset();
+        if !last && let Some(op) = numeric(&mut u.reader) {
             return Some(op);
         }
-        let u = &mut self.untyped;
         u.stack.clear();
         let op = read_instruction(&mut u.reader, &mut u.stack);
         // BI without its terminating EI may leave the reader at ID, in
