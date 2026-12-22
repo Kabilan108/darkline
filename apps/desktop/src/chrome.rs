@@ -117,6 +117,36 @@ pub fn on_kit(dark: bool) -> &'static Kit {
     })
 }
 
+/// Scales `k`'s large toolbar controls for the Large icons setting: 32 pt glyphs (2× the default
+/// 16 pt) in 44 pt buttons so high-DPI displays keep clear, crisp targets.
+fn with_large_toolbar_icons(base: &Kit) -> Kit {
+    let mut k = base.clone();
+    let mut icons = k.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(&k));
+    icons.large = rune_kit::IconButtonMetrics { size: TOOLBAR_BTN_LARGE, radius: 10.0, icon: TOOLBAR_ICON_LARGE };
+    let mut buttons = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(&k));
+    buttons.large = rune_kit::ButtonMetrics { height: TOOLBAR_BTN_LARGE, padding_x: buttons.large.padding_x, radius: 10.0, icon: TOOLBAR_ICON_LARGE };
+    (k.metrics.icon_button, k.metrics.button) = (Some(icons), Some(buttons));
+    k
+}
+
+/// The kit the toolbar's controls use (`kit`, or scaled for Large icons).
+pub fn toolbar_kit(dark: bool, large_icons: bool) -> &'static Kit {
+    if !large_icons {
+        return kit(dark);
+    }
+    static KITS: Kits = kits();
+    KITS[crate::theme_color::chosen()][dark as usize][rune::theme::blends_srgb() as usize].get_or_init(|| with_large_toolbar_icons(kit(dark)))
+}
+
+/// The kit an active toggle in the toolbar uses (`on_kit`, or scaled for Large icons).
+pub fn toolbar_on_kit(dark: bool, large_icons: bool) -> &'static Kit {
+    if !large_icons {
+        return on_kit(dark);
+    }
+    static KITS: Kits = kits();
+    KITS[crate::theme_color::chosen()][dark as usize][rune::theme::blends_srgb() as usize].get_or_init(|| with_large_toolbar_icons(on_kit(dark)))
+}
+
 /// A spinner's colour: the theme colour's accent, else (Black and white) `muted`.
 pub fn progress(k: &Kit, muted: Color) -> Color {
     if crate::theme_color::chosen() == 0 { muted } else { k.c.text_accent }
@@ -136,8 +166,15 @@ pub const STRIP: &str = "tabs-strip";
 /// The shell's inset around the frame: under the band and at its sides and foot (OpenCode's
 /// `--shell-top-inset`).
 pub(crate) const INSET: f32 = 8.0;
-/// The toolbar at the frame's top, its hairline included.
+/// The toolbar at the frame's top, its hairline included (default and with Large icons).
 pub(crate) const TOOLBAR_H: f32 = 40.0;
+pub(crate) const TOOLBAR_H_LARGE: f32 = 56.0;
+pub(crate) const TOOLBAR_BTN_LARGE: f32 = 44.0;
+pub(crate) const TOOLBAR_ICON_LARGE: f32 = 32.0;
+
+pub(crate) fn toolbar_h(large_icons: bool) -> f32 {
+    if large_icons { TOOLBAR_H_LARGE } else { TOOLBAR_H }
+}
 pub const SIDEBAR_W: f32 = 260.0;
 /// The frame's corners (OpenCode's session frame).
 const FRAME_RADIUS: f32 = 10.0;
@@ -151,10 +188,10 @@ static CHEVRON_UP: Icon = Icon { name: "chevron-up", view: 16.0, body: r#"<path 
 
 /// The viewer's size in a window `window` points large, before anything is laid out: what the
 /// first page renders for while the window is made (`tests::the_viewport_guess_is_the_layout`).
-pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
+pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool, large_icons: bool) -> [f32; 2] {
     let side = if sidebar { SIDEBAR_W + INSET } else { 2.0 * INSET };
     let row = if row { ROW_H } else { 0.0 };
-    [window.0 - side, window.1 - TITLEBAR_H - INSET - TOOLBAR_H - row - INSET]
+    [window.0 - side, window.1 - TITLEBAR_H - INSET - toolbar_h(large_icons) - row - INSET]
 }
 
 /// The viewport's layout report arrives a frame after a window resize. The ordinary
@@ -165,7 +202,7 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Optio
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
-    let mut canvas = viewport_in(window, sidebar, false);
+    let mut canvas = viewport_in(window, sidebar, false, s.large_icons);
     canvas[0] -= (right_width - INSET).max(0.0);
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
         return None;
@@ -591,14 +628,15 @@ pub fn goto_field(s: &App, k: &Kit, return_to: impl Into<String>) -> El {
 /// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then):
 /// with them, its leading end would clip Reading mode's button out of sight (`tools::wide_w`).
 pub fn narrow_frame(s: &App) -> bool {
-    s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, kit(false))
+    s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, toolbar_kit(false, s.large_icons))
 }
 
-/// The frame's one toolbar: the sidebar toggle and the page at its leading end; the tool group
-/// in the middle (`tools.rs`); layout, zoom, Find and ⋯ at its trailing end. Empty space moves
-/// the window, as the band above does; a right-click customises the group.
+/// The toolbar starts with the sidebar toggle, page, Read, Undo and Redo. The tool group
+/// sits in the middle (`tools.rs`), with layout, zoom, Find and ⋯ at the trailing end.
+/// Empty space moves the window, and a right-click customises the group.
 pub fn toolbar(s: &App, k: &Kit) -> El {
     let c = &k.c;
+    let tk = toolbar_kit(k.dark, s.large_icons);
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
     // and ⌘− ⌘+ stay) and Notes (in ⋯), and the page number gives way before Find and ⋯ do.
     let narrow = narrow_frame(s);
@@ -616,14 +654,14 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             tool(&ic::SIDEBAR, t::sidebar(), crate::keymap::label("toggle-sidebar"))
                 .pressed(s.sidebar)
                 .on_press(crate::edit::toggle_sidebar)
-                .build(k)
+                .build(tk)
                 .key("sidebar").preserve_focus_on_press(true),
         );
         let n = tab.view.layout.len();
         // Split, each pane's header has its page (split.rs).
         if crate::split::shown(s) {
             // Comparing: Previous and Next Change, and where among them.
-            lead = lead.children(crate::compare::toolbar(s, k));
+            lead = lead.children(crate::compare::toolbar(s, tk));
         } else if s.goto_open {
             lead = lead.child(goto_field(s, k, "page"));
         } else {
@@ -637,7 +675,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .help(t::go_to_page_help())
                     .shortcut(crate::keymap::label("go-to-page"))
                     .on_press(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
-                    .build(k)
+                    .build(tk)
                     .key("page").preserve_focus_on_press(true),
             );
         }
@@ -648,26 +686,44 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .label(t::sig_panel_view())
                     .pressed(crate::signatures::shown(s))
                     .on_press(crate::signatures::open)
-                    .build(k)
+                    .build(tk)
                     .key("signatures").preserve_focus_on_press(true),
             );
         }
         // Reading mode, beside where the pages are.
         if !narrow {
-            lead = lead.child(crate::reading::view::toggle(s, k, crate::tools::labels(s, k)));
+            lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
+        }
+        // Undo and Redo, each only while there's a step to take (no greyed-out buttons): with
+        // only Redo left, Undo's place stays, so Redo never slides under the pointer that took
+        // the last step back. Their room is kept either way (`tools::ends_as`).
+        let reading = tab.reading.on;
+        if !reading {
+            use reader_view_core::icons;
+
+            let can_redo = crate::edit::can_redo(s);
+            if crate::edit::can_undo(s) {
+                let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
+                lead = lead.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
+            } else if can_redo {
+                let side = crate::tools::icon_side(tk);
+                lead = lead.child(el().size(side, side).key("undo-room"));
+            }
+            if can_redo {
+                lead = lead.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
+            }
         }
         // "Saved 14:32" after a save, until the next edit (recovery.rs).
         lead = lead.children(crate::recovery::receipt(s, k));
         // Reading mode: no tools, no page layout or zoom: Aa, Find and ⋯.
-        let reading = tab.reading.on;
-        group = Some(if reading { (el(), Vec::new()) } else { crate::tools::group(s, k) });
+        group = Some(if reading { (el(), Vec::new()) } else { crate::tools::group(s, tk) });
         let pct = t::zoom_percent(format_args!("{:.0}", tab.view.zoom() * 100.0));
         if reading {
-            trail = trail.child(crate::reading::view::aa_button(s, k));
+            trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
-        trail = trail.min_w(crate::tools::trail_w(s, k)).children(crate::edit::markup::width_button(s, k)).child(crate::arrange::button(s, k));
+        trail = trail.min_w(crate::tools::trail_w(s, tk)).children(crate::edit::markup::width_button(s, tk)).child(crate::arrange::button(s, tk));
         if !narrow {
-            trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(k).key("zoom-out").preserve_focus_on_press(true));
+            trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(tk).key("zoom-out").preserve_focus_on_press(true));
         }
         trail = trail
             .child(
@@ -678,11 +734,11 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .help(t::zoom())
                     .expanded(crate::own_menu::open_under(s, "zoom"))
                     .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
-                    .build(k)
+                    .build(tk)
                     .key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
             )
-            .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(k).key("zoom-in").preserve_focus_on_press(true)));
+            .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(tk).key("zoom-in").preserve_focus_on_press(true)));
         }
         trail = trail
             .child(
@@ -695,7 +751,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                             crate::commands::open_search(s, tx);
                         }
                     })
-                    .build(k)
+                    .build(tk)
                     .key("find").preserve_focus_on_press(true),
             );
         // Notes, with how many there are; the list opens only when asked for.
@@ -706,7 +762,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                 tool(&ic::COMMENT, t::notes(), keys)
                     .pressed(s.edit.nt.open)
                     .on_press(crate::edit::notes::toggle)
-                    .build(k)
+                    .build(tk)
             } else {
                 Button::new(n.to_string())
                     .variant(ButtonVariant::GhostMuted)
@@ -716,21 +772,22 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .help(t::notes())
                     .shortcut(keys)
                     .on_press(crate::edit::notes::toggle)
-                    .build(k)
+                    .build(tk)
             };
             trail = trail.child(notes.key("notes").preserve_focus_on_press(true));
         }
     }
     let (group, rest) = group.unzip();
     if let Some(rest) = &rest {
-        trail = trail.child(crate::tools::more(s, k, rest).build(k, &mut Vec::new()));
+        trail = trail.child(crate::tools::more(s, tk, rest).build(tk, &mut Vec::new()));
     }
     col()
         .key("toolbar")
         // An F6 region, after the tab bar.
         .role("banner")
         .w_full()
-        .h(TOOLBAR_H)
+        .h(toolbar_h(s.large_icons))
+        .instant_changes()
         .child(
             row()
                 .key("toolbar-row")
@@ -1733,7 +1790,7 @@ pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, conte
     #[cfg(feature = "fs")]
     let (notes, width) = if let Some(panel) = crate::signatures::panel(s, k) {
         // A narrow frame cannot give up another column and still fit its toolbar.
-        let available = viewport_in(window, shown, false)[0];
+        let available = viewport_in(window, shown, false, s.large_icons)[0];
         let w = 356.0_f32.min((window.0 - INSET * 2.0).max(0.0));
         if available - w < 460.0 {
             let sheet = col().pin(None, Some(INSET), Some(INSET), Some(INSET)).w(w).fill(k.c.layer_01).radius(FRAME_RADIUS).child(panel);
@@ -1911,6 +1968,153 @@ mod tests {
     fn press_key(rt: &mut rune::Runtime<App>, key: rune::Key) {
         rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn toolbar_undo_and_redo_buttons_reverse_and_reapply_edits() {
+        use crate::edit::{apply, can_redo, can_undo};
+        use reader_ops::edit::Op;
+
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            col()
+                .w_full()
+                .h_full()
+                .child(toolbar(s, kit(false)).w(s.canvas[0]))
+        }
+        fn press(rt: &mut rune::Runtime<App>, key: &str) {
+            let (x, y) = rt.find(key).expect("history button");
+            click(rt, x, y);
+        }
+        fn widths(s: &App) -> [f32; 2] {
+            let sizes = &s.tab().unwrap().view.layout.sizes;
+            [sizes[0].w, sizes[1].w]
+        }
+
+        let mut rt = rune::Runtime::new(
+            test_app_with_outline(),
+            view,
+            (1200.0, 800.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        // Nothing to take back or do again: neither shows (no greyed-out buttons).
+        assert!(rt.find("undo").is_none() && rt.find("redo").is_none());
+
+        // Rotate different pages so the visible page sizes identify each step.
+        for page in [0, 1] {
+            rt.update(|s, _| {
+                let op = Op::Rotate {
+                    pages: vec![page],
+                    degrees: 90,
+                    absolute: false,
+                };
+                apply(s, op).expect("rotate page");
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(widths(&rt.state), [800.0, 800.0]);
+        assert!(can_undo(&rt.state) && !can_redo(&rt.state));
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_none());
+        press(&mut rt, "undo");
+        assert_eq!(widths(&rt.state), [800.0, 600.0]);
+        assert!(can_undo(&rt.state) && can_redo(&rt.state));
+        let redo_at = rt.find("redo").expect("redo");
+        press(&mut rt, "undo");
+        assert_eq!(widths(&rt.state), [600.0, 600.0]);
+        assert!(!can_undo(&rt.state) && can_redo(&rt.state));
+        // Undo gone, its place kept: Redo hasn't moved under the pointer.
+        assert!(rt.find("undo").is_none() && rt.find("undo-room").is_some());
+        assert_eq!(rt.find("redo"), Some(redo_at));
+        press(&mut rt, "redo");
+        assert_eq!(widths(&rt.state), [800.0, 600.0]);
+        assert!(can_undo(&rt.state) && can_redo(&rt.state));
+        press(&mut rt, "redo");
+        assert_eq!(widths(&rt.state), [800.0, 800.0]);
+        assert!(can_undo(&rt.state) && !can_redo(&rt.state));
+
+        rt.update(|s, _| s.tab_mut().unwrap().reading.on = true);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("undo").is_none() && rt.find("redo").is_none());
+        rt.update(|s, _| s.tab_mut().unwrap().reading.on = false);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_none());
+        press(&mut rt, "text-box-arrow");
+        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        rt.update(|s, _| s.canvas = [380.0, 800.0]);
+        rt.frame(1.0 / 60.0);
+        assert!(narrow_frame(&rt.state));
+        assert!(rt.find("undo").is_some());
+    }
+
+    #[test]
+    fn toolbar_large_icons_toggles_from_context_menu_and_scales_toolbar() {
+        crate::config::with_test("", || {
+            fn view(s: &App, cx: &mut rune::Cx<App>) -> El {
+                let k = kit(false);
+                let mut layer = Vec::new();
+                let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
+                    Some(crate::own_menu::At::Under(key)) => cx.layout_with(key.as_str(), |r| r),
+                    _ => None,
+                };
+                crate::own_menu::layer(s, k, under, Some(s.canvas[0]), &mut layer);
+                let base = col()
+                    .w_full()
+                    .h_full()
+                    .child(toolbar(s, k).w(s.canvas[0]))
+                    .children(crate::tools::grid_el(s, k));
+                rune_kit::root(base, layer)
+            }
+            let rect = |rt: &rune::Runtime<App>, key: &str| rt.presented(key).expect(key).0;
+
+            let mut rt = rune::Runtime::new(test_app_with_outline(), view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert!(!rt.state.large_icons);
+            assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H);
+            let default_btn = rect(&rt, "sidebar");
+            assert_eq!((default_btn[2], default_btn[3]), (28.0, 28.0));
+
+            // Right-click empty space in the toolbar: Large icons sits beside Customize toolbar… and Show tool labels.
+            let row_r = rect(&rt, "toolbar-row");
+            let (rx, ry) = (row_r[0] + row_r[2] * 0.5, row_r[1] + row_r[3] * 0.5);
+            rt.secondary_down(rx, ry);
+            rt.secondary_up(rx, ry);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.own_menu.as_ref().expect("toolbar menu").item_ids(), ["customize", "labels", "large-icons"]);
+
+            // Pick Large icons: scales toolbar height, icons (2× glyph size), buttons and active toggles, and persists.
+            let (mx, my) = rt.find("own-menu-large-icons").expect("large-icons menu item");
+            click(&mut rt, mx, my);
+            assert!(rt.state.large_icons);
+            assert_eq!(crate::config::switch("toolbar.large-icons"), Some(true));
+            assert!(crate::config::problems().is_empty());
+            assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H_LARGE);
+            let large_btn = rect(&rt, "sidebar");
+            assert_eq!((large_btn[2], large_btn[3]), (TOOLBAR_BTN_LARGE, TOOLBAR_BTN_LARGE));
+            assert_eq!(toolbar_kit(false, true).metrics.icon_button.unwrap().large.icon, TOOLBAR_ICON_LARGE);
+            assert_eq!(toolbar_on_kit(false, true).metrics.icon_button.unwrap().large.icon, TOOLBAR_ICON_LARGE);
+            assert_eq!(viewport_in((1200.0, 800.0), false, false, false)[1] - viewport_in((1200.0, 800.0), false, false, true)[1], TOOLBAR_H_LARGE - TOOLBAR_H);
+
+            // An active tool keeps the large button height too.
+            rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Highlight));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rect(&rt, "tool-highlight")[3], TOOLBAR_BTN_LARGE);
+
+            // Reloading config picks up toolbar.large-icons = true on a fresh App.
+            let mut reloaded = test_app_with_outline();
+            crate::tools::load(&mut reloaded);
+            assert!(reloaded.large_icons);
+
+            // Customize toolbar… also offers Large icons and toggling off clears the setting back to default.
+            rt.update(|s, _| crate::tools::customize(s));
+            rt.frame(1.0 / 60.0);
+            let (cx, cy) = rt.find("tools-large-icons").expect("customizer large-icons checkbox");
+            click(&mut rt, cx, cy);
+            assert!(!rt.state.large_icons);
+            assert_eq!(crate::config::switch("toolbar.large-icons"), None);
+            assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H);
+            let restored = rect(&rt, "sidebar");
+            assert_eq!((restored[2], restored[3]), (28.0, 28.0));
+        });
     }
 
     /// The toolbar page field and inline bookmark rename must close when focus leaves them,

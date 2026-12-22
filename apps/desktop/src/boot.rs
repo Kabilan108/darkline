@@ -82,7 +82,7 @@ pub fn set_waker(w: rune::Waker) {
 /// The viewer's size before the first layout: the window as it opens, less the chrome.
 pub fn viewport_guess(sidebar: bool, tabs: reader_core::tabs::TabLayout) -> [f32; 2] {
     let (w, h) = window_size();
-    crate::chrome::viewport_in((w - crate::rail::reserved(tabs, w), h), sidebar, false)
+    crate::chrome::viewport_in((w - crate::rail::reserved(tabs, w), h), sidebar, false, crate::tools::large_icons_configured())
 }
 
 /// The display scale the first frame is planned for (Rune reports the real one on the first

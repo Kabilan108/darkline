@@ -547,6 +547,8 @@ tool-options = { $name } options
 pen = Pen
 # Checkbox in the customiser, and an item of the toolbar's right-click menu: shows each tool's name beside its icon.
 show-tool-labels = Show tool labels
+# Checkbox in the customiser, and an item of the toolbar's right-click menu: draws toolbar icons at a larger size for high-resolution screens.
+large-toolbar-icons = Large icons
 # The command palette's search field, empty.
 search-commands = Search commands
 # The command palette when nothing matches what's typed.
@@ -613,6 +615,8 @@ markup-redact = Redact
 markup-edit-text = Edit text
 # A picked text box's strip: its text's size in points, from presets.
 markup-text-size = Size
+# A text box's menu and options: its font family.
+markup-text-font = Font
 # The field a text box is typed in where it sits, for screen readers.
 markup-text-box = Text box
 # Arrow keys on a picked annotation: moves it a point (ten with Shift).

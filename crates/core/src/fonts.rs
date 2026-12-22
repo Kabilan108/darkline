@@ -35,3 +35,17 @@ pub fn family(family: &str, bold: bool, italic: bool) -> Option<Face> {
         None
     }
 }
+
+/// The installed family's display name, matching ASCII letters and digits case-insensitively.
+/// For example, "TimesNewRoman" finds "Times New Roman".
+pub fn canonical_family(family: &str) -> Option<String> {
+    #[cfg(feature = "system-fonts")]
+    {
+        crate::hayro::system_fonts::canonical_family(family)
+    }
+    #[cfg(not(feature = "system-fonts"))]
+    {
+        let _ = family;
+        None
+    }
+}

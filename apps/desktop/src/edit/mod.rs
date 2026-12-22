@@ -718,7 +718,7 @@ pub(crate) fn settle_clean(s: &mut App, i: usize) {
     }
 }
 
-/// Something to undo or redo in the document in view (Undo and Redo show, and run, only then).
+/// Whether the document in view has a step to undo or redo.
 pub fn can_undo(s: &App) -> bool {
     s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|ed| ed.doc.can_undo())
 }
@@ -728,6 +728,13 @@ pub fn can_redo(s: &App) -> bool {
 }
 
 pub fn undo(s: &mut App) {
+    // Toolbar presses keep focus. Finish typing first so Undo takes back those words and
+    // Redo can restore them; keep an open editor showing an inline error or overflow decision.
+    markup::close_note(s);
+    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) {
+        return;
+    }
+    s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
     let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) else { return };
     if !ed.doc.can_undo() {
@@ -744,11 +751,17 @@ pub fn undo(s: &mut App) {
 }
 
 pub fn redo(s: &mut App) {
-    s.edit.ol.applied = None;
-    let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) else { return };
-    if !ed.doc.can_redo() {
+    // What's being typed is kept, never dropped: changed, it's a new edit, which leaves nothing
+    // to redo; untouched, it closes and the redo goes ahead.
+    markup::close_note(s);
+    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) || !can_redo(s) {
         return;
     }
+    s.edit.ol.renaming = None;
+    s.edit.ol.applied = None;
+    let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) else {
+        return;
+    };
     for _ in 0..ed.step(false) {
         if let Err(e) = ed.doc.redo() {
             s.edit.error = Some(e.to_string());

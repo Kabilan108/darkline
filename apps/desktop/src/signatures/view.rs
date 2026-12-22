@@ -23,7 +23,7 @@ pub(crate) fn panel(s: &App, k: &Kit) -> Option<El> {
         None => ("signature-list", t::signatures_title(), list(st, k)),
     };
     let mut head =
-        row().key("signature-head").w_full().h(chrome::TOOLBAR_H).px(if selected.is_none() { 14.0 } else { 8.0 }).center_y().gap(6.0);
+        row().key("signature-head").w_full().h(chrome::toolbar_h(s.large_icons)).px(if selected.is_none() { 14.0 } else { 8.0 }).center_y().gap(6.0);
     if selected.is_some() {
         let glyph = if reader_i18n::Language::current().rtl() { &ic::CHEVRON_RIGHT } else { &ic::CHEVRON_LEFT };
         head = head.child(

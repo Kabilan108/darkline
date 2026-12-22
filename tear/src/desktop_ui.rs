@@ -15,12 +15,18 @@
 //! Idle time on the frame clock: with Auto-save at its default (off) no file is written unasked.
 //! Save as's and New tab's chords on every platform, in the app and the browser: none the system,
 //! AltGr or another command keeps, and in the browser off macOS none Edge's Web Capture takes.
+//! Large icons, from the toolbar's right-click menu: the bar 56 tall and its buttons 44 (40 and 28
+//! without), every button inside the bar, and the setting kept only while it's on. The toolbar's
+//! Undo and Redo pressed while a field is typed in (the press keeps the focus there): the field
+//! left as a click away leaves it, what's typed kept first, or refused and nothing undone.
 //!
 //! --plant-bug moves a layer's state without telling the view (state, links and render work are
 //! left as they were); the checks that pass clean runs must fail. The other planted bugs, by
 //! --bug-name: `desktop-ui-start-tab-kept` (a file picked on a Start tab opens beside it),
-//! `desktop-ui-autosave-unasked` (Auto-save on by default) and `desktop-ui-save-as-web-capture`
-//! (the browser's Save as first on Ctrl+Shift+S).
+//! `desktop-ui-autosave-unasked` (Auto-save on by default), `desktop-ui-save-as-web-capture`
+//! (the browser's Save as first on Ctrl+Shift+S), `desktop-ui-large-icons-unsaved` (Large icons
+//! switched without the setting kept) and `desktop-ui-history-drops-field-typing` (the toolbar's
+//! Undo or Redo drops what's typed in a field).
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -42,6 +48,8 @@ const BUG: &str = "desktop-ui-layer-invalidation";
 const BUG_START_KEPT: &str = "desktop-ui-start-tab-kept";
 const BUG_AUTOSAVE: &str = "desktop-ui-autosave-unasked";
 const BUG_WEB_CAPTURE: &str = "desktop-ui-save-as-web-capture";
+const BUG_LARGE_UNSAVED: &str = "desktop-ui-large-icons-unsaved";
+const BUG_HISTORY_TYPING: &str = "desktop-ui-history-drops-field-typing";
 const HOST: &str = "desktop-ui";
 /// Steps after the first two opens. Small on purpose: 1000 runs stay inside a few minutes.
 const MAX_STEPS: usize = 20;
@@ -293,6 +301,40 @@ pub struct Snap {
     pub shortcuts: Option<Vec<String>>,
     /// The auto-save test's own (autosave.rs).
     pub auto: Option<autosave::AutoSnap>,
+    #[serde(default)]
+    pub icons: IconsSnap,
+}
+
+/// The toolbar's icons: Large icons on, its setting, the bar's height (none: no toolbar shown),
+/// and the bar's buttons not as tall as its icons' buttons or reaching outside it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IconsSnap {
+    pub large: bool,
+    pub setting: Option<bool>,
+    pub bar: Option<f32>,
+    pub off: Vec<String>,
+}
+
+fn icons_snap(rt: &Runtime<App>) -> IconsSnap {
+    let large = rt.state.large_icons;
+    let bar = rt.presented("toolbar").map(|r| r.0);
+    let side = if large { 44.0 } else { 28.0 };
+    let mut off = Vec::new();
+    if let Some(b) = bar {
+        let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| ["sidebar", "zoom-out", "zoom-in", "undo", "redo"].contains(&k.as_str()) || (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap")) || k.ends_with("-arrow")).collect();
+        for k in keys {
+            let Some((r, ..)) = rt.presented(&k) else { continue };
+            // Folded into ⋯, off the bar, or another element of that key (the sidebar's panel): not
+            // the toolbar's.
+            if r[1] > b[1] + b[3] || r[1] + r[3] < b[1] || r[0] + r[2] <= b[0] || r[0] >= b[0] + b[2] || r[3] > 2.0 * b[3] {
+                continue;
+            }
+            if (r[3] - side).abs() > 0.5 || r[1] < b[1] - 0.5 || r[1] + r[3] > b[1] + b[3] + 0.5 {
+                off.push(format!("{k} {r:?} in the bar {b:?}"));
+            }
+        }
+    }
+    IconsSnap { large, setting: reader_desktop::config::switch("toolbar.large-icons"), bar: bar.map(|b| b[3]), off }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -473,6 +515,7 @@ fn snap(rt: &Runtime<App>) -> Snap {
         forms_disk: TRIAL.with(|d| disk_hash(&d.borrow().join(name(FORMS)))),
         shortcuts: None,
         auto: None,
+        icons: icons_snap(rt),
     }
 }
 
@@ -674,7 +717,7 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     }));
     // Settings are the process's, read once: every trial starts from the defaults it checks
     // (another suite may have switched these in this process).
-    for key in [reader_desktop::edit::autosave::SETTING, "recent-files", "reopen-documents"] {
+    for key in [reader_desktop::edit::autosave::SETTING, "recent-files", "reopen-documents", "toolbar.large-icons"] {
         reader_desktop::config::set(key, None::<bool>);
     }
     let mut rt = match built {
@@ -684,6 +727,10 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
             return;
         }
     };
+    // Read with the settings at start: another trial's Large icons may have been on.
+    rt.state.large_icons = false;
+    rt.invalidate();
+    rt.frame(FRAME);
     if ready.send(Ok(())).is_err() {
         return;
     }
@@ -763,6 +810,10 @@ pub enum Action {
     Idle,
     /// Save as's and New tab's chords checked (`shortcut_problems`).
     Shortcuts,
+    /// The toolbar's right-click menu: Large icons.
+    LargeIcons,
+    /// The toolbar's Undo (or Redo) button.
+    HistoryButton { redo: bool },
 }
 
 fn settle(rt: &mut Rt) {
@@ -1247,6 +1298,31 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             out.shortcuts = Some(shortcut_problems(bug));
             return Ok(out);
         }
+        Action::HistoryButton { redo } => {
+            if bug == Some(BUG_HISTORY_TYPING) {
+                // The planted fault: the field's typing dropped, the field let go of.
+                rt.state.edit.fm.focus = None;
+            }
+            rt.try_click(if *redo { "redo" } else { "undo" }).map_err(|e| format!("the toolbar's history: {e}"))?;
+            settle(rt);
+        }
+        Action::LargeIcons => {
+            if bug == Some(BUG_LARGE_UNSAVED) {
+                // The planted fault: the icons change size, the setting isn't kept.
+                rt.state.large_icons = !rt.state.large_icons;
+            } else {
+                // Empty space in the bar, just before the tools.
+                let row = rt.presented("toolbar-row").map(|r| r.0).ok_or("no toolbar")?;
+                let x = rt.presented("tool-group").map_or(row[0] + row[2] / 2.0, |g| g.0[0] - 4.0);
+                let y = row[1] + row[3] / 2.0;
+                rt.button_down(x, y, reader_desktop::rune::PointerButton::Secondary);
+                rt.frame(FRAME);
+                rt.button_up(x, y, reader_desktop::rune::PointerButton::Secondary);
+                settle(rt);
+                rt.try_click("own-menu-large-icons").map_err(|e| format!("the toolbar's menu: {e}"))?;
+            }
+            settle(rt);
+        }
     }
     let mut out = snap(rt);
     if matches!(action, Action::Ui) {
@@ -1300,6 +1376,9 @@ pub struct Model {
     /// The tab groups, in order: id and folded.
     pub groups: Vec<(u64, bool)>,
     pub vertical: bool,
+    /// Large icons on (the toolbar's right-click menu).
+    #[serde(default)]
+    pub large_icons: bool,
     /// forms_js.pdf's bytes as the trial wrote them, hashed (first seen).
     pub forms_disk: Option<u64>,
 }
@@ -1412,6 +1491,24 @@ impl Model {
         self.redo.clear();
     }
 
+    /// The qty field's typing kept, if the field's script takes it (a number from 0 to 100).
+    fn commit_typing(&mut self) -> bool {
+        let n: f64 = self.typing.trim().parse().unwrap_or(f64::NAN);
+        if n.is_finite() && (0.0..=100.0).contains(&n) {
+            if self.values.get("qty").cloned().unwrap_or_default() != self.typing {
+                let mut next = self.values.clone();
+                next.insert("qty".into(), self.typing.clone());
+                next.insert("total".into(), format!("{}", n * 2.0));
+                self.record(next);
+            }
+            self.error = false;
+            true
+        } else {
+            self.error = true;
+            false
+        }
+    }
+
     fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.values, prev));
@@ -1493,6 +1590,7 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             new_start_tab(m, Some(gid));
         }
         Action::Vertical => m.vertical = !m.vertical,
+        Action::LargeIcons => m.large_icons = !m.large_icons,
         // Auto-save is off by default: idle time writes nothing.
         Action::Idle | Action::Shortcuts => {}
         Action::Activate { index } | Action::ClickTab { index } => m.active = *index as usize,
@@ -1606,17 +1704,23 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             if m.form_focus.is_none() {
                 return Err(Failure::assert("commit", "no field is focused"));
             }
-            let n: f64 = m.typing.trim().parse().unwrap_or(f64::NAN);
-            if n.is_finite() && (0.0..=100.0).contains(&n) {
-                if m.values.get("qty").cloned().unwrap_or_default() != m.typing {
-                    let mut next = m.values.clone();
-                    next.insert("qty".into(), m.typing.clone());
-                    next.insert("total".into(), format!("{}", n * 2.0));
-                    m.record(next);
+            m.commit_typing();
+        }
+        // The field being typed in is left first, as a click away leaves it: what's typed kept
+        // (a step of its own, which leaves nothing to redo), or refused, the field kept and
+        // nothing undone or redone.
+        Action::HistoryButton { redo } => {
+            if m.form_focus.is_some() {
+                if !m.commit_typing() {
+                    return Ok(());
                 }
-                m.error = false;
+                m.form_focus = None;
+                m.typing.clear();
+            }
+            if *redo {
+                m.redo();
             } else {
-                m.error = true;
+                m.undo();
             }
         }
         Action::Check => {
@@ -1875,6 +1979,14 @@ fn fail(name: &str, msg: impl std::fmt::Display) -> Failure {
 }
 
 fn verify_state(m: &Model, s: &Snap) -> Result<(), Failure> {
+    let i = &s.icons;
+    if i.large != m.large_icons || i.setting != m.large_icons.then_some(true) {
+        return Err(fail("icons/setting", format!("Large icons {} with the setting {:?}, the model has {}", i.large, i.setting, m.large_icons)));
+    }
+    let bar = if m.large_icons { 56.0 } else { 40.0 };
+    if i.bar.is_some_and(|h| (h - bar).abs() > 0.5) || !i.off.is_empty() {
+        return Err(fail("icons/toolbar", format!("the bar {:?} tall (the model {bar}), buttons off: {:?}", i.bar, i.off)));
+    }
     if m.tabs.is_empty() {
         if s.active != 0 {
             return Err(fail("state/active", format!("active {} with no tabs", s.active)));
@@ -2225,6 +2337,13 @@ impl Test for DesktopUi {
                 c.push(Choice::exact(Check).weight(6));
             }
             c.push(Choice::exact(Escape).weight(5));
+            // The toolbar's Undo and Redo, pressed with the keys still in the field.
+            if text && !m.undo.is_empty() {
+                c.push(Choice::exact(HistoryButton { redo: false }).weight(4));
+            }
+            if text && !m.redo.is_empty() {
+                c.push(Choice::exact(HistoryButton { redo: true }).weight(4));
+            }
             // Closing a tab while a field has the keys: its value is unchanged, so it closes clean.
             if m.typing == m.values.get("qty").cloned().unwrap_or_default() {
                 c.push(Choice::exact(Close { index: m.active as u8 }).weight(3));
@@ -2254,6 +2373,9 @@ impl Test for DesktopUi {
         let closing_now = active == Some(FORMS) && m.forms_dirty();
         c.push(Choice::exact(Close { index: m.active as u8 }).weight(if closing_now { 12 } else { 2 }));
         // The window's parts.
+        if m.closing.is_none() && m.script.is_none() && !m.last.popup {
+            c.push(Choice::exact(LargeIcons).weight(2));
+        }
         c.push(Choice::exact(Sidebar).weight(3));
         c.push(Choice::exact(Panel { panel: 0 }).weight(3));
         c.push(Choice::exact(Panel { panel: 1 }).weight(3));
@@ -2341,9 +2463,15 @@ impl Test for DesktopUi {
             }
             if !m.undo.is_empty() {
                 c.push(Choice::exact(Undo).weight(10));
+                if m.script.is_none() && m.closing.is_none() {
+                    c.push(Choice::exact(HistoryButton { redo: false }).weight(6));
+                }
             }
             if !m.redo.is_empty() {
                 c.push(Choice::exact(Redo).weight(10));
+                if m.script.is_none() && m.closing.is_none() {
+                    c.push(Choice::exact(HistoryButton { redo: true }).weight(6));
+                }
             }
         }
         c

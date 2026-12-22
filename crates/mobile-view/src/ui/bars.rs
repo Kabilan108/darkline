@@ -60,7 +60,7 @@ impl<H: Host> Ui<'_, H> {
         if s.edit.as_ref().is_some_and(EditDoc::can_undo) {
             bar = bar.child(self.glyph(t::undo(), &icons::UNDO, MobileView::undo));
         } else if s.edit.as_ref().is_some_and(EditDoc::can_redo) {
-            bar = bar.child(self.glyph(t::redo(), &sheets::REDO, MobileView::redo));
+            bar = bar.child(self.glyph(t::redo(), &icons::REDO, MobileView::redo));
         }
         bar.child(self.glyph(t::find(), &ic::MAGNIFYING_GLASS, |s| s.show(Some(Sheet::Find))).key("mobile-find"))
             .child(self.glyph(t::mobile_more(), &ic::OUTLINE_DOTS, |s| s.show(Some(Sheet::More))).key("mobile-more"))

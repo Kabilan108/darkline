@@ -230,10 +230,11 @@ pub struct App {
     pub recents: crate::recents::Recents,
     /// The start screen's own state.
     pub start: crate::start::Start,
-    /// The toolbar's own list of tool ids (`tools.rs`; unset: the default), and its tools without
-    /// their words.
+    /// The toolbar's own list of tool ids (`tools.rs`; unset: the default), whether its tools drop
+    /// their words, and whether its icons draw at the larger high-resolution size.
     pub tool_ids: Option<Vec<String>>,
     pub hide_labels: bool,
+    pub large_icons: bool,
     /// Outline folding the reader changed, per document (`outline::remember`).
     pub folds: Vec<session::Folds>,
     /// Documents left in reading mode, newest first (`reading::remember`): they reopen in it.
@@ -514,6 +515,7 @@ pub fn init_with(headless: bool) -> App {
         start: Default::default(),
         tool_ids: None,
         hide_labels: false,
+        large_icons: false,
         folds: Vec::new(),
         reading_docs: Vec::new(),
         custom: Default::default(),
@@ -1292,7 +1294,7 @@ impl App {
             return self.viewport;
         }
         let (w, h) = crate::boot::window_size();
-        crate::chrome::viewport_in((w - crate::rail::reserved(self.tab_layout, w), h), self.sidebar, self.edit.cr.on)
+        crate::chrome::viewport_in((w - crate::rail::reserved(self.tab_layout, w), h), self.sidebar, self.edit.cr.on, self.large_icons)
     }
 
     /// The viewer resized or the display scale changed: keep fit modes fitting and the

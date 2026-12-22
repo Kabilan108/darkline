@@ -175,7 +175,7 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
         let doc = reader_core::Document::from_bytes(pdf_bytes(PAGES), None).expect("open 24-page pdf");
         let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
         let mut state = reader_desktop::app::init();
-        let vp = reader_desktop::chrome::viewport_in(WINDOW, false, false);
+        let vp = reader_desktop::chrome::viewport_in(WINDOW, false, false, false);
         (state.viewport, state.canvas, state.scale) = (vp, vp, 1.0);
         let mut tab = reader_desktop::tab::Tab::new(1, dir.join("pages24.pdf"));
         tab.doc = Some(doc);

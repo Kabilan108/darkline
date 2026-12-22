@@ -29,6 +29,8 @@ struct System {
     collection: Collection,
     sources: SourceCache,
     chosen: HashMap<Key, Option<(FontData, u32)>>,
+    /// Index display names only when matching a page's fonts, once for the whole collection.
+    families: Option<HashMap<String, String>>,
     /// `named`'s answers: (the family's letters and digits, bold, italic).
     named: HashMap<(String, bool, bool), Option<(FontData, u32)>>,
 }
@@ -77,7 +79,7 @@ fn by_name(f: &FallbackFontQuery) -> Option<(FontData, u32)> {
 /// systems have in their place (fontconfig's substitutes): a non-embedded CID font named Arial
 /// drew its Cyrillic as nothing there (pdf.js's issue2840.pdf), the standard font having none.
 fn metric_twins(family: &str) -> &'static [&'static str] {
-    let key: String = family.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect();
+    let key: String = family_key(family).collect();
     match key.as_str() {
         "arial" | "helvetica" => &["Liberation Sans", "Arimo"],
         "timesnewroman" | "times" => &["Liberation Serif", "Tinos"],
@@ -105,9 +107,7 @@ fn serif_name(name: &str) -> bool {
 }
 
 fn system() -> &'static Mutex<System> {
-    SYSTEM.get_or_init(|| {
-        Mutex::new(System { collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }), sources: SourceCache::default(), chosen: HashMap::new(), named: HashMap::new() })
-    })
+    SYSTEM.get_or_init(|| Mutex::new(System { collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }), sources: SourceCache::default(), chosen: HashMap::new(), families: None, named: HashMap::new() }))
 }
 
 /// A regular face of the system's fonts that has `c`: of the fallback families for its script
@@ -143,11 +143,39 @@ pub(crate) fn covering(c: char, script: [u8; 4], lang: Option<&str>) -> Option<(
     None
 }
 
+fn family_key(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase())
+}
+
+/// The installed family's display name, excluding internal families and placeholder glyphs.
+pub(crate) fn canonical_family(family: &str) -> Option<String> {
+    let key: String = family_key(family).collect();
+    if key.is_empty() || family.starts_with('.') || key == "lastresort" {
+        return None;
+    }
+    let mut s = system().lock().unwrap_or_else(|e| e.into_inner());
+    let System { collection, families, .. } = &mut *s;
+    let names = families.get_or_insert_with(|| {
+        let mut names = HashMap::new();
+        let ids: Vec<_> = collection.family_ids().collect();
+        for id in ids {
+            if let Some(name) = collection.family_name(id)
+                && !name.starts_with('.')
+                && !name.contains("LastResort")
+            {
+                names.entry(family_key(name).collect::<String>()).or_insert_with(|| name.to_owned());
+            }
+        }
+        names
+    });
+    names.get(&key).cloned()
+}
+
 /// The face of the system's family named `family` (compared by its letters and digits, case
 /// aside: "TimesNewRoman" is Times New Roman) nearest that weight and slant; none when the system
 /// has no such family. The family list is read once; each answer is kept.
 pub(crate) fn named(family: &str, bold: bool, italic: bool) -> Option<(FontData, u32)> {
-    let key: String = family.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect();
+    let key: String = family_key(family).collect();
     if key.is_empty() {
         return None;
     }
@@ -156,7 +184,7 @@ pub(crate) fn named(family: &str, bold: bool, italic: bool) -> Option<(FontData,
         return found.clone();
     }
     let System { collection, sources, named, .. } = &mut *s;
-    let same = |n: &str| n.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).eq(key.chars());
+    let same = |n: &str| family_key(n).eq(key.chars());
     let mut ids: Vec<_> = collection.family_ids().collect();
     ids.retain(|id| collection.family_name(*id).is_some_and(same));
     let mut found = None;

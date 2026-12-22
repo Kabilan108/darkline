@@ -6,23 +6,35 @@
 //! on every page as one edit, and Edit ▸ Stamp… reached from the library and applied with Return;
 //! and the pages scrolling while a text selection or a redaction is dragged near or past their
 //! edge: still inside, gentle then smoothly faster past it, never past its cap, and still again
-//! the frame the pointer comes back or lets go. After every step each document's text boxes,
-//! stamps and edits are checked against the model, and every box that fits its rectangle against
-//! what saving writes.
+//! the frame the pointer comes back or lets go. Text boxes are set in Helvetica, Times or Courier,
+//! picked from Add text's ▾ for the boxes to come or from a picked box's menu for it, and keep
+//! their font when pasted. Undo and Redo also go through the toolbar's buttons, which show only
+//! while there's a step to take, and pressed while a box is typed in: Undo keeps the words as one
+//! edit and takes it back, Redo keeps them as a new edit (nothing left to redo), never drops them.
+//! After every step each document's text boxes, their fonts, stamps and edits are checked against
+//! the model, the picked box's font, the toolbar's Undo and Redo, and every box that fits its
+//! rectangle against what saving writes, in its font.
 //!
 //! --plant-bug lets the edge scroll run on after the release, as a repeat that was never stopped
-//! would: the checks that pass clean runs must fail.
+//! would: the checks that pass clean runs must fail. By --bug-name, `toolbar-redo-drops-typing`:
+//! Redo pressed while a box is typed in drops the words and redoes.
 
 use super::{FRAME, Pdf, Rt, Snap, primary_mod, settle, stream};
 use crate::common;
 use reader_desktop::edit::{self, markup::{self, Tool}, redact, text_box};
 use reader_desktop::rune::{ClipboardContent, Key, KeyEvent, Mods, PointerButton, Tx};
 use reader_ops::edit::annots::{self, Shape};
+use reader_ops::edit::{FontSpec, StandardFont};
 use serde::{Deserialize, Serialize};
-use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
+use serde_json::Value;
+use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
 const HOST: &str = "desktop-ui-markup-ux";
 const BUG: &str = "edge-scroll-runs-on-after-release";
+const BUG_REDO_TYPING: &str = "toolbar-redo-drops-typing";
+/// The fonts offered first in a box's Font menu on these pages (their own Helvetica, then the
+/// standard Times and Courier): `own-menu-font-<i>`.
+const FONTS: [Option<StandardFont>; 3] = [None, Some(StandardFont::TimesRoman), Some(StandardFont::Courier)];
 const NAMES: [&str; 2] = ["long.pdf", "short.pdf"];
 /// Each fixture's pages and their size in points.
 const PAGES: [usize; 2] = [4, 2];
@@ -84,8 +96,16 @@ pub(super) enum Action {
     Foreign,
     /// ⌘V, answered with what the system's clipboard holds.
     Paste,
-    Undo,
-    Redo,
+    /// The document's Undo and Redo: the toolbar's button, or the command.
+    Undo { button: bool },
+    Redo { button: bool },
+    /// Add text's ▾, Font, one of `FONTS`: the font of the boxes to come.
+    ToolFont { font: u8 },
+    /// The picked box's menu, Font, one of `FONTS`.
+    Refont { font: u8 },
+    /// A box placed with a click and typed in, then the toolbar's Undo (or Redo) pressed while
+    /// it's still open.
+    TypeThen { redo: bool },
     /// The library open, a standard stamp picked (a click, or the keys), then Return.
     Stamp { keys: bool },
     /// The picked stamp's menu: Repeat on all pages.
@@ -105,6 +125,8 @@ pub(super) enum Action {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Doc {
     boxes: usize,
+    /// The text boxes in each of `FONTS`.
+    fonts: [usize; 3],
     stamps: usize,
     edits: usize,
 }
@@ -121,6 +143,10 @@ pub(super) struct Model {
     /// A text box copied (kept for a paste).
     clip: bool,
     sys: Sys,
+    /// The font the next box is set in (`FONTS`), the picked box's, and the copied box's.
+    tool_font: u8,
+    picked_font: Option<u8>,
+    clip_font: Option<u8>,
 }
 
 impl Model {
@@ -131,6 +157,38 @@ impl Model {
         f(&mut self.docs[a]);
         self.docs[a].edits += 1;
     }
+
+    /// A new box in `font`, picked.
+    fn new_box(&mut self, font: u8) {
+        self.edit(|d| {
+            d.boxes += 1;
+            d.fonts[font as usize] += 1;
+        });
+        self.picked = Some(Picked::Box);
+        self.picked_font = Some(font);
+    }
+
+    /// Undo (or Redo) in the tab shown; what's picked can't be told after it.
+    fn step(&mut self, back: bool) -> Result<(), Failure> {
+        let a = self.active;
+        let (from, to) = if back { (&mut self.undo[a], &mut self.redo[a]) } else { (&mut self.redo[a], &mut self.undo[a]) };
+        let Some(d) = from.pop() else { return Err(Failure::assert("undo-offered", "nothing to take back")) };
+        let now = std::mem::replace(&mut self.docs[a], d);
+        to.push(now);
+        self.picked = None;
+        Ok(())
+    }
+}
+
+/// A text box's font as `FONTS` lists it (9: none of them).
+fn font_index(m: Option<&annots::Markup>) -> u8 {
+    let Some(Shape::FreeText { font, .. }) = m.map(|m| &m.shape) else { return 9 };
+    let standard = match font {
+        None => None,
+        Some(FontSpec::Standard(f)) => Some(*f),
+        Some(_) => return 9,
+    };
+    FONTS.iter().position(|f| *f == standard).map_or(9, |i| i as u8)
 }
 
 /// What the app shows, read after each step.
@@ -140,6 +198,10 @@ pub(super) struct Shown {
     docs: [Doc; 2],
     picked: Option<Picked>,
     clip: bool,
+    /// The picked text box's font (`FONTS`).
+    picked_font: Option<u8>,
+    /// The toolbar's Undo, Redo and Undo's kept place, shown.
+    history: [bool; 3],
 }
 
 thread_local! {
@@ -154,7 +216,11 @@ fn count(s: &reader_desktop::app::App, i: usize) -> Result<Doc, String> {
     for p in 0..n {
         for a in annots::list(&ed.doc, p).map_err(|e| e.to_string())? {
             match a.subtype.as_str() {
-                "FreeText" => d.boxes += 1,
+                "FreeText" => {
+                    d.boxes += 1;
+                    let f = font_index(a.markup.as_ref());
+                    *d.fonts.get_mut(f as usize).ok_or_else(|| format!("page {p}: a text box in a font not offered: {:?}", a.markup.map(|m| m.shape)))? += 1;
+                }
                 "Stamp" => d.stamps += 1,
                 _ => {}
             }
@@ -171,12 +237,14 @@ fn fixture_of(s: &reader_desktop::app::App, i: usize) -> Result<usize, String> {
 fn shown(rt: &Rt) -> Result<Shown, String> {
     let s = &rt.state;
     let picked = s.edit.mk.picked.and_then(|(p, r)| s.tab()?.edit.editor.as_ref().and_then(|ed| annots::list(&ed.doc, p).ok()).and_then(|l| l.into_iter().find(|a| a.annot == r)));
+    let picked_font = picked.as_ref().filter(|a| a.subtype == "FreeText").map(|a| font_index(a.markup.as_ref()));
     let picked = match picked.as_ref().map(|a| a.subtype.as_str()) {
         Some("FreeText") => Picked::Box,
         Some("Stamp") => Picked::Stamp,
         _ => Picked::Nothing,
     };
-    Ok(Shown { active: s.active, docs: [count(s, 0)?, count(s, 1)?], picked: Some(picked), clip: s.edit.tb.clip.is_some() })
+    let history = ["undo", "redo", "undo-room"].map(|k| rt.find(k).is_some());
+    Ok(Shown { active: s.active, docs: [count(s, 0)?, count(s, 1)?], picked: Some(picked), clip: s.edit.tb.clip.is_some(), picked_font, history })
 }
 
 fn view_page(rt: &Rt) -> usize {
@@ -252,13 +320,13 @@ fn check_fits(rt: &Rt, i: usize) -> Result<(), String> {
             if m.shape != n.shape || m.contents != n.contents {
                 return Err(format!("page {p}: a text box read back as {:?}, was {:?}", n.shape, m.shape));
             }
-            let Shape::FreeText { rect, size, fit: true, .. } = m.shape else { continue };
+            let Shape::FreeText { rect, size, fit: true, ref font, .. } = m.shape else { continue };
             let text = m.contents.as_deref().unwrap_or("");
-            let set = annots::text_box_fit(text, rect, size).map_err(|e| e.to_string())?;
+            let set = annots::text_box_fit_with_font(text, rect, size, font.as_ref()).map_err(|e| e.to_string())?;
             if set > size || set < annots::FIT_MIN.min(size) {
                 return Err(format!("words set at {set} in a box given {size}"));
             }
-            let lines = annots::text_box_preview(text, rect, set).map_err(|e| e.to_string())?;
+            let lines = annots::text_box_preview_with_font(text, rect, set, font.as_ref()).map_err(|e| e.to_string())?;
             if set > annots::FIT_MIN && lines.height > rect[3] - rect[1] + 1e-6 {
                 return Err(format!("words at {set} are {} tall in a box {} tall", lines.height, rect[3] - rect[1]));
             }
@@ -339,7 +407,7 @@ fn drag_box(rt: &mut Rt, drag: u8, long: bool) -> Result<(), String> {
     let on_page = rt.state.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| annots::list(&ed.doc, page).ok()).unwrap_or_default();
     let b = on_page.into_iter().rev().find(|a| a.subtype == "FreeText").ok_or("Esc kept no text box")?;
     let m = b.markup.ok_or("the text box reads as no markup")?;
-    let Shape::FreeText { rect, fit, size, .. } = m.shape else { return Err("not a text box".into()) };
+    let Shape::FreeText { rect, fit, size, ref font, .. } = m.shape else { return Err("not a text box".into()) };
     if m.contents.as_deref() != Some(if long { LONG } else { SHORT }) || fit != (drag == 2) {
         return Err(format!("kept {:?} (fits: {fit}), typed {:?}", m.contents, if long { LONG } else { SHORT }));
     }
@@ -348,7 +416,7 @@ fn drag_box(rt: &mut Rt, drag: u8, long: bool) -> Result<(), String> {
         if (0..4).any(|i| (rect[i] - want[i]).abs() > 0.01) {
             return Err(format!("the box is {rect:?}, drawn {want:?}"));
         }
-        let set = annots::text_box_fit(LONG, rect, size).map_err(|e| e.to_string())?;
+        let set = annots::text_box_fit_with_font(LONG, rect, size, font.as_ref()).map_err(|e| e.to_string())?;
         if long && set >= size {
             return Err(format!("long words fit a 160 × 48 box at {size} points without getting smaller"));
         }
@@ -448,7 +516,16 @@ fn edge_drag(rt: &mut Rt, down: bool, depth: i8, back: bool, fast: bool, planted
     Ok((page, up - vp[1]))
 }
 
-fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool) -> Result<(), String> {
+/// The picked box's menu (a right-click on it), Font, then the font `i`.
+fn pick_font_in_menu(rt: &mut Rt, i: u8) -> Result<(), String> {
+    click(rt, "own-menu-fonts")?;
+    click(rt, &format!("own-menu-font-{i}"))
+}
+
+/// The picked text box's font, read after `PickBox` (the model can't tell which box is latest).
+static PICKED_FONT: std::sync::Mutex<Option<u8>> = std::sync::Mutex::new(None);
+
+fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool) -> Result<(), String> {
     match a {
         Action::Switch => {
             let to = 1 - rt.state.active;
@@ -468,6 +545,7 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool) -> Result<(), Strin
             rt.frame(FRAME);
             rt.pointer_up(x, y);
             settle(rt);
+            *PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()) = shown(rt)?.picked_font;
         }
         Action::Copy => {
             // The words the system's clipboard takes: the picked box's, as the document has them.
@@ -509,13 +587,60 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool) -> Result<(), Strin
                 }
             }
         }
-        Action::Undo => {
-            edit::undo(&mut rt.state);
+        Action::Undo { button } | Action::Redo { button } => {
+            let back = matches!(a, Action::Undo { .. });
+            if button {
+                click(rt, if back { "undo" } else { "redo" })?;
+            } else if back {
+                edit::undo(&mut rt.state);
+            } else {
+                edit::redo(&mut rt.state);
+            }
             settle(rt);
         }
-        Action::Redo => {
-            edit::redo(&mut rt.state);
+        Action::ToolFont { font } => {
+            click(rt, "text-box-arrow")?;
+            pick_font_in_menu(rt, font)?;
+            if rt.state.edit.mk.font != FONTS[font as usize].map(FontSpec::Standard) {
+                return Err(format!("Add text's Font {font} left the next box's font {:?}", rt.state.edit.mk.font));
+            }
+            // A font picked arms the tool; put it down, as Esc would, for the steps after.
+            markup::set_tool(&mut rt.state, Tool::Select);
             settle(rt);
+        }
+        Action::Refont { font } => {
+            let (page, r) = rt.state.edit.mk.picked.ok_or("nothing picked")?;
+            let b = rt.state.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| annots::list(&ed.doc, page).ok()).and_then(|l| l.into_iter().find(|a| a.annot == r)).ok_or("the picked box is gone")?;
+            reveal(rt, page, [b.rect[0], b.rect[1]]);
+            let (x, y) = window_at(rt, page, [(b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0])?;
+            rt.button_down(x, y, PointerButton::Secondary);
+            rt.frame(FRAME);
+            rt.button_up(x, y, PointerButton::Secondary);
+            settle(rt);
+            pick_font_in_menu(rt, font)?;
+        }
+        Action::TypeThen { redo } => {
+            let page = view_page(rt);
+            reveal(rt, page, [0.0, 0.0]);
+            command(rt, "text-box")?;
+            let (x, y) = window_at(rt, page, [80.0, 40.0])?;
+            rt.pointer_down(x, y);
+            rt.frame(FRAME);
+            rt.pointer_up(x, y);
+            settle(rt);
+            if rt.state.edit.tb.open.is_none() {
+                return Err("a click with Add text opened no box to type in".into());
+            }
+            type_text(rt, SHORT);
+            if redo && drops_typing {
+                // The planted fault: Redo closes the box being typed in, its words dropped.
+                text_box::close(&mut rt.state);
+            }
+            // The press keeps the keys in the box (`preserve_focus_on_press`), as a click does.
+            click(rt, if redo { "redo" } else { "undo" })?;
+            if rt.state.edit.tb.open.is_some() {
+                return Err(format!("the box being typed in stayed open after {}", if redo { "Redo" } else { "Undo" }));
+            }
         }
         Action::Stamp { keys } => {
             click(rt, "tool-stamps")?;
@@ -646,6 +771,18 @@ fn check(rt: &Rt, m: &Model) -> Result<(), String> {
     if s.clip != m.clip {
         return Err(format!("a text box kept: {}, expected {}", s.clip, m.clip));
     }
+    if m.picked == Some(Picked::Box)
+        && let Some(f) = m.picked_font
+        && s.picked_font != Some(f)
+    {
+        return Err(format!("the picked box is in font {:?}, expected {f}", s.picked_font));
+    }
+    // Undo and Redo show only while there's a step to take; Undo's place kept for Redo alone.
+    let a = m.active;
+    let want = [!m.undo[a].is_empty(), !m.redo[a].is_empty(), m.undo[a].is_empty() && !m.redo[a].is_empty()];
+    if s.history != want {
+        return Err(format!("the toolbar shows Undo, Redo, Undo's place: {:?}, expected {want:?}", s.history));
+    }
     if let Some(e) = &rt.state.edit.error {
         return Err(format!("an action failed: {e}"));
     }
@@ -657,7 +794,8 @@ pub(super) struct MarkupUxHost;
 impl Host for MarkupUxHost {
     type App = super::Desktop;
     type Action = (Action, Model);
-    type Reply = ();
+    /// The picked box's font after `PickBox`.
+    type Reply = Option<u8>;
     type Snap = ();
 
     fn open(&self, ctx: &HostCtx) -> Result<super::Desktop, Failure> {
@@ -684,15 +822,17 @@ impl Host for MarkupUxHost {
         Ok(desktop)
     }
 
-    fn act(&self, app: &mut super::Desktop, (action, m): Self::Action, ctx: &HostCtx) -> Result<(), Failure> {
+    fn act(&self, app: &mut super::Desktop, (action, m): Self::Action, ctx: &HostCtx) -> Result<Option<u8>, Failure> {
         let planted = ctx.bug.as_deref() == Some(BUG);
+        let drops_typing = ctx.bug.as_deref() == Some(BUG_REDO_TYPING);
+        *PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         app.run(move |rt| {
-            perform(rt, action, &m, planted)?;
+            perform(rt, action, &m, planted, drops_typing)?;
             check(rt, &m)?;
             Ok(Snap::default())
         })
-        .map(|_| ())
-        .map_err(|e| Failure::assert(format!("{HOST}/{action:?}"), e))
+        .map_err(|e| Failure::assert(format!("{HOST}/{action:?}"), e))?;
+        Ok(*PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -705,7 +845,7 @@ impl Test for MarkupUx {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: HOST.into(),
-            description: Some("Text boxes drawn, fitted, copied and pasted across documents; stamps put down with Return and repeated on every page; the pages scrolling at their edge while dragging".into()),
+            description: Some("Text boxes drawn, fitted, in their fonts, copied and pasted across documents; the toolbar's Undo and Redo, also while a box is typed in; stamps put down with Return and repeated on every page; the pages scrolling at their edge while dragging".into()),
             max_steps: Some(16),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -754,13 +894,36 @@ impl Test for MarkupUx {
         if m.picked == Some(Picked::Stamp) {
             c.push(Choice::exact(Repeat).weight(3));
         }
+        // Add text's ▾ edits a picked box: only with none picked here.
+        if matches!(m.picked, Some(Picked::Nothing | Picked::Stamp)) {
+            for font in 0..FONTS.len() as u8 {
+                c.push(Choice::exact(ToolFont { font }));
+            }
+        }
+        if m.picked == Some(Picked::Box) && m.picked_font.is_some() {
+            for font in 0..FONTS.len() as u8 {
+                c.push(Choice::exact(Refont { font }).weight(2));
+            }
+        }
         if !m.undo[a].is_empty() {
-            c.push(Choice::exact(Undo).weight(2));
+            c.push(Choice::exact(Undo { button: true }).weight(2));
+            c.push(Choice::exact(Undo { button: false }));
+            c.push(Choice::exact(TypeThen { redo: false }));
         }
         if !m.redo[a].is_empty() {
-            c.push(Choice::exact(Redo));
+            c.push(Choice::exact(Redo { button: true }));
+            c.push(Choice::exact(Redo { button: false }));
+            c.push(Choice::exact(TypeThen { redo: true }));
         }
         c
+    }
+
+    fn reply(&self, w: &mut World<'_, Model>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let (a, _): (Action, Value) = sent.decode()?;
+        if a == Action::PickBox {
+            w.state.picked_font = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        }
+        Ok(())
     }
 
     fn act(&self, w: &mut World<'_, Model>, action: Action) -> Result<(), Failure> {
@@ -773,30 +936,52 @@ impl Test for MarkupUx {
                 m.active = 1 - a;
                 m.picked = None;
             }
-            TextBox { .. } => {
-                m.edit(|d| d.boxes += 1);
+            TextBox { .. } => m.new_box(m.tool_font),
+            // Its font comes back in the reply.
+            PickBox => {
                 m.picked = Some(Picked::Box);
+                m.picked_font = None;
             }
-            PickBox => m.picked = Some(Picked::Box),
             Copy => {
                 m.clip = true;
                 m.sys = Sys::Ours;
+                m.clip_font = m.picked_font;
             }
             Foreign => m.sys = Sys::Foreign,
             // Only while the system's clipboard holds the box's words; else it's let go of
             // (and nothing else is on the clipboard for an image to paste).
+            // The pasted box keeps the copied one's font.
             Paste if m.sys == Sys::Ours => {
-                m.edit(|d| d.boxes += 1);
-                m.picked = Some(Picked::Box);
+                let f = m.clip_font.ok_or_else(|| Failure::assert("paste-font", "the copied box's font isn't known"))?;
+                m.new_box(f);
             }
             Paste => m.clip = false,
-            Undo | Redo => {
-                let (from, to) = if action == Undo { (&mut m.undo[a], &mut m.redo[a]) } else { (&mut m.redo[a], &mut m.undo[a]) };
-                let Some(d) = from.pop() else { return Err(Failure::assert("undo-offered", "nothing to take back")) };
-                let now = std::mem::replace(&mut m.docs[a], d);
-                to.push(now);
+            Undo { .. } => m.step(true)?,
+            Redo { .. } => m.step(false)?,
+            // Add text's Font, then the tool put down: what it let go of can't be told.
+            ToolFont { font } => {
+                m.tool_font = font;
                 m.picked = None;
             }
+            // Another font is an edit; the same one isn't. Boxes to come take it too.
+            Refont { font } => {
+                let old = m.picked_font.ok_or_else(|| Failure::assert("refont-font", "the picked box's font isn't known"))?;
+                if old != font {
+                    m.edit(|d| {
+                        d.fonts[old as usize] -= 1;
+                        d.fonts[font as usize] += 1;
+                    });
+                }
+                m.picked_font = Some(font);
+                m.tool_font = font;
+            }
+            // Undo keeps the words as an edit and takes it back.
+            TypeThen { redo: false } => {
+                m.new_box(m.tool_font);
+                m.step(true)?;
+            }
+            // Redo keeps them as a new edit, which leaves nothing to redo: the box stays picked.
+            TypeThen { redo: true } => m.new_box(m.tool_font),
             Stamp { .. } => {
                 m.edit(|d| d.stamps += 1);
                 m.picked = Some(Picked::Stamp);

@@ -2,13 +2,18 @@
 //! the box they're given, their words smaller as needed), stamps and a stamp repeated on every
 //! other page in one edit, undo and redo, saved copies read back, and a crash restored from the
 //! recovery journal. The test keeps what a person expects the document to be (page by page: which
-//! page, its rotation, its highlights, text boxes and stamps) and checks the real document against
-//! it after every step, and every box set to fit against what saving writes.
+//! page, its rotation, its highlights, text boxes and the font each is set in, and stamps) and
+//! checks the real document against it after every step, and every box set to fit against what
+//! saving writes, in its own font. Text boxes are set in Helvetica, Times or Courier, and a box's
+//! font changed again later.
+//!
+//! --plant-bug: Undo undoes two steps. By --bug-name, `text-box-font-dropped`: changing a box's
+//! font sets it in the default font instead.
 
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::stamps::{self, Design, Fill, Standard};
 use reader_ops::edit::journal::{Fit, Journal};
-use reader_ops::edit::{self, EditDoc, Op, Pick, SaveMode, SaveOptions};
+use reader_ops::edit::{self, EditDoc, FontSpec, Op, Pick, SaveMode, SaveOptions, StandardFont};
 use reader_ops::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,6 +24,10 @@ use crate::common;
 
 /// Planted in this host, not in the core: Undo undoes two steps. Proves the checks can fail.
 const BUG: &str = "double-undo";
+/// Planted in this host: a box's new font is dropped (set in the default one).
+const BUG_FONT: &str = "text-box-font-dropped";
+/// The fonts a text box is set in here: Helvetica (the default, none named), Times, Courier.
+const FONTS: [Option<StandardFont>; 3] = [None, Some(StandardFont::TimesRoman), Some(StandardFont::Courier)];
 /// The fixture's pages, told apart by their widths.
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const MAX_PAGES: usize = 6;
@@ -33,6 +42,9 @@ pub struct PageM {
     pub boxes: usize,
     #[serde(default)]
     pub stamps: usize,
+    /// Each text box's font (`FONTS`), in the page's order.
+    #[serde(default)]
+    pub fonts: Vec<u8>,
 }
 
 /// A state undo comes back to: the pages and whether saving could still append an update.
@@ -53,7 +65,9 @@ pub enum Action {
     Unmark { page: usize },
     /// A text box: one that grows with its words, or one set to fit a small box (its words
     /// smaller to fit).
-    TextBox { page: usize, fit: bool },
+    TextBox { page: usize, fit: bool, font: u8 },
+    /// The page's first text box set in another font.
+    Refont { page: usize, font: u8 },
     Stamp { page: usize },
     /// The page's latest stamp put on every other page, as one edit.
     Repeat { page: usize },
@@ -76,6 +90,7 @@ pub struct Session {
     doc: EditDoc,
     dir: PathBuf,
     bug: bool,
+    font_bug: bool,
     /// Calls so far, naming the highlights and copies they make.
     calls: usize,
 }
@@ -100,9 +115,25 @@ fn pages_of(doc: &EditDoc) -> Result<Vec<PageM>, Failure> {
         let marks = live_marks(doc, i)?;
         let list = annots::list(doc, i).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
         let kind = |k: &str| list.iter().filter(|a| a.subtype == k).count();
-        out.push(PageM { w, rot: rot.rem_euclid(360), marks, boxes: kind("FreeText"), stamps: kind("Stamp") });
+        let fonts = list.iter().filter(|a| a.subtype == "FreeText").map(|a| font_index(a.markup.as_ref())).collect();
+        out.push(PageM { w, rot: rot.rem_euclid(360), marks, boxes: kind("FreeText"), stamps: kind("Stamp"), fonts });
     }
     Ok(out)
+}
+
+/// A text box's font as `FONTS` lists it (9: none of them, or no markup).
+fn font_index(m: Option<&Markup>) -> u8 {
+    let Some(Shape::FreeText { font, .. }) = m.map(|m| &m.shape) else { return 9 };
+    let standard = match font {
+        None => None,
+        Some(FontSpec::Standard(f)) => Some(*f),
+        Some(_) => return 9,
+    };
+    FONTS.iter().position(|f| *f == standard).map_or(9, |i| i as u8)
+}
+
+fn font_spec(font: u8) -> Option<FontSpec> {
+    FONTS[font as usize].map(FontSpec::Standard)
 }
 
 fn live_marks(doc: &EditDoc, page: usize) -> Result<usize, Failure> {
@@ -131,10 +162,10 @@ fn fits(doc: &EditDoc, again: &EditDoc) -> Result<(), String> {
             if m.shape != n.shape || m.contents != n.contents {
                 return Err(format!("page {p}: {:?} read back as {:?}", m.shape, n.shape));
             }
-            let Shape::FreeText { rect, size, fit: true, .. } = m.shape else { continue };
+            let Shape::FreeText { rect, size, fit: true, ref font, .. } = m.shape else { continue };
             let text = m.contents.as_deref().unwrap_or("");
-            let set = annots::text_box_fit(text, rect, size).map_err(|e| e.to_string())?;
-            let tall = annots::text_box_preview(text, rect, set).map_err(|e| e.to_string())?.height;
+            let set = annots::text_box_fit_with_font(text, rect, size, font.as_ref()).map_err(|e| e.to_string())?;
+            let tall = annots::text_box_preview_with_font(text, rect, set, font.as_ref()).map_err(|e| e.to_string())?.height;
             if set > size || set < annots::FIT_MIN || (set > annots::FIT_MIN && tall > rect[3] - rect[1] + 1e-6) || (size == 12.0 && set >= size) {
                 return Err(format!("page {p}: words set at {set} ({tall} tall) in a {rect:?} box given {size}"));
             }
@@ -166,14 +197,14 @@ impl AnnotDa for annots::PageAnnot {
 /// Words for a text box: more than fit the small box at 12 points.
 const WORDS: &str = "Received with thanks, checked against the order and filed for the audit";
 
-fn text_box(fit: bool) -> Result<Markup, Failure> {
+fn text_box(fit: bool, font: Option<FontSpec>) -> Result<Markup, Failure> {
     let rect = if fit {
         [40.0, 120.0, 160.0, 150.0]
     } else {
-        let p = annots::text_box_preview(WORDS, [40.0, 120.0, 260.0, 140.0], 12.0).map_err(|e| Failure::assert("text-box", e.to_string()))?;
+        let p = annots::text_box_preview_with_font(WORDS, [40.0, 120.0, 260.0, 140.0], 12.0, font.as_ref()).map_err(|e| Failure::assert("text-box", e.to_string()))?;
         [40.0, 120.0, 260.0, 120.0 + p.height]
     };
-    Ok(Markup { shape: Shape::FreeText { rect, size: 12.0, align: None, border_color: None, fill_color: None, font: None, fit }, color: [0.1, 0.2, 0.6], contents: Some(WORDS.into()), ..Markup::default() })
+    Ok(Markup { shape: Shape::FreeText { rect, size: 12.0, align: None, border_color: None, fill_color: None, font, fit }, color: [0.1, 0.2, 0.6], contents: Some(WORDS.into()), ..Markup::default() })
 }
 
 fn highlight() -> Markup {
@@ -222,7 +253,7 @@ impl Host for SessionHost {
         let file = dir.join("doc.pdf");
         std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
         let doc = open_file(&file)?;
-        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), font_bug: ctx.bug.as_deref() == Some(BUG_FONT), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -255,10 +286,24 @@ impl Host for SessionHost {
                 let Some(a) = list.iter().find(|a| a.subtype == "Highlight") else { return Ok(Reply::NoHighlight) };
                 app.doc.apply(Op::DeleteAnnots { items: vec![(page, a.annot)] }).map_err(|e| Failure::assert("unmark", e.to_string()))?;
             }
-            Action::TextBox { page, fit } => {
+            Action::TextBox { page, fit, font } => {
                 // Named as this app names what it makes (`annots::stamp`): only those read back as boxes.
                 let id = format!("reader-b{}", app.calls);
-                app.doc.apply(Op::AddMarkup { page, markup: text_box(fit)?, id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("text-box", e.to_string()))?;
+                app.doc.apply(Op::AddMarkup { page, markup: text_box(fit, font_spec(font))?, id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("text-box", e.to_string()))?;
+            }
+            Action::Refont { page, font } => {
+                let list = annots::list(&app.doc, page).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
+                let a = list.into_iter().find(|a| a.subtype == "FreeText").ok_or_else(|| Failure::assert("refont-finds-box", format!("page {page} shows no text box")))?;
+                let mut m = a.markup.ok_or_else(|| Failure::assert("refont", "the text box reads as no markup"))?;
+                // As the app does it (`markup::reflow_box`): the box as tall as its lines in the new font.
+                if let Shape::FreeText { rect, size, font: f, fit, .. } = &mut m.shape {
+                    *f = if app.font_bug { None } else { font_spec(font) };
+                    if !*fit {
+                        let p = annots::text_box_preview_with_font(m.contents.as_deref().unwrap_or(""), *rect, *size, f.as_ref()).map_err(|e| Failure::assert("refont", e.to_string()))?;
+                        rect[3] = rect[1] + p.height;
+                    }
+                }
+                app.doc.apply(Op::EditMarkup { page, annot: a.annot, markup: m, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("refont", e.to_string()))?;
             }
             Action::Stamp { page } => {
                 let fill = Fill { word: "Approved".into(), name: "Tear".into(), date: "2026-12-04".into(), page: page + 1, pages: app.doc.page_count() };
@@ -353,7 +398,7 @@ impl Test for EditingTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "editing".into(),
-            description: Some("The editing session: pages, highlights, text boxes set to fit, stamps repeated on every page, undo/redo, saves and journal recovery".into()),
+            description: Some("The editing session: pages, highlights, text boxes set to fit and in their fonts, stamps repeated on every page, undo/redo, saves and journal recovery".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -378,8 +423,13 @@ impl Test for EditingTest {
             if p.marks > 0 {
                 c.push(Choice::exact(Action::Unmark { page: i }));
             }
-            c.push(Choice::exact(Action::TextBox { page: i, fit: true }));
-            c.push(Choice::exact(Action::TextBox { page: i, fit: false }));
+            // The font from the seed and the step, so each shape of box comes in each font.
+            let font = ((w.seed.wrapping_add(i as u64 + s.undo.len() as u64)) % FONTS.len() as u64) as u8;
+            c.push(Choice::exact(Action::TextBox { page: i, fit: true, font }));
+            c.push(Choice::exact(Action::TextBox { page: i, fit: false, font: (font + 1) % FONTS.len() as u8 }));
+            if let Some(&now) = p.fonts.first() {
+                c.push(Choice::exact(Action::Refont { page: i, font: (now + 1 + (w.seed % 2) as u8) % FONTS.len() as u8 }).weight(2));
+            }
             c.push(Choice::exact(Action::Stamp { page: i }));
             if p.stamps > 0 && n > 1 {
                 c.push(Choice::exact(Action::Repeat { page: i }));
@@ -426,7 +476,11 @@ impl Test for EditingTest {
                 s.rewrite = true;
             }
             Action::Highlight { page } => s.pages[*page].marks += 1,
-            Action::TextBox { page, .. } => s.pages[*page].boxes += 1,
+            Action::TextBox { page, font, .. } => {
+                s.pages[*page].boxes += 1;
+                s.pages[*page].fonts.push(*font);
+            }
+            Action::Refont { page, font } => s.pages[*page].fonts[0] = *font,
             Action::Stamp { page } => s.pages[*page].stamps += 1,
             Action::Repeat { page } => s.pages.iter_mut().enumerate().filter(|(i, _)| i != page).for_each(|(_, p)| p.stamps += 1),
             Action::Unmark { page } => {

@@ -9,11 +9,6 @@ static CHEVRON_UP: Icon = Icon {
     body: r#"<path d="M4.5 9.5L8 6.5L11.5 9.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
 
-pub(super) static REDO: Icon = Icon {
-    name: "markup-redo",
-    view: 16.,
-    body: r#"<path d="M10.5 3.5L13.5 6.5L10.5 9.5M13.5 6.5H6C4.07 6.5 2.5 8.07 2.5 10C2.5 11.93 4.07 13.5 6 13.5H8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
 static BOOKMARK: Icon = Icon {
     name: "page-bookmark",
     view: 16.,
@@ -377,7 +372,7 @@ impl<H: Host> Ui<'_, H> {
             }
             More => {
                 if s.edit.as_ref().is_some_and(EditDoc::can_redo) {
-                    items.push(self.menu_row(t::redo(), &REDO, |s| {
+                    items.push(self.menu_row(t::redo(), &icons::REDO, |s| {
                         s.redo();
                         s.show(None);
                     }));

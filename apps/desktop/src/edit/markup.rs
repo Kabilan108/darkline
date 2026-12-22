@@ -16,7 +16,7 @@ use crate::app::App;
 use crate::tab::Tab;
 use reader_core::Point;
 use reader_ops::edit::annots::{self, Markup, Shape};
-use reader_ops::edit::{Op, OpResult};
+use reader_ops::edit::{FontSpec, Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
@@ -142,6 +142,7 @@ pub struct State {
     boxing: Option<(usize, [f64; 2], [f64; 2])>,
     /// The size of a new text box (one of `SIZES`), and the size presets are showing.
     pub size: f64,
+    pub font: Option<FontSpec>,
     size_open: bool,
     /// What the pointer is over with nothing armed, for its cursor.
     hover: Hover,
@@ -177,6 +178,7 @@ impl Default for State {
             linger: None,
             boxing: None,
             size: BOX_SIZE,
+            font: None,
             size_open: false,
             hover: Hover::Nothing,
             placing: false,
@@ -448,12 +450,16 @@ pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
 fn pick_color(s: &mut App, i: usize) {
     s.edit.mk.color = i;
     s.edit.mk.color_open = false;
-    if super::text_box::restyle(s, None, Some(rgb(color(i, false)))) {
+    if super::text_box::restyle(s, None, Some(rgb(color(i, false))), None) {
+        s.edit.mk.ink = i;
         return;
     }
     if let Some((page, a)) = picked_annot(s)
         && let Some(mut m) = a.markup
     {
+        if matches!(m.shape, Shape::FreeText { .. }) {
+            s.edit.mk.ink = i;
+        }
         m.color = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
         super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: m, date: annots::stamp().1 });
     } else if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
@@ -896,14 +902,12 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                 // The text wraps at the new width; the box is as tall as its lines then, or, one
                 // whose text fits it, as it was made, its text set to fit it again.
                 if let (Some((_, r)), Some((page, a))) = (s.edit.mk.sizing.take(), picked_annot(s))
-                    && let Some(m) = a.markup.clone()
-                    && let Shape::FreeText { rect, size, align, border_color, fill_color, fit, .. } = m.shape
-                    && r != rect
-                    && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), r, super::text_box::set_size(m.contents.as_deref().unwrap_or(""), r, size, fit))
+                    && let Some(mut m) = a.markup.clone()
+                    && let Shape::FreeText { rect, .. } = &mut m.shape
+                    && r != *rect
                 {
-                    let bottom = if fit { r[3] } else { r[1] + p.height };
-                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], bottom], size, align, border_color, fill_color, font: None, fit }, ..m };
-                    super::text_box::apply_moved(s, page, &a, &to.clone(), Op::EditMarkup { page, annot: a.annot, markup: to, date: annots::stamp().1 });
+                    *rect = r;
+                    reflow_box(s, page, &a, m);
                 }
                 true
             }
@@ -1313,31 +1317,138 @@ pub fn choosing(s: &App) -> bool {
     s.edit.mk.color_open || s.edit.mk.size_open || (super::text_box::typing(s) && s.own_menu.is_some())
 }
 
-/// A size from the presets: the picked text box takes it (its width kept, as tall as its lines
-/// then; one whose text fits it keeps its size, its text at most this size), and new boxes after
-/// it.
-fn pick_size(s: &mut App, v: f64) {
+/// Rewrap after a width, size or family change. A box drawn to fit keeps its height.
+fn reflow_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup) {
+    let Shape::FreeText { rect, size, fit, font, .. } = &mut m.shape else { return };
+    let text = m.contents.as_deref().unwrap_or_default();
+    let set = super::text_box::set_size(text, *rect, *size, *fit, font.as_ref());
+    match annots::text_box_preview_with_font(text, *rect, set, font.as_ref()) {
+        Ok(p) => {
+            if !*fit {
+                rect[3] = rect[1] + p.height;
+            }
+            let op = Op::EditMarkup { page, annot: a.annot, markup: m.clone(), date: annots::stamp().1 };
+            super::text_box::apply_moved(s, page, a, &m, op);
+        }
+        Err(e) => s.edit.error = Some(e.to_string()),
+    }
+}
+
+pub(super) fn pick_size(s: &mut App, v: f64) {
     (s.edit.mk.size, s.edit.mk.size_open) = (v, false);
-    if super::text_box::restyle(s, Some(v), None) {
+    if super::text_box::restyle(s, Some(v), None, None) {
         return;
     }
     if let Some((page, a)) = picked_annot(s)
-        && let Some(m) = a.markup
-        && let Shape::FreeText { rect, size, align, border_color, fill_color, fit, .. } = m.shape
-        && size != v
-        && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), rect, v)
+        && let Some(mut m) = a.markup.clone()
+        && let Shape::FreeText { size, .. } = &mut m.shape
+        && *size != v
     {
-        let bottom = if fit { rect[3] } else { rect[1] + p.height };
-        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], bottom], size: v, align, border_color, fill_color, font: None, fit };
-        super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { shape, ..m }, date: annots::stamp().1 });
+        *size = v;
+        reflow_box(s, page, &a, m);
     }
+}
+
+pub fn pick_font(s: &mut App, font: Option<FontSpec>) {
+    let font = annots::normalize_text_box_font(font);
+    s.edit.mk.font = font.clone();
+    if super::text_box::restyle(s, None, None, Some(font.clone())) {
+        return;
+    }
+    if let Some((page, a)) = picked_annot(s)
+        && let Some(mut m) = a.markup.clone()
+        && let Shape::FreeText { font: old, .. } = &mut m.shape
+        && !same_font(old, &font)
+    {
+        *old = font;
+        reflow_box(s, page, &a, m);
+    }
+}
+
+fn same_font(a: &Option<FontSpec>, b: &Option<FontSpec>) -> bool {
+    match (a, b) {
+        (Some(FontSpec::System(a)), Some(FontSpec::System(b))) => a.eq_ignore_ascii_case(b),
+        _ => a == b,
+    }
+}
+
+fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Vec<crate::own_menu::Row>, Vec<Option<FontSpec>>) {
+    use crate::own_menu::{Item, Rows};
+    let mut fonts = page.and_then(|p| s.tab()?.edit.editor.as_ref().map(|ed| annots::page_font_families(&ed.doc, p))).unwrap_or_default();
+    let on_page = fonts.len();
+    for font in annots::common_text_box_fonts().into_iter().chain([current.clone()]) {
+        if !fonts.iter().any(|other| same_font(other, &font)) {
+            fonts.push(font);
+        }
+    }
+    let mut rows = Rows::new();
+    for (i, font) in fonts.iter().enumerate() {
+        if i == on_page {
+            rows = rows.group();
+        }
+        rows = rows.item(Item::new(format!("font-{i}"), annots::text_box_font_label(font.as_ref())).checked(same_font(font, current)));
+    }
+    (rows.done(), fonts)
+}
+
+fn colour_item(now: usize, light: bool) -> crate::own_menu::Item {
+    use crate::own_menu::{Item, Row};
+    let swatches = COLORS.iter().enumerate().map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(i == now))).collect();
+    Item::new("colours", t::colour()).swatch(color(now, light)).submenu(swatches)
+}
+
+fn text_rows(s: &App, page: Option<usize>, size: f64, font: &Option<FontSpec>, ink: usize) -> (crate::own_menu::Rows, Vec<Option<FontSpec>>) {
+    use crate::own_menu::{Item, Row, Rows};
+    let (families, fonts) = font_submenu(s, page, font);
+    let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked((*v - size).abs() < 0.01))).collect();
+    let rows = Rows::new().item(Item::new("fonts", t::markup_text_font()).submenu(families)).item(Item::new("sizes", t::markup_text_size()).submenu(presets)).item(colour_item(ink, false));
+    (rows, fonts)
+}
+
+fn pick_text_option(s: &mut App, picked: &str, fonts: &[Option<FontSpec>], new_box: bool) {
+    if let Some(font) = picked.strip_prefix("font-").and_then(|i| i.parse::<usize>().ok()).and_then(|i| fonts.get(i)) {
+        pick_font(s, font.clone());
+    } else if let Some(v) = picked.strip_prefix("size-").and_then(|v| v.parse::<f64>().ok()) {
+        pick_size(s, v);
+    } else if let Some(i) = picked.strip_prefix("colour-").and_then(|i| i.parse::<usize>().ok()) {
+        if new_box {
+            s.edit.mk.ink = i;
+        } else {
+            pick_color(s, i);
+        }
+    } else {
+        return;
+    }
+    if new_box && s.edit.mk.tool != Tool::TextBox {
+        set_tool(s, Tool::TextBox);
+    }
+}
+
+pub fn text_box_arrow(s: &App, k: &Kit, joined: bool) -> El {
+    crate::tools::arrow_button(k, "text-box-arrow", t::text_box(), crate::own_menu::open_under(s, "text-box-arrow"), joined, open_text_box_options)
+}
+
+pub(super) fn open_text_box_options(s: &mut App) {
+    use crate::own_menu::At;
+    let _ = super::editor(s);
+    let active = s.edit.tb.open.as_ref().map(|o| (o.page, o.size, o.font.clone())).or_else(|| {
+        let (page, a) = picked_annot(s)?;
+        let Shape::FreeText { size, font, .. } = a.markup?.shape else { return None };
+        Some((page, size, font))
+    });
+    let new_box = active.is_none();
+    let (rows, fonts) = match active {
+        Some((page, size, font)) => text_rows(s, Some(page), size, &font, current_color(s)),
+        None => text_rows(s, s.tab().map(|t| t.view.current_page(s.viewport)), s.edit.mk.size, &s.edit.mk.font, s.edit.mk.ink),
+    };
+    crate::own_menu::open(s, t::markup_text_box(), rows.done(), At::Under("text-box-arrow".into()), move |s, picked, _| pick_text_option(s, picked, &fonts, new_box));
 }
 
 /// The colour a strip shows: the box being typed in's or the picked annotation's (as near as the
 /// six go), else the last used.
 fn current_color(s: &App) -> usize {
     let (now, light) = match (super::text_box::style(s), picked_annot(s).and_then(|(_, a)| a.markup)) {
-        (Some((_, c)), _) => (c, false),
+        (Some((_, c, _)), _) => (c, false),
         (None, Some(m)) => (m.color, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))),
         (None, None) => return s.edit.mk.color,
     };
@@ -1366,10 +1477,10 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: crate::own_menu::At) -> boo
 }
 
 /// The picked annotation's menu (a right-click on it or its marker; the menu keys): its words
-/// (Add note, or Edit text where it has some), its colour, a text box's size, Delete.
+/// (Add note, or Edit text where it has some), its colour, a text box's font and size, Delete.
 pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     use crate::own_menu::{Item, Row, Rows};
-    let Some((_, a)) = picked_annot(s) else { return };
+    let Some((page, a)) = picked_annot(s) else { return };
     let Some(m) = a.markup else {
         // Something without a shape here (a link's box, a field): only Delete.
         let rows = Rows::new().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
@@ -1378,15 +1489,15 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     };
     let light = matches!(m.shape, Shape::Highlight(_) | Shape::Note(_));
     let words = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Note(_));
-    let text_box = if let Shape::FreeText { size, .. } = m.shape { Some(size) } else { None };
     let now = current_color(s);
-    let swatches = COLORS.iter().enumerate().map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(i == now))).collect();
-    let mut rows = Rows::new();
+    let (mut rows, fonts) = if let Shape::FreeText { size, ref font, .. } = m.shape { text_rows(s, Some(page), size, font, now) } else { (Rows::new(), Vec::new()) };
     if words {
         let label = if m.contents.is_some() || matches!(m.shape, Shape::Note(_)) { t::markup_edit_text() } else { t::add_note() };
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
-    rows = rows.item(Item::new("colours", t::colour()).swatch(color(now, light)).submenu(swatches));
+    if !matches!(m.shape, Shape::FreeText { .. }) {
+        rows = rows.item(colour_item(now, light));
+    }
     if filled(&m.shape) {
         let now = current_fill(s);
         // None's swatch is an empty ring (White's is filled), so the words line up.
@@ -1397,14 +1508,12 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     if draws_lines(&m.shape) {
         rows = rows.item(Item::new("widths", t::markup_line_width()).submenu(width_rows(m.width)));
     }
-    if let Some(size) = text_box {
-        let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked(*v == size))).collect();
-        rows = rows.item(Item::new("sizes", t::markup_text_size()).submenu(presets));
+    if matches!(m.shape, Shape::FreeText { .. }) {
         // To paste here or into another document (`text_box::copy`).
         rows = rows.group().item(Item::new("copy", t::copy()).icon(&ic::COPY).shortcut_of("copy-text-box"));
     }
     let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
-    crate::own_menu::open(s, t::colour(), rows, at, |s, picked, tx| match picked {
+    crate::own_menu::open(s, t::colour(), rows, at, move |s, picked, tx| match picked {
         "words" => open_note(s),
         "copy" => super::text_box::copy(s, tx),
         "delete" => delete_picked(s),
@@ -1414,46 +1523,26 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
                 pick_fill(s, Some(i));
             }
         }
-        c if c.starts_with("colour-") => {
-            if let Ok(i) = c["colour-".len()..].parse::<usize>() {
-                pick_color(s, i);
-            }
-        }
         c if c.starts_with("width-") => {
             if let Ok(w) = c["width-".len()..].parse::<f64>() {
                 pick_width(s, w);
             }
         }
-        c if c.starts_with("size-") => {
-            if let Ok(v) = c["size-".len()..].parse::<f64>() {
-                pick_size(s, v);
-            }
-        }
-        _ => {}
+        _ => pick_text_option(s, picked, &fonts, false),
     });
 }
 
-/// The menu of the text box being typed in (a right-click on it, the menu keys): its colour and
-/// its text size, which it takes as it's typed, and Delete (`text_box::restyle`), the keys going back to it.
+/// The box takes its new style as it's typed, with the keys going back to it.
 pub fn typing_menu(s: &mut App, at: crate::own_menu::At) {
-    use crate::own_menu::{Item, Row, Rows};
-    let Some((size, _)) = super::text_box::style(s) else { return };
-    let now = current_color(s);
-    let swatches = COLORS.iter().enumerate().map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, false)).checked(i == now))).collect();
-    let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked((*v - size).abs() < 0.01))).collect();
-    let rows = Rows::new()
-        .item(Item::new("colours", t::colour()).swatch(color(now, false)).submenu(swatches))
-        .item(Item::new("sizes", t::markup_text_size()).submenu(presets))
-        .group()
-        .item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).danger())
-        .done();
-    crate::own_menu::open(s, t::markup_text_box(), rows, at, |s, picked, _| {
+    use crate::own_menu::Item;
+    let Some(o) = &s.edit.tb.open else { return };
+    let (rows, fonts) = text_rows(s, Some(o.page), o.size, &o.font, current_color(s));
+    let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).danger()).done();
+    crate::own_menu::open(s, t::markup_text_box(), rows, at, move |s, picked, _| {
         if picked == "delete" {
             super::text_box::discard(s);
-        } else if let Some(i) = picked.strip_prefix("colour-").and_then(|i| i.parse::<usize>().ok()) {
-            pick_color(s, i);
-        } else if let Some(v) = picked.strip_prefix("size-").and_then(|v| v.parse::<f64>().ok()) {
-            pick_size(s, v);
+        } else {
+            pick_text_option(s, picked, &fonts, false);
         }
     });
 }
@@ -1744,11 +1833,11 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         let mut r = [a.rect[0] + off[0], a.rect[1] + off[1], a.rect[2] + off[0], a.rect[3] + off[1]];
         // A text box: its text goes with its frame as it's dragged or made wider, over the page
         // drawn without it where it was; and its width's handles, at its left and right.
-        let text_box = a.markup.as_ref().and_then(|m| if let Shape::FreeText { rect, size, fit, .. } = m.shape { Some((m, rect, size, fit)) } else { None });
-        if let Some((m, rect, size, fit)) = text_box {
+        let text_box = a.markup.as_ref().and_then(|m| if let Shape::FreeText { rect, size, fit, ref font, .. } = m.shape { Some((m, rect, size, fit, font)) } else { None });
+        if let Some((m, rect, size, fit, font)) = text_box {
             r = mk.sizing.map_or([rect[0] + off[0], rect[1] + off[1], rect[2] + off[0], rect[3] + off[1]], |(_, r)| r);
             if r != rect
-                && let Some(d) = super::text_box::shown(s, m.contents.as_deref().unwrap_or(""), r, size, fit, m.color, z)
+                && let Some(d) = super::text_box::shown(s, m.contents.as_deref().unwrap_or(""), r, size, fit, font.as_ref(), m.color, z)
             {
                 // One whose text fits it keeps the height it's given.
                 if !fit {
@@ -1798,7 +1887,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             });
             e = e.child(canvas(d).key("markup-handles").absolute(0.0, 0.0).size(w, h));
         }
-        if let Some((.., fit)) = text_box {
+        if let Some((.., fit, _)) = text_box {
             let foot = fit.then_some(("foot", x0 + rw / 2.0, y0 + rh));
             for (side, x, y) in [("left", x0, y0 + rh / 2.0), ("right", x0 + rw, y0 + rh / 2.0)].into_iter().chain(foot) {
                 e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y - 3.5).size(7.0, 7.0).radius(3.5).fill(k.c.bg_base).border(1.5, k.c.border_focus));

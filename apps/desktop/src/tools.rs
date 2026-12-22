@@ -1,6 +1,6 @@
 //! The toolbar's tool group, between the page number and the layout: the tools as labelled
-//! buttons (Highlight ▾, Note, Draw ▾, Edit text, Add text, Sign ▾, Stamp ▾ by default), the ▾
-//! menus beside four of them, the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
+//! buttons (Highlight ▾, Note, Draw ▾, Edit text, Add text ▾, Sign ▾, Stamp ▾ by default), the ▾
+//! menus beside five of them, the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
 //! Settings… and All commands…), and customising the group: Customize toolbar… (⋯, View, a right-click on the
 //! toolbar) shows a grid of every tool to drag into the group, out of it or along it, or click to
 //! add, with Reset to default. Only the group changes; the ends stay. Each tool is a command with a tool id in the
@@ -62,16 +62,23 @@ pub static ACCESSIBILITY: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/><circle cx="8" cy="5" r="1.1" fill="none" stroke="currentColor"/><path d="M5 7.5H11M8 6.1V9.5M8 9.5L6.2 12.2M8 9.5L9.8 12.2" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"#,
 };
 
-/// The toolbar as the settings file has it (`[toolbar]`): its own tools, and their words.
+/// Whether the settings file asks for large toolbar icons (`[toolbar] large-icons = true`).
+pub fn large_icons_configured() -> bool {
+    crate::config::switch("toolbar.large-icons") == Some(true)
+}
+
+/// The toolbar as the settings file has it (`[toolbar]`): its own tools, their words, and icon size.
 pub fn load(s: &mut App) {
     s.tool_ids = crate::config::list("toolbar.tools");
     s.hide_labels = crate::config::switch("toolbar.labels") == Some(false);
+    s.large_icons = large_icons_configured();
 }
 
 /// The toolbar into the settings file: only what differs from the default.
 fn keep(s: &App) {
     crate::config::set("toolbar.tools", s.tool_ids.as_ref().map(|v| crate::config::array(v.iter().map(String::as_str))));
     crate::config::set("toolbar.labels", s.hide_labels.then_some(false));
+    crate::config::set("toolbar.large-icons", s.large_icons.then_some(true));
 }
 
 /// The group's tools in order: the user's list or the default, ids no entry has skipped.
@@ -80,27 +87,57 @@ fn items(s: &App) -> Vec<&'static Command> {
     own.unwrap_or_else(|| DEFAULT.to_vec()).into_iter().filter_map(commands::tool).collect()
 }
 
-/// The toolbar's ends and a tool's button with and without its words, as wide as they draw (a
-/// 28 pt button, 2 apart; a labelled one its words in its type, its padding and icon): what fits
-/// is worked out from these without reading the layout back. The group sits in the middle, so it
-/// has what's left of twice the wider end.
+fn icon_metrics(k: &Kit) -> rune_kit::IconButtonMetrics {
+    k.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(k)).get(ControlSize::Large)
+}
+
+fn btn_metrics(k: &Kit) -> rune_kit::ButtonMetrics {
+    k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(k)).get(ControlSize::Large)
+}
+
+/// A toolbar icon button's side in `k` (28 pt, or the large icons' 44).
+pub fn icon_side(k: &Kit) -> f32 {
+    icon_metrics(k).size
+}
+
+fn icon_step(k: &Kit) -> f32 {
+    icon_side(k) + 2.0
+}
+
+/// Width of a tool's ▾ trigger: square at the default size, and 32 pt wide when large icons are on
+/// so the chevron stays grouped beside its tool instead of adding extra horizontal gap.
+fn arrow_w(k: &Kit) -> f32 {
+    let side = icon_metrics(k).size;
+    if side > BUTTON { 32.0 } else { side }
+}
+
+/// The toolbar's ends and a tool's button with and without its words, as wide as they draw (each
+/// icon button plus its 2 pt gap; a labelled one its words in its type, its padding and icon):
+/// what fits is worked out from these without reading the layout back. The group sits in the
+/// middle, so it has what's left of twice the wider end.
 fn tool_w(k: &Kit, e: &Command, labels: bool) -> f32 {
-    // Highlight, Draw, Sign and Stamp have a 28 pt ▾, their words 4 from it rather than 14
-    // (`tool_button`).
-    let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "sign" | "stamps", _))) { if labels { 18.0 } else { 28.0 } } else { 0.0 };
-    arrow + if labels { button_w(k, label(e), true) + 2.0 } else { 30.0 }
+    let bm = btn_metrics(k);
+    // Highlight, Draw, Add text, Sign and Stamp have a ▾ beside them, their words 4 from it rather
+    // than `bm.padding_x` (`tool_button`).
+    let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "text-box" | "sign" | "stamps", _))) {
+        let aw = arrow_w(k);
+        if labels { (aw - (bm.padding_x - 4.0)).max(0.0) } else { aw }
+    } else {
+        0.0
+    };
+    arrow + if labels { button_w(k, label(e), true) + 2.0 } else { icon_step(k) }
 }
 
 /// A large ghost button's width with these words (rune-kit's `Button`): the words in the
 /// interface's type, its padding, and its icon and the gap after it.
 fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
-    let m = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(k)).get(ControlSize::Large);
+    let m = btn_metrics(k);
     let words = rune::text::measure(words, &[], k.ty.ui.features(crate::chrome::TNUM), None).0.ceil();
     words + 2.0 * m.padding_x + if icon { m.icon + 6.0 } else { 0.0 }
 }
 
-/// The toolbar's ends with the group's words or without: the sidebar, page, signatures and Read buttons on
-/// the left; page layout, zoom, Find, Notes and ⋯ on the right (chrome::toolbar).
+/// The toolbar's ends with the group's words or without. The left holds the sidebar, page,
+/// signatures, Read, Undo and Redo. The right holds page layout, zoom, Find, Notes and ⋯.
 fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
     let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
     ends_as(s, k, labels, crate::chrome::narrow_frame(s), zoom)
@@ -116,23 +153,27 @@ pub fn wide_w(s: &App, k: &Kit) -> f32 {
 
 fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32) {
     let n = s.tab().map_or(1, |t| t.view.layout.len());
+    let step = icon_step(k);
     let read = match (narrow, labels) {
         (true, _) => 0.0,
         (false, true) => button_w(k, t::reading_read(), true) + 2.0,
-        (false, false) => 30.0,
+        (false, false) => step,
     };
-    let signatures = if cfg!(feature = "fs") && s.tab().is_some_and(|t| t.edit.signed) { 30.0 } else { 0.0 };
-    let lead = 6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read;
+    let signatures = if cfg!(feature = "fs") && s.tab().is_some_and(|t| t.edit.signed) { step } else { 0.0 };
+    // Undo and Redo, outside Reading mode: their room is kept while they're hidden, so the
+    // first edit doesn't change what fits (`chrome::toolbar`).
+    let history = if s.tab().is_some_and(|t| t.reading.on) { 0.0 } else { 2.0 * step };
+    let lead = 6.0 + step + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read + history;
     // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.
     let notes = match crate::edit::notes::count(s) {
         _ if narrow => 0.0,
-        0 => 30.0,
+        0 => step,
         c => button_w(k, &c.to_string(), true) + 2.0,
     };
     // Width beside Page Layout while drawing (`markup::width_button`).
     let buttons = if narrow { 3.0 } else { 5.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
-    let trail = buttons * 30.0 + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
+    let trail = buttons * step + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
     (lead, trail)
 }
 
@@ -201,7 +242,7 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let Some((id, glyph)) = e.tool else { return el() };
     let on = markup::pressed(s, id);
     let keys = crate::keymap::label(id);
-    let k = if on { crate::chrome::on_kit(k.dark) } else { k };
+    let k = if on { crate::chrome::toolbar_on_kit(k.dark, s.large_icons) } else { k };
     // One control, two targets: the words give up their trailing padding to the ▾ beside them,
     // keeping one inset (4), so the two read as one. When the tool is on, one pressed capsule
     // spans both (the row paints it; the two buttons paint nothing of their own), so the pill
@@ -218,12 +259,13 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let arrow = match id {
         "sign" => Some(crate::edit::sign::arrow(s, k, joined)),
         "stamps" => Some(crate::edit::stamping::arrow(s, k, joined)),
+        "text-box" => Some(markup::text_box_arrow(s, k, joined)),
         "highlight" | "draw" => Some(options(s, k, id, joined).build(k, &mut Vec::new())),
         _ => None,
     };
     match arrow {
         Some(a) => {
-            let r = row().center_y().child(if labels { main.pr(4.0) } else { main }).child(a);
+            let r = row().key(format!("tool-wrap-{id}")).center_y().child(if labels { main.pr(4.0) } else { main }).child(a);
             if joined {
                 let radius = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(k)).get(ControlSize::Large).radius;
                 r.radius(radius).fill(k.c.pressed)
@@ -237,7 +279,7 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
 
 /// A labelled dropdown tool that is on: its pressed capsule spans the tool and its ▾ together.
 pub(crate) fn joined_pill(s: &App, k: &Kit, id: &str) -> bool {
-    matches!(id, "sign" | "stamps" | "highlight" | "draw") && markup::pressed(s, id) && labels(s, k)
+    matches!(id, "sign" | "stamps" | "text-box" | "highlight" | "draw") && markup::pressed(s, id) && labels(s, k)
 }
 
 /// A button in a joined pill paints no surface of its own: the row's capsule is the only fill,
@@ -251,7 +293,11 @@ fn quiet(mut s: rune_kit::ButtonSkin) -> rune_kit::ButtonSkin {
 /// A tool's ▾: its options' trigger, as large a target as the toolbar's other buttons. `joined`
 /// when the tool's row already paints the pressed capsule across both targets (`tool_button`).
 pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, joined: bool, f: impl Fn(&mut App) + 'static) -> El {
-    let b = IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f);
+    let mut b = IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f);
+    let aw = arrow_w(k);
+    if (aw - icon_metrics(k).size).abs() > 0.5 {
+        b = b.width(aw);
+    }
     let b = if joined { b.skin_with(quiet) } else { b };
     b.build(k).key(key.to_string()).preserve_focus_on_press(true)
 }
@@ -443,28 +489,39 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
 
 /// The open ▾ or ⋯ menu, in the window's layer.
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    let tk = crate::chrome::toolbar_kit(k.dark, s.large_icons);
     match s.custom.menu {
         Some("more") => {
-            let rest = if crate::reading::active(s) { Vec::new() } else { group(s, k).1 };
+            let rest = if crate::reading::active(s) { Vec::new() } else { group(s, tk).1 };
             let _ = more(s, k, &rest).build(k, layer);
         }
         Some(id @ ("highlight" | "draw")) => {
-            let _ = options(s, k, id, joined_pill(s, k, id)).build(k, layer);
+            let _ = options(s, k, id, joined_pill(s, tk, id)).build(k, layer);
         }
         _ => {}
     }
     layer.extend(drag_el(s, k));
 }
 
-/// A right-click on the toolbar: Customize toolbar… and Show tool labels.
+/// A right-click on the toolbar: Customize toolbar…, Show tool labels, and Large icons.
 pub fn context(s: &mut App, p: PointerPress, _tx: &mut Tx) {
     use crate::own_menu::{Item, Rows};
-    let rows = Rows::new().item(Item::new("customize", t::customize_toolbar()).icon(&rune_theme_opencode::icons::OUTLINE_SLIDERS)).item(Item::new("labels", t::show_tool_labels()).checked(!s.hide_labels)).done();
-    crate::own_menu::open(s, t::customize_toolbar(), rows, p, |s, picked, _| match picked {
+    let rows = Rows::new()
+        .item(Item::new("customize", t::customize_toolbar()).icon(&rune_theme_opencode::icons::OUTLINE_SLIDERS))
+        .item(Item::new("labels", t::show_tool_labels()).checked(!s.hide_labels))
+        .item(Item::new("large-icons", t::large_toolbar_icons()).checked(s.large_icons))
+        .done();
+    crate::own_menu::open(s, t::customize_toolbar(), rows, p, |s, picked, tx| match picked {
         "customize" => customize(s),
         "labels" => {
             s.hide_labels = !s.hide_labels;
             keep(s);
+        }
+        "large-icons" => {
+            s.large_icons = !s.large_icons;
+            keep(s);
+            // Changing toolbar height resizes the pages below it: land at once (DESIGN.md).
+            tx.instant();
         }
         _ => {}
     });
@@ -523,9 +580,20 @@ const TILE_W: f32 = 100.0;
 const TILE_H: f32 = 82.0;
 const TILE_GAP: f32 = 4.0;
 
-/// A tool's square in the group being customised, and with the gap after it.
+/// A tool's square in the grid and, by default, in the row being customised.
 const BUTTON: f32 = 28.0;
-const STEP: f32 = BUTTON + 2.0;
+
+fn row_button(s: &App) -> f32 {
+    if s.large_icons { crate::chrome::TOOLBAR_BTN_LARGE } else { BUTTON }
+}
+
+fn row_step(s: &App) -> f32 {
+    row_button(s) + 2.0
+}
+
+fn row_icon(s: &App) -> f32 {
+    if s.large_icons { crate::chrome::TOOLBAR_ICON_LARGE } else { 16.0 }
+}
 
 /// Customize toolbar…: the grid opens under the toolbar, its group's tools to drag.
 pub fn customize(s: &mut App) {
@@ -576,10 +644,11 @@ fn inside(r: [f32; 4], p: [f32; 2], pad: [f32; 2]) -> bool {
 fn zone(s: &App, d: &Dragging, p: [f32; 2]) -> Zone {
     let r = s.custom.row_at;
     let n = base(s, d).len();
-    let band = [r[0], r[1], (n as f32 * STEP).max(r[2]), r[3]];
+    let (btn, step) = (row_button(s), row_step(s));
+    let band = [r[0], r[1], (n as f32 * step).max(r[2]), r[3]];
     if inside(band, p, [24.0, 10.0]) {
         let at = p[0] - r[0];
-        return Zone::Row((0..n).filter(|i| *i as f32 * STEP + BUTTON / 2.0 < at).count());
+        return Zone::Row((0..n).filter(|i| *i as f32 * step + btn / 2.0 < at).count());
     }
     // Just off the row it stays the row's (a ghost); past the threshold, over the grid it goes
     // back there, anywhere else to the trash.
@@ -663,10 +732,11 @@ pub fn move_focused(s: &mut App, tx: &mut Tx, forward: bool) {
     }
 }
 
-/// A tool's square, as the row and the dragged overlay draw it.
-fn square(k: &Kit, icon: &'static Icon) -> El {
+/// A tool's square, as the row, grid and dragged overlay draw it.
+fn square(k: &Kit, icon: &'static Icon, side: f32, glyph: f32) -> El {
     let c = &k.c;
-    el().size(BUTTON, BUTTON).radius(k.radius.md).center().child(rune::icon(icon, 16.0).color(c.icon_base))
+    let radius = if side > BUTTON { 10.0 } else { k.radius.md };
+    el().size(side, side).radius(radius).center().child(rune::icon(icon, glyph).color(c.icon_base))
 }
 
 fn icon_of(id: &str) -> &'static Icon {
@@ -688,22 +758,24 @@ fn edit_row(s: &App, k: &Kit) -> El {
         (Zone::Ghost, Some(i)) => Some(i),
         _ => None,
     });
+    let (btn, step, glyph) = (row_button(s), row_step(s), row_icon(s));
+    let radius = if s.large_icons { 10.0 } else { k.radius.md };
     // Each tool's x, a tool's room left at the gap.
-    let x = |i: usize| (i + gap.is_some_and(|g| g <= i) as usize) as f32 * STEP;
-    let end = (ids.len() + gap.is_some() as usize) as f32 * STEP;
-    let mut tiles = el().key("tools-buttons").size(end.max(BUTTON), BUTTON).animated_changes().on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+    let x = |i: usize| (i + gap.is_some_and(|g| g <= i) as usize) as f32 * step;
+    let end = (ids.len() + gap.is_some() as usize) as f32 * step;
+    let mut tiles = el().key("tools-buttons").size(end.max(btn), btn).animated_changes().on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         s.custom.row_at = r;
         tx.live_only();
     });
     let tile = |id: &'static str, key: String, at: f32, from: usize, square_key: &'static str, shown: f32| {
-        let mut sq = square(k, icon_of(id)).key(square_key);
+        let mut sq = square(k, icon_of(id), btn, glyph).key(square_key);
         if square_key == "square" {
             sq = sq.matched(format!("tool-{id}"));
         }
         // Its focus ring inside it: the row clips to the tools' height.
-        let t = el().key(key).focusable(true).focus_ring(2.0, -2.0, k.c.border_focus).focus_ring_radius(k.radius.md).absolute(at, 0.0).size(BUTTON, BUTTON).opacity(shown).cursor(rune::Cursor::Grab).child(sq).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+        let t = el().key(key).focusable(true).focus_ring(2.0, -2.0, k.c.border_focus).focus_ring_radius(radius).absolute(at, 0.0).size(btn, btn).opacity(shown).cursor(rune::Cursor::Grab).child(sq).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
             // Where it was when pressed: its place in the row as it was then.
-            let at = [s.custom.row_at[0] + from as f32 * STEP, s.custom.row_at[1]];
+            let at = [s.custom.row_at[0] + from as f32 * row_step(s), s.custom.row_at[1]];
             on_drag(s, d, tx, id, Some(from), at, at)
         });
         t.role("button").label(crate::commands::tool(id).map_or_else(|| id.to_string(), |e| e.name()))
@@ -721,7 +793,7 @@ fn edit_row(s: &App, k: &Kit) -> El {
         && let Some(f) = d.from
     {
         let ghost = d.zone == Zone::Ghost;
-        let at = gap.map_or(0.0, |g| g as f32 * STEP);
+        let at = gap.map_or(0.0, |g| g as f32 * step);
         tiles = tiles.child(tile(d.id, format!("tile-{}", d.id), at, f, "ghost", if ghost { 0.3 } else { 0.0 }));
     }
     tiles
@@ -753,7 +825,7 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
         let (x, y) = ((n % cols) as f32 * (TILE_W + TILE_GAP), (n / cols) as f32 * (TILE_H + TILE_GAP));
         let lifted = dragging.is_some_and(|d| d.from.is_none() && d.id == id);
         // Keyed apart while lifted, so it mounts again as it's let go and the tool flies home.
-        let mut sq = square(k, icon).fill(c.layer_02).key(if lifted { "lifted" } else { "square" });
+        let mut sq = square(k, icon, BUTTON, 16.0).fill(c.layer_02).key(if lifted { "lifted" } else { "square" });
         if !lifted {
             sq = sq.matched(format!("tool-{id}-grid"));
         }
@@ -797,6 +869,11 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
             s.hide_labels = !s.hide_labels;
             keep(s);
         }).build(k).key("tools-labels"))
+        .child(Checkbox::new(s.large_icons).label(t::large_toolbar_icons()).on_toggle_tx(|s: &mut App, tx: &mut Tx| {
+            s.large_icons = !s.large_icons;
+            keep(s);
+            tx.instant();
+        }).build(k).key("tools-large-icons"))
         .children(s.tool_ids.is_some().then(|| Button::new(t::reset_to_default()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
             s.tool_ids = None;
             keep(s);
@@ -827,10 +904,12 @@ fn drag_el(s: &App, k: &Kit) -> Option<El> {
     let d = s.custom.drag.as_ref().filter(|d| d.started)?;
     let c = &k.c;
     let trash = d.zone == Zone::Trash;
+    let (side, glyph) = if d.from.is_some() { (row_button(s), row_icon(s)) } else { (BUTTON, 16.0) };
+    let radius = if side > BUTTON { 10.0 } else { k.radius.md };
     let sq = if trash {
-        el().size(BUTTON, BUTTON).radius(k.radius.md).center().fill(c.danger.bg).border(1.0, c.danger.border).child(rune::icon(&ic::TRASH, 16.0).color(c.danger.fg))
+        el().size(side, side).radius(radius).center().fill(c.danger.bg).border(1.0, c.danger.border).child(rune::icon(&ic::TRASH, glyph).color(c.danger.fg))
     } else {
-        square(k, icon_of(d.id)).fill(c.bg_base).border(1.0, c.border_base)
+        square(k, icon_of(d.id), side, glyph).fill(c.bg_base).border(1.0, c.border_base)
     };
     // Its flight id: the row's tile where it lands (or goes back), else the grid's.
     let id = match (d.zone, d.from) {

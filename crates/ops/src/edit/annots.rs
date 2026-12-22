@@ -3,12 +3,14 @@
 //! so every reader draws them as they look here, and read back, changed and removed. Page space
 //! throughout (points from the displayed page's top-left, y down), as everywhere in the editor.
 
+use super::fonts::{FontSpec, StandardFont};
 use super::scripts::Setter;
 use super::{EditDoc, PageGeom, rect_of, rect_obj, real};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use crate::util::{decode_text, encode_text, invalid};
 use kurbo::{Affine, Point};
 use reader_core::Result;
+use std::collections::HashSet;
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -30,7 +32,7 @@ pub enum Shape {
     /// beside the standard `/InkList` so they read back.
     PressureInk(Vec<Vec<[f64; 3]>>),
     /// A text box: the markup's `contents` set in `rect`, wrapped at its width, `size` points
-    /// high, in the markup's colour (Helvetica; letters it lacks in a font of the system's).
+    /// high, in the markup's colour, with fallback faces for letters its font lacks.
     /// `align`: 0 left, 1 centre, 2 right (`/Q`); `border_color` and `fill_color` draw its frame
     /// and its background. `fit`: the text is set to fit `rect`, at `size` or as much smaller as
     /// its lines need to fit its width and height (`text_box_fit`).
@@ -45,7 +47,7 @@ pub enum Shape {
         fill_color: Option<[f64; 3]>,
         /// The font its text is set in; none is Helvetica.
         #[serde(default)]
-        font: Option<super::fonts::FontSpec>,
+        font: Option<FontSpec>,
         #[serde(default)]
         fit: bool,
     },
@@ -394,8 +396,8 @@ pub fn flag_names(f: u32) -> Vec<&'static str> {
 /// A standard font's resource name in an annotation's appearance, so text boxes on one
 /// annotation's resources don't collide (`Helv` is the default, and what a reader without the
 /// named font falls back to).
-fn standard_resource(f: super::fonts::StandardFont) -> &'static str {
-    use super::fonts::StandardFont as F;
+fn standard_resource(f: StandardFont) -> &'static str {
+    use StandardFont as F;
     match f {
         F::Helvetica => "Helv",
         F::HelveticaBold => "HeBo",
@@ -414,8 +416,8 @@ fn standard_resource(f: super::fonts::StandardFont) -> &'static str {
     }
 }
 
-fn standard_by_resource(name: &str) -> Option<super::fonts::StandardFont> {
-    use super::fonts::StandardFont as F;
+fn standard_by_resource(name: &str) -> Option<StandardFont> {
+    use StandardFont as F;
     Some(match name {
         "Helv" => F::Helvetica,
         "HeBo" => F::HelveticaBold,
@@ -437,7 +439,7 @@ fn standard_by_resource(name: &str) -> Option<super::fonts::StandardFont> {
 
 /// A standard font's code for a character (Symbol's and ZapfDingbats' own encodings are the
 /// character's code).
-fn standard_code(f: super::fonts::StandardFont, c: char) -> Option<u8> {
+fn standard_code(f: StandardFont, c: char) -> Option<u8> {
     if f.own_encoding() {
         ('\u{20}'..='\u{ff}').contains(&c).then_some(c as u8)
     } else {
@@ -446,14 +448,13 @@ fn standard_code(f: super::fonts::StandardFont, c: char) -> Option<u8> {
 }
 
 /// A standard font's width for a code, or 556 for one it lacks.
-fn standard_width(f: super::fonts::StandardFont, c: u8) -> f64 {
+fn standard_width(f: StandardFont, c: u8) -> f64 {
     let w = f.width(c);
     if w > 0.0 { w } else { 556.0 }
 }
 
 /// Offer a text box's font face to its setter (a font file's, or a system family's).
-fn seed_text_font(set: &mut Setter, font: &super::fonts::FontSpec) -> Result<()> {
-    use super::fonts::FontSpec;
+fn seed_text_font(set: &mut Setter, font: &FontSpec) -> Result<()> {
     match font {
         FontSpec::Standard(_) => Ok(()),
         FontSpec::Embedded { bytes, index, .. } => {
@@ -474,6 +475,159 @@ fn seed_text_font(set: &mut Setter, font: &super::fonts::FontSpec) -> Result<()>
             }
         }
     }
+}
+
+/// Helvetica is the default, so an explicit choice and a reopened box compare alike.
+pub fn normalize_text_box_font(font: Option<FontSpec>) -> Option<FontSpec> {
+    font.filter(|f| *f != FontSpec::Standard(StandardFont::Helvetica))
+}
+
+/// Can this face be used in a new annotation, including its embedding permissions?
+pub fn text_box_font_available(font: &FontSpec) -> bool {
+    use super::scripts::Face;
+    match font {
+        FontSpec::Standard(_) => true,
+        FontSpec::System(name) => reader_core::fonts::family(name, false, false).is_some_and(|(data, index)| Face::new(data, index, true).is_some()),
+        FontSpec::Embedded { bytes, index, .. } => Face::new(bytes.clone(), *index, true).is_some(),
+    }
+}
+
+pub fn text_box_font_label(font: Option<&FontSpec>) -> String {
+    match font {
+        None => "Helvetica".into(),
+        Some(FontSpec::Standard(StandardFont::TimesRoman)) => "Times".into(),
+        Some(f) => f.describe(),
+    }
+}
+
+fn installed_family(name: &str) -> Option<FontSpec> {
+    let font = FontSpec::System(reader_core::fonts::canonical_family(name)?);
+    text_box_font_available(&font).then_some(font)
+}
+
+fn add_family(out: &mut Vec<Option<FontSpec>>, font: FontSpec) {
+    let font = normalize_text_box_font(Some(font));
+    if !out.iter().any(|other| match (other, &font) {
+        (Some(FontSpec::System(a)), Some(FontSpec::System(b))) => a.eq_ignore_ascii_case(b),
+        _ => *other == font,
+    }) {
+        out.push(font);
+    }
+}
+
+/// The three standard prose families, followed by common document fonts installed here.
+pub fn common_text_box_fonts() -> Vec<Option<FontSpec>> {
+    let mut out = vec![None, Some(FontSpec::Standard(StandardFont::TimesRoman)), Some(FontSpec::Standard(StandardFont::Courier))];
+    for name in ["Arial", "Times New Roman", "Georgia", "Palatino", "Garamond", "Verdana", "Calibri", "Cambria", "Courier New", "Menlo", "Consolas"] {
+        if let Some(font) = installed_family(name) {
+            add_family(&mut out, font);
+        }
+    }
+    out
+}
+
+fn descriptor_family(d: &EditDoc, font: &Dict) -> Option<String> {
+    let descriptor = d.dget(font, b"FontDescriptor")?;
+    match d.dget(descriptor.as_dict()?, b"FontFamily")? {
+        Obj::Str(s) => Some(decode_text(&s)).filter(|n| !n.trim().is_empty()),
+        Obj::Name(n) => Some(String::from_utf8_lossy(&n).into_owned()),
+        _ => None,
+    }
+}
+
+fn document_family(d: &EditDoc, font: &Dict) -> Option<FontSpec> {
+    let base = d.dget(font, b"BaseFont");
+    let name = base.as_ref().and_then(Obj::as_name).unwrap_or_default();
+    let name = if name.get(6) == Some(&b'+') && name[..6].iter().all(u8::is_ascii_uppercase) { &name[7..] } else { name };
+    let clean = String::from_utf8_lossy(name);
+    let family = super::chain::family_of(&clean);
+    let descriptor = descriptor_family(d, font).or_else(|| {
+        let descendants = d.dget(font, b"DescendantFonts")?;
+        let first = d.resolve(descendants.as_array()?.first()?);
+        descriptor_family(d, first.as_dict()?)
+    });
+    let candidates = descriptor.as_deref().into_iter().chain([family.as_str()]);
+    // A standard font keeps its PDF metrics even on a system with a family of that name.
+    // For aliases such as Arial the actual installed family takes precedence.
+    for candidate in std::iter::once(clean.as_ref()).chain(candidates.clone()) {
+        let key: String = candidate.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        match key.as_str() {
+            "symbol" | "zapfdingbats" | "zapfdingbat" => return None,
+            "helvetica"
+            | "helveticaregular"
+            | "helveticabold"
+            | "helveticaoblique"
+            | "helveticaitalic"
+            | "helveticaboldoblique"
+            | "helveticabolditalic" => return Some(FontSpec::Standard(StandardFont::Helvetica)),
+            "times" | "timesroman" | "timesbold" | "timesitalic" | "timesbolditalic" => return Some(FontSpec::Standard(StandardFont::TimesRoman)),
+            "courier" | "courierbold" | "courieroblique" | "courierboldoblique" => return Some(FontSpec::Standard(StandardFont::Courier)),
+            _ => {}
+        }
+    }
+    if let Some(font) = candidates.clone().find_map(installed_family) {
+        return Some(font);
+    }
+    use StandardFont as F;
+    let standard = candidates.chain([clean.as_ref()]).find_map(F::from_name)?;
+    Some(FontSpec::Standard(match standard {
+        F::Helvetica | F::HelveticaBold | F::HelveticaOblique | F::HelveticaBoldOblique => F::Helvetica,
+        F::TimesRoman | F::TimesBold | F::TimesItalic | F::TimesBoldItalic => F::TimesRoman,
+        F::Courier | F::CourierBold | F::CourierOblique | F::CourierBoldOblique => F::Courier,
+        F::Symbol | F::ZapfDingbats => return None,
+    }))
+}
+
+/// Families usable for a text box, in resource order on the page and in its nested forms.
+/// Each form and resource dictionary is read once, however deep, shared or (in a broken file)
+/// cyclic, without recursion.
+pub fn page_font_families(d: &EditDoc, page: usize) -> Vec<Option<FontSpec>> {
+    let mut out = Vec::new();
+    let Ok(page) = d.page(page) else { return out };
+    let Some(res) = d.inherited(page, b"Resources") else { return out };
+    let mut seen: HashSet<Ref> = res.as_ref().into_iter().collect();
+    let Obj::Dict(resources) = d.resolve(&res) else { return out };
+    let mut todo = vec![resources];
+    while let Some(resources) = todo.pop() {
+        if let Some(Obj::Dict(fonts)) = d.dget(&resources, b"Font") {
+            for (_, value) in fonts.iter() {
+                if let Some(font) = d.resolve(value).as_dict().and_then(|f| document_family(d, f)) {
+                    add_family(&mut out, font);
+                }
+            }
+        }
+        let Some(Obj::Dict(objects)) = d.dget(&resources, b"XObject") else { continue };
+        // Pushed in reverse, so the forms are read in resource order.
+        for (_, value) in objects.iter().collect::<Vec<_>>().into_iter().rev() {
+            if value.as_ref().is_some_and(|r| !seen.insert(r)) {
+                continue;
+            }
+            if let Some(form) = d.resolve(value).as_dict()
+                && form.name(b"Subtype") == Some(b"Form")
+                && form.get(b"Resources").and_then(Obj::as_ref).is_none_or(|r| seen.insert(r))
+                && let Some(Obj::Dict(res)) = d.dget(form, b"Resources")
+            {
+                todo.push(res);
+            }
+        }
+    }
+    out
+}
+
+/// Use exactly the same codes, advances and fallback faces to fit, preview and save a box.
+fn with_text_setter<T>(text: &str, font: Option<&FontSpec>, draw: impl FnOnce(&mut Setter, StandardFont, bool) -> Result<T>) -> Result<T> {
+    let base_std = match font {
+        Some(FontSpec::Standard(f)) => *f,
+        _ => StandardFont::Helvetica,
+    };
+    let embedded = font.is_some_and(|f| !matches!(f, FontSpec::Standard(_)));
+    let encode = |c: char| if embedded { None } else { standard_code(base_std, c) };
+    let width = |c: u8| standard_width(base_std, c);
+    let mut set = Setter::new(text, &encode, &width, None);
+    if let Some(f) = font {
+        seed_text_font(&mut set, f)?;
+    }
+    draw(&mut set, base_std, embedded)
 }
 
 fn subtype(s: &Shape) -> &'static [u8] {
@@ -505,7 +659,7 @@ fn pressed(p: f64) -> f64 {
 const TEXT_PAD: f64 = 2.0;
 
 /// `text` broken into lines at `size` points no wider than `width` (a word wider than the line is
-/// broken where it must be): in Helvetica, what it lacks in a font of the system's (`set`).
+/// broken where it must be), using the box's font and its fallback faces.
 fn wrap(set: &mut Setter, text: &str, size: f64, width: f64) -> Result<Vec<String>> {
     let mut w = |s: &str| set.line(s).map(|l| l.width * size / 1000.0).map_err(no_font);
     let mut lines = Vec::new();
@@ -574,8 +728,11 @@ fn fit_size(set: &mut Setter, text: &str, rect: [f64; 4], size: f64) -> Result<f
 /// The size `text` is set at in a text box that fits `rect` at `size` points or less (Helvetica,
 /// as `text_box_preview` sets it). Fails on a character no font has, as saving would.
 pub fn text_box_fit(text: &str, rect: [f64; 4], size: f64) -> Result<f64> {
-    let mut set = Setter::new(text, &helvetica, &helvetica_width, None);
-    fit_size(&mut set, text, rect, size)
+    text_box_fit_with_font(text, rect, size, None)
+}
+
+pub fn text_box_fit_with_font(text: &str, rect: [f64; 4], size: f64, font: Option<&FontSpec>) -> Result<f64> {
+    with_text_setter(text, font, |set, _, _| fit_size(set, text, rect, size))
 }
 
 /// A text box as it will be drawn, worked out while it's typed (`text_box_preview`).
@@ -606,11 +763,18 @@ pub struct TextBoxLine {
 /// it: the same lines, glyphs and places, so a box typed in place looks the same once it's saved.
 /// Fails on a character no font has, as saving would.
 pub fn text_box_preview(text: &str, rect: [f64; 4], size: f64) -> Result<TextBoxPreview> {
-    let mut set = Setter::new(text, &helvetica, &helvetica_width, None);
-    let lines = wrap(&mut set, text, size, rect[2] - rect[0] - 2.0 * TEXT_PAD)?;
+    text_box_preview_with_font(text, rect, size, None)
+}
+
+pub fn text_box_preview_with_font(text: &str, rect: [f64; 4], size: f64, font: Option<&FontSpec>) -> Result<TextBoxPreview> {
+    with_text_setter(text, font, |set, base_std, embedded| preview(set, text, rect, size, base_std, embedded))
+}
+
+fn preview(set: &mut Setter, text: &str, rect: [f64; 4], size: f64, base_std: StandardFont, embedded: bool) -> Result<TextBoxPreview> {
+    let lines = wrap(set, text, size, rect[2] - rect[0] - 2.0 * TEXT_PAD)?;
     let cache = hayro_font::FontCache::new();
-    let helv = helvetica_font(&cache);
-    let base = |c: u8| match helv.as_ref()?.glyph(helv.as_ref()?.map_code(c as u32), c as u32) {
+    let std_font = (!embedded).then(|| standard_font(&cache, base_std)).flatten();
+    let base = |c: u8| match std_font.as_ref()?.glyph(std_font.as_ref()?.map_code(c as u32), c as u32) {
         hayro_font::FontGlyph::Outline(g) => Some(g.outline()),
         _ => None,
     };
@@ -655,35 +819,52 @@ pub fn text_box_preview(text: &str, rect: [f64; 4], size: f64) -> Result<TextBox
 /// The characters of `text` no font on this system has for a text box, each once, in the order
 /// they first come: what `text_box_preview` and saving refuse.
 pub fn text_box_unset(text: &str) -> Vec<char> {
-    let mut set = Setter::new(text, &helvetica, &helvetica_width, None);
-    let mut out = Vec::new();
-    for c in text.chars().filter(|&c| c != '\n') {
-        if !out.contains(&c) && !set.can(c) {
-            out.push(c);
-        }
-    }
-    out
+    text_box_unset_with_font(text, None)
 }
 
-/// Helvetica as a text box's appearance names it (WinAnsi-encoded, not embedded), as the renderer
-/// draws it: its glyphs' outlines for the preview.
-fn helvetica_font<'a>(cache: &hayro_font::FontCache<'a>) -> Option<hayro_font::Font<'a>> {
-    let bytes: &'static [u8] = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>> BX";
+/// An unavailable face is a font error from the preview, independent of the characters typed.
+pub fn text_box_unset_with_font(text: &str, font: Option<&FontSpec>) -> Vec<char> {
+    with_text_setter(text, font, |set, _, _| {
+        let mut out = Vec::new();
+        for c in text.chars().filter(|&c| c != '\n') {
+            if !out.contains(&c) && !set.can(c) {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
+// The renderer borrows the dictionary bytes for the lifetime of the cached font.
+fn standard_font_dict_bytes(f: StandardFont) -> &'static [u8] {
+    use StandardFont as F;
+    match f {
+        F::Helvetica => b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>> BX",
+        F::HelveticaBold => b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>> BX",
+        F::HelveticaOblique => b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Oblique/Encoding/WinAnsiEncoding>> BX",
+        F::HelveticaBoldOblique => b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-BoldOblique/Encoding/WinAnsiEncoding>> BX",
+        F::TimesRoman => b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>> BX",
+        F::TimesBold => b"<</Type/Font/Subtype/Type1/BaseFont/Times-Bold/Encoding/WinAnsiEncoding>> BX",
+        F::TimesItalic => b"<</Type/Font/Subtype/Type1/BaseFont/Times-Italic/Encoding/WinAnsiEncoding>> BX",
+        F::TimesBoldItalic => b"<</Type/Font/Subtype/Type1/BaseFont/Times-BoldItalic/Encoding/WinAnsiEncoding>> BX",
+        F::Courier => b"<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>> BX",
+        F::CourierBold => b"<</Type/Font/Subtype/Type1/BaseFont/Courier-Bold/Encoding/WinAnsiEncoding>> BX",
+        F::CourierOblique => b"<</Type/Font/Subtype/Type1/BaseFont/Courier-Oblique/Encoding/WinAnsiEncoding>> BX",
+        F::CourierBoldOblique => b"<</Type/Font/Subtype/Type1/BaseFont/Courier-BoldOblique/Encoding/WinAnsiEncoding>> BX",
+        F::Symbol => b"<</Type/Font/Subtype/Type1/BaseFont/Symbol>> BX",
+        F::ZapfDingbats => b"<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>> BX",
+    }
+}
+
+fn standard_font<'a>(cache: &hayro_font::FontCache<'a>, f: StandardFont) -> Option<hayro_font::Font<'a>> {
+    let bytes = standard_font_dict_bytes(f);
     let mut ops = hayro_interpret::hayro_syntax::content::UntypedIter::new(bytes);
     let dict = match ops.next()?.operands().next()? {
         hayro_interpret::hayro_syntax::object::Object::Dict(d) => d,
         _ => return None,
     };
     cache.font(dict, &super::text::resolver(), &super::text::cmaps())
-}
-
-/// A text box's letters in Helvetica (Windows-1252's), and their widths.
-fn helvetica(c: char) -> Option<u8> {
-    super::stamp::win_ansi(&c.to_string()).ok().and_then(|b| b.first().copied())
-}
-
-fn helvetica_width(c: u8) -> f64 {
-    super::stamp::standard_width(b"Helvetica", c).unwrap_or(556.0)
 }
 
 fn no_font(c: char) -> reader_core::Error {
@@ -1011,10 +1192,10 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
 }
 
 /// A text box's default appearance: its font, `size` and colour.
-fn free_text_da(font: &Option<super::fonts::FontSpec>, size: f64, color: [f64; 3]) -> Obj {
+fn free_text_da(font: &Option<FontSpec>, size: f64, color: [f64; 3]) -> Obj {
     let [r, g, b] = color.map(|c| c.clamp(0.0, 1.0));
     let name = match font {
-        Some(super::fonts::FontSpec::Standard(f)) => standard_resource(*f),
+        Some(FontSpec::Standard(f)) => standard_resource(*f),
         _ => "Helv",
     };
     Obj::Str(format!("/{name} {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes())
@@ -1104,6 +1285,8 @@ fn color_of(d: &EditDoc, a: &Dict) -> Option<[f64; 3]> {
 const BORDER_COLOR: &[u8] = b"ReaderBorderColor";
 /// A text box set to fit its rectangle: the size it was given, the most its text is set at.
 const FIT_SIZE: &[u8] = b"ReaderFitSize";
+// /DA names the fallback for an embedded face. Keep its family for the next edit.
+const FONT_FAMILY: &[u8] = b"ReaderFontFamily";
 
 fn numbers(d: &EditDoc, o: &Obj) -> Vec<f64> {
     d.resolve(o).as_array().map(|a| a.iter().filter_map(|x| d.resolve(x).as_f64()).collect()).unwrap_or_default()
@@ -1163,7 +1346,13 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
             let fit = d.dget(a, FIT_SIZE).and_then(|s| s.as_f64()).filter(|s| s.is_finite() && *s > 0.0);
             let size = fit.or_else(|| words.windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0)).unwrap_or(12.0);
             let align = d.dget(a, b"Q").and_then(|q| q.as_f64()).map(|q| q.clamp(0.0, 2.0) as u8);
-            let font = words.first().and_then(|w| w.strip_prefix('/')).and_then(standard_by_resource).filter(|f| *f != super::fonts::StandardFont::Helvetica).map(super::fonts::FontSpec::Standard);
+            // A family that isn't installed here (another computer's, or the browser build) can't
+            // be set again: the box goes on in its `/DA` font, as it would in any other reader.
+            let family = match d.dget(a, FONT_FAMILY) {
+                Some(Obj::Str(s)) => Some(FontSpec::System(decode_text(&s))).filter(|f| matches!(f, FontSpec::System(n) if !n.trim().is_empty()) && text_box_font_available(f)),
+                _ => None,
+            };
+            let font = family.or_else(|| normalize_text_box_font(words.first().and_then(|w| w.strip_prefix('/')).and_then(standard_by_resource).map(FontSpec::Standard)));
             Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C"), font, fit: fit.is_some() }
         }
         b"Square" => {
@@ -1362,7 +1551,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let rect = g.user_rect(bounds(m));
     // A note keeps the icon it was given (another app's Comment, Key, Help …).
     let icon = base.get(b"Name").cloned().filter(|_| matches!(m.shape, Shape::Note(_)));
-    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE, FIT_SIZE] {
+    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE, FIT_SIZE, FONT_FAMILY] {
         base.remove(k);
     }
     base.set("Type", Obj::name(b"Annot"));
@@ -1453,6 +1642,11 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
         }
         Shape::FreeText { size, align, border_color, fill_color, font, fit, .. } => {
             base.set("DA", free_text_da(font, *size, m.color));
+            if let Some(FontSpec::System(name)) = font
+                && !name.trim().is_empty()
+            {
+                base.set(FONT_FAMILY, Obj::Str(encode_text(name)));
+            }
             // The size a box set to fit was given (`/DA` has the size it's drawn at, below).
             if *fit {
                 base.set(FIT_SIZE, real(*size));
@@ -1485,29 +1679,18 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     // with its ToUnicode map) in the box's appearance. The standard fallback keeps what the face
     // lacks (and the operators' state between runs) readable.
     let text_font = match &m.shape {
-        Shape::FreeText { font, .. } => font.clone(),
+        Shape::FreeText { font, .. } => font.as_ref(),
         _ => None,
     };
-    let base_std = match &text_font {
-        Some(super::fonts::FontSpec::Standard(f)) => *f,
-        _ => super::fonts::StandardFont::Helvetica,
-    };
-    let embedded = text_font.as_ref().is_some_and(|f| !matches!(f, super::fonts::FontSpec::Standard(_)));
-    let encode = |c: char| if embedded { None } else { standard_code(base_std, c) };
-    let width = |c: u8| standard_width(base_std, c);
-    let mut set = Setter::new(m.contents.as_deref().unwrap_or(""), &encode, &width, None);
-    if let Some(f) = &text_font {
-        seed_text_font(&mut set, f)?;
-    }
-    // A box set to fit names the size its words are drawn at, so a reader that draws it again
-    // from `/DA` fits it too.
-    if let Shape::FreeText { rect, size, font, fit: true, .. } = &m.shape {
-        let now = fit_size(&mut set, m.contents.as_deref().unwrap_or(""), *rect, *size)?;
-        base.set("DA", free_text_da(font, now, m.color));
-    }
-    let base_name = if embedded { "Helv".to_string() } else { standard_resource(base_std).to_string() };
-    let content = appearance(m, &u, &mut set, &base_name)?.into_bytes();
-    let fallbacks = set.fonts(d);
+    let text = m.contents.as_deref().unwrap_or("");
+    let (base_std, content, fallbacks) = with_text_setter(text, text_font, |set, base_std, _| {
+        // Readers that regenerate from /DA need the fitted size too.
+        if let Shape::FreeText { rect, size, font, fit: true, .. } = &m.shape {
+            base.set("DA", free_text_da(font, fit_size(set, text, *rect, *size)?, m.color));
+        }
+        let content = appearance(m, &u, set, standard_resource(base_std))?.into_bytes();
+        Ok((base_std, content, set.fonts(d)))
+    })?;
     let mut gs = Dict::new();
     gs.set("CA", real(m.opacity.clamp(0.0, 1.0)));
     gs.set("ca", real(m.opacity.clamp(0.0, 1.0)));
@@ -1527,7 +1710,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set("Encoding", Obj::name(b"WinAnsiEncoding"));
         }
         let mut fonts = Dict::new();
-        fonts.set(base_name, Obj::Dict(base));
+        fonts.set(standard_resource(base_std), Obj::Dict(base));
         for (name, r) in fallbacks {
             fonts.set(name, Obj::Ref(r));
         }

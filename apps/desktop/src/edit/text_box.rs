@@ -4,7 +4,7 @@
 //! typed to fit it (to `annots::FIT_MIN`; bigger again, to the size picked, as there's room).
 //! A picked box copied (⌘C) pastes into this document or another (⌘V) while the system's
 //! clipboard still holds its words. A picked text box is typed in again with a double-click or Return. The box is drawn
-//! as typed the way the saved file will draw it (`annots::text_box_preview`: Helvetica, its
+//! as typed the way the saved file will draw it (`annots::text_box_preview_with_font`: its font,
 //! size and colour, at the zoom), over the page drawn without it where it was; a text field
 //! under it, its own text unseen, takes the keys and is what screen readers read. Esc or a click
 //! elsewhere keeps it as one edit, the box picked; a box left empty goes. Text with a character
@@ -15,7 +15,7 @@
 use crate::app::App;
 use reader_i18n::t;
 use reader_core::{CancelToken, PageTheme, PixelRect, RenderRequest};
-use reader_ops::edit::Op;
+use reader_ops::edit::{FontSpec, Op};
 use reader_ops::edit::annots::{self, Markup, Shape, TextBoxPreview};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
@@ -39,14 +39,18 @@ pub struct Open {
     pub rect: [f64; 4],
     pub size: f64,
     pub color: [f64; 3],
+    pub font: Option<FontSpec>,
     /// Placed with a click: it grows with its text, to the page's edge, rather than wrapping at
     /// a width it was given.
     grows: bool,
     /// Drawn across and down: `rect` is its own, its text set to fit it (`size` the most).
     pub fit: bool,
-    /// Its text, rectangle, size and colour when it was opened: kept as they were, it's no edit.
-    was: Option<(String, [f64; 4], f64, [f64; 3])>,
+    /// Its text, rectangle, size, colour and font when it was opened: kept as they were, it's no edit.
+    was: Option<Original>,
 }
+
+type Original = (String, [f64; 4], f64, [f64; 3], Option<FontSpec>);
+type Unset = (String, Option<FontSpec>, Vec<char>, Option<String>);
 
 #[derive(Default)]
 pub struct State {
@@ -60,9 +64,8 @@ pub struct State {
     linger: Option<Linger>,
     /// The page under where a box was drawn, without it (none: it couldn't be drawn).
     under: RefCell<Option<(UnderKey, Option<Rc<Under>>)>>,
-    /// Text that couldn't be set, and the characters no font has (worked out again only when
-    /// the text changes).
-    unset: RefCell<Option<(String, Vec<char>)>>,
+    /// Missing characters or a face that can't be embedded, for this text and font only.
+    unset: RefCell<Option<Unset>>,
     /// The text box copied last (`copy`), for a paste.
     pub clip: Option<Clip>,
 }
@@ -89,9 +92,9 @@ pub struct Under {
     size: [f32; 2],
 }
 
-/// What a box is drawn for: its text, rectangle, size, whether it fits its rectangle, and colour
+/// What a box is drawn for: its text, rectangle, size, whether it fits its rectangle, font and colour
 /// (as bits) and the pixels per point.
-type Key = (PageTheme, String, [u64; 4], u64, bool, [u64; 3], u32);
+type Key = (PageTheme, String, [u64; 4], u64, bool, Option<FontSpec>, [u64; 3], u32);
 
 /// A box's text as drawn: the preview, and its glyphs as pixels (by the renderer's own
 /// rasteriser, as the page's tiles are drawn) on nothing, at `origin` (view points on the page),
@@ -118,18 +121,18 @@ struct Linger {
 
 /// The size `text` is set at in a box at `rect` given `size`: as given, or for one that fits its
 /// rectangle, as much smaller as its lines need (`annots::text_box_fit`).
-pub fn set_size(text: &str, rect: [f64; 4], size: f64, fit: bool) -> f64 {
-    if fit { annots::text_box_fit(text, rect, size).unwrap_or(size) } else { size }
+pub fn set_size(text: &str, rect: [f64; 4], size: f64, fit: bool, font: Option<&FontSpec>) -> f64 {
+    if fit { annots::text_box_fit_with_font(text, rect, size, font).unwrap_or(size) } else { size }
 }
 
 /// `text` set in a box at `rect`, `size` points (or less, to `fit` it), in `color`, drawn for zoom
-/// `z`; one that can't be set (a character no font has) keeps the last that could, and notes
-/// what it lacks (`unset`).
-pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, color: [f64; 3], z: f32) -> Option<Rc<Shown>> {
+/// `z`. Keep the field editable even when its font or a character is unavailable.
+#[allow(clippy::too_many_arguments)]
+pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, font: Option<&FontSpec>, color: [f64; 3], z: f32) -> Option<Rc<Shown>> {
     let ds = s.scale;
     let px = z * ds;
     let theme = s.tab().map(|t| t.view.page_theme).unwrap_or_default();
-    let key: Key = (theme, text.to_string(), rect.map(f64::to_bits), size.to_bits(), fit, color.map(f64::to_bits), px.to_bits());
+    let key: Key = (theme, text.to_string(), rect.map(f64::to_bits), size.to_bits(), fit, font.cloned(), color.map(f64::to_bits), px.to_bits());
     let mut cache = s.edit.tb.shown.borrow_mut();
     if let Some((was, d)) = cache.as_ref()
         && *was == key
@@ -137,12 +140,26 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, color: [
         return Some(d.clone());
     }
     let t0 = rune::time::now();
-    let Ok(p) = annots::text_box_preview(text, rect, set_size(text, rect, size, fit)) else {
-        let mut unset = s.edit.tb.unset.borrow_mut();
-        if unset.as_ref().is_none_or(|u| u.0 != text) {
-            *unset = Some((text.to_string(), annots::text_box_unset(text)));
+    let set = set_size(text, rect, size, fit, font);
+    let p = match annots::text_box_preview_with_font(text, rect, set, font) {
+        Ok(p) => {
+            *s.edit.tb.unset.borrow_mut() = None;
+            p
         }
-        return cache.as_ref().filter(|c| c.1.theme == theme).map(|c| c.1.clone());
+        Err(e) => {
+            let mut unset = s.edit.tb.unset.borrow_mut();
+            if unset.as_ref().is_none_or(|u| u.0 != text || u.1.as_ref() != font) {
+                let chars = annots::text_box_unset_with_font(text, font);
+                let why = chars.is_empty().then(|| e.to_string());
+                *unset = Some((text.to_string(), font.cloned(), chars, why));
+            }
+            // A reopened box can be the first preview, with no previous pixels to show.
+            // Give it a caret and the inline error even if the font isn't installed here.
+            let (_, _, missing, why) = unset.as_ref()?;
+            let substitute: String = text.chars().map(|c| if missing.contains(&c) { '?' } else { c }).collect();
+            let fallback = if why.is_some() { None } else { font };
+            annots::text_box_preview_with_font(&substitute, rect, set, fallback).or_else(|_| annots::text_box_preview("", rect, set)).ok()?
+        }
     };
     // The box the text takes, a little over for glyphs that reach past their advance (a box that
     // fits its rectangle is at least as tall as it).
@@ -281,7 +298,8 @@ pub fn place(s: &mut App, page: usize, at: [f64; 2], drawn: Option<([f64; 4], bo
         ([(at[0] - PAD).max(0.0), y, at[0] + size, y + size * 1.2 + 2.0 * PAD], false)
     });
     s.edit.mk.picked = None;
-    open(s, Open { tab: tab_id, page, annot: None, rect, size, color, grows: drawn.is_none(), fit, was: None }, String::new(), 0);
+    let font = annots::normalize_text_box_font(s.edit.mk.font.clone());
+    open(s, Open { tab: tab_id, page, annot: None, rect, size, color, font, grows: drawn.is_none(), fit, was: None }, String::new(), 0);
 }
 
 /// Type in picked text box `annot` of `page` again, the caret at page point `at` (none: at its
@@ -294,12 +312,13 @@ pub fn edit(s: &mut App, page: usize, annot: Ref, at: Option<[f64; 2]>) -> bool 
     let Some(tab_id) = s.tab().map(|t| t.id) else { return false };
     let Some(ed) = super::editor(s) else { return false };
     let Some(m) = annots::list(&ed.doc, page).ok().and_then(|l| l.into_iter().find(|a| a.annot == annot)).and_then(|a| a.markup) else { return false };
-    let Shape::FreeText { rect, size, fit, .. } = m.shape else { return false };
+    let Shape::FreeText { rect, size, font, fit, .. } = m.shape else { return false };
+    let font = annots::normalize_text_box_font(font);
     let text = m.contents.unwrap_or_default();
-    let p = annots::text_box_preview(&text, rect, set_size(&text, rect, size, fit)).ok();
+    let p = annots::text_box_preview_with_font(&text, rect, set_size(&text, rect, size, fit, font.as_ref()), font.as_ref()).ok();
     // A box its text doesn't wrap in (placed with a click, or never made narrower) goes on growing.
     let grows = !fit && p.as_ref().is_some_and(|p| p.lines.len() == text.split('\n').count());
-    let o = Open { tab: tab_id, page, annot: Some(annot), rect, size, color: m.color, grows, fit, was: Some((text.clone(), rect, size, m.color)) };
+    let o = Open { tab: tab_id, page, annot: Some(annot), rect, size, color: m.color, grows, fit, was: Some((text.clone(), rect, size, m.color, font.clone())), font };
     let caret = match (at, p) {
         (Some(pt), Some(p)) => char_at(&p, pt),
         _ => text.chars().count(),
@@ -342,7 +361,7 @@ pub(super) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
     let text = s.edit.tb.text.text.trim_end();
     match &o.was {
         None => !text.trim().is_empty(),
-        Some((was, rect, size, color)) => was != text || *rect != o.rect || *size != o.size || *color != o.color,
+        Some((was, rect, size, color, font)) => was != text || *rect != o.rect || *size != o.size || *color != o.color || *font != o.font,
     }
 }
 
@@ -355,21 +374,28 @@ pub fn commit(s: &mut App) -> bool {
         return true;
     }
     let text = s.edit.tb.text.text.trim_end().to_string();
-    let Ok(p) = annots::text_box_preview(&text, layout_rect(s, &o), set_size(&text, o.rect, o.size, o.fit)) else {
+    let Ok(p) = annots::text_box_preview_with_font(&text, layout_rect(s, &o), set_size(&text, o.rect, o.size, o.fit, o.font.as_ref()), o.font.as_ref()) else {
         s.edit.tb.open = Some(o);
         return false;
     };
     let rect = fitted(&o, &p);
     let empty = text.trim().is_empty();
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-    let shown = (!empty).then(|| shown(s, &text, layout_rect(s, &o), o.size, o.fit, o.color, z)).flatten();
+    let shown = (!empty).then(|| shown(s, &text, layout_rect(s, &o), o.size, o.fit, o.font.as_ref(), o.color, z)).flatten();
     let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, o.page, r, w.1, z));
     let date = annots::stamp().1;
     let kept = match o.annot {
         None if empty => return true,
         None => {
             let (id, date) = annots::stamp();
-            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align: None, border_color: None, fill_color: None, font: None, fit: o.fit }, color: o.color, opacity: 1.0, width: 1.0, contents: Some(text), ..Markup::default() };
+            let m = Markup {
+                shape: Shape::FreeText { rect, size: o.size, align: None, border_color: None, fill_color: None, font: o.font.clone(), fit: o.fit },
+                color: o.color,
+                opacity: 1.0,
+                width: 1.0,
+                contents: Some(text),
+                ..Markup::default()
+            };
             match super::apply(s, Op::AddMarkup { page: o.page, markup: m, id, date }) {
                 Some(reader_ops::edit::OpResult::Annot(r)) => Some(r),
                 _ => None,
@@ -382,7 +408,7 @@ pub fn commit(s: &mut App) -> bool {
         }
         // As it was: its rectangle as the file keeps it, to the thousandth of a point (opened and
         // closed untouched, it made an edit that changed nothing, an undo step of its own).
-        Some(r) if o.was.as_ref().is_some_and(|w| w.0 == text && w.1.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.01) && (w.2, w.3) == (o.size, o.color)) => {
+        Some(r) if o.was.as_ref().is_some_and(|w| w.0 == text && w.1.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.01) && (w.2, w.3, &w.4) == (o.size, o.color, &o.font)) => {
             s.edit.mk.picked = Some((o.page, r));
             return true;
         }
@@ -393,7 +419,7 @@ pub fn commit(s: &mut App) -> bool {
                 Shape::FreeText { align, border_color, fill_color, .. } => (align, border_color, fill_color),
                 _ => (None, None, None),
             };
-            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align, border_color, fill_color, font: None, fit: o.fit }, color: o.color, contents: Some(text), ..m };
+            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align, border_color, fill_color, font: o.font.clone(), fit: o.fit }, color: o.color, contents: Some(text), ..m };
             super::apply(s, Op::EditMarkup { page: o.page, annot: r, markup: m, date }).map(|_| r)
         }
     };
@@ -413,10 +439,14 @@ pub fn close(s: &mut App) {
     s.edit.mk.picked = o.annot.map(|r| (o.page, r));
 }
 
-/// Why the box being typed in can't be kept, as it's typed: the characters no font has.
-fn error(s: &App, text: &str) -> Option<String> {
+/// Why the box being typed in can't be kept, as it's typed.
+fn error(s: &App, text: &str, font: Option<&FontSpec>) -> Option<String> {
     let unset = s.edit.tb.unset.borrow();
-    let chars = unset.as_ref().filter(|u| u.0 == text && !u.1.is_empty())?.1.iter().map(|c| format!("“{c}”")).collect::<Vec<_>>().join(" ");
+    let (_, _, missing, why) = unset.as_ref().filter(|u| u.0 == text && u.1.as_ref() == font)?;
+    if let Some(why) = why {
+        return Some(why.clone());
+    }
+    let chars = missing.iter().map(|c| format!("“{c}”")).collect::<Vec<_>>().join(" ");
     Some(t::text_box_cant_set(chars))
 }
 
@@ -426,7 +456,9 @@ fn error(s: &App, text: &str) -> Option<String> {
 pub fn apply_moved(s: &mut App, page: usize, a: &annots::PageAnnot, to: &Markup, op: Op) {
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
     let drawn = match (&a.markup, &to.shape) {
-        (Some(Markup { shape: Shape::FreeText { rect: from, .. }, .. }), Shape::FreeText { rect, size, fit, .. }) => shown(s, to.contents.as_deref().unwrap_or(""), *rect, *size, *fit, to.color, z).map(|d| (d, under(s, page, a.annot, *from, z))),
+        (Some(Markup { shape: Shape::FreeText { rect: from, .. }, .. }), Shape::FreeText { rect, size, font, fit, .. }) => {
+            shown(s, to.contents.as_deref().unwrap_or(""), *rect, *size, *fit, font.as_ref(), to.color, z).map(|d| (d, under(s, page, a.annot, *from, z)))
+        }
         _ => None,
     };
     super::apply(s, op);
@@ -538,8 +570,8 @@ pub fn paste_clip(s: &mut App, mut clip: Clip) {
     s.edit.mk.picked = Some((page, r));
     // Shown as it is until the page's new pixels are on screen, as a box just typed.
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-    if let Shape::FreeText { rect, size, fit, .. } = shape {
-        let shown = shown(s, m.contents.as_deref().unwrap_or(""), rect, size, fit, m.color, z);
+    if let Shape::FreeText { rect, size, ref font, fit, .. } = shape {
+        let shown = shown(s, m.contents.as_deref().unwrap_or(""), rect, size, fit, font.as_ref(), m.color, z);
         let doc = s.tab().and_then(|t| t.doc.as_ref()).map(|d| d.id());
         s.edit.tb.linger = shown.zip(doc).map(|(shown, doc)| Linger { tab: tab_id, page, doc, shown, under: None, z });
     }
@@ -558,17 +590,20 @@ pub fn discard(s: &mut App) {
     }
 }
 
-/// The size and colour of the box being typed in.
-pub fn style(s: &App) -> Option<(f64, [f64; 3])> {
-    s.edit.tb.open.as_ref().map(|o| (o.size, o.color))
+/// The size, colour and font of the box being typed in.
+pub fn style(s: &App) -> Option<(f64, [f64; 3], Option<FontSpec>)> {
+    s.edit.tb.open.as_ref().map(|o| (o.size, o.color, o.font.clone()))
 }
 
-/// A size or colour from the strip for the box being typed in, which takes the keys again; false
+/// A size, colour or font for the box being typed in, which takes the keys again; false
 /// when none is.
-pub fn restyle(s: &mut App, size: Option<f64>, color: Option<[f64; 3]>) -> bool {
+pub fn restyle(s: &mut App, size: Option<f64>, color: Option<[f64; 3]>, font: Option<Option<FontSpec>>) -> bool {
     let Some(o) = s.edit.tb.open.as_mut() else { return false };
     o.size = size.unwrap_or(o.size);
     o.color = color.unwrap_or(o.color);
+    if let Some(font) = font {
+        o.font = annots::normalize_text_box_font(font);
+    }
     s.edit.tb.focus = true;
     true
 }
@@ -598,7 +633,7 @@ pub fn menu_point(s: &App) -> Option<(f32, f32)> {
         return None;
     }
     let (z, r) = (l.zoom, l.page_rect(o.page));
-    let d = shown(s, &s.edit.tb.text.text, layout_rect(s, o), o.size, o.fit, o.color, z)?;
+    let d = shown(s, &s.edit.tb.text.text, layout_rect(s, o), o.size, o.fit, o.font.as_ref(), o.color, z)?;
     let b = fitted(o, &d.preview);
     Some((s.canvas_at[0] + r.x0 + b[0] as f32 * z - tab.view.scroll[0], s.canvas_at[1] + r.y0 + b[3] as f32 * z - tab.view.scroll[1] + 4.0))
 }
@@ -618,8 +653,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
     let t = &s.edit.tb.text;
     // What the field shows: the text, with an input method's composition at the caret.
     let (text, pre) = t.display();
-    let Some(d) = shown(s, &text, layout_rect(s, o), o.size, o.fit, o.color, z) else { return e };
-    let err = error(s, &text);
+    let Some(d) = shown(s, &text, layout_rect(s, o), o.size, o.fit, o.font.as_ref(), o.color, z) else { return e };
+    let err = error(s, &text, o.font.as_ref());
     let p = &d.preview;
     let frame = fitted(o, p);
     let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, i, r, w.1, z));
@@ -720,7 +755,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
             .child(canvas(shape).absolute(0.0, 0.0).size(w, h))
             .preserve_focus_on_press(true)
             .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| drag(s, d, origin, z))
-            // Its colour and size, in its menu (no strip over it).
+            // Its colour, font and size, in its menu (no strip over it).
             .on_secondary_press(|s: &mut App, p: rune::PointerPress, _tx: &mut Tx| super::markup::typing_menu(s, crate::own_menu::At::from(p))),
     )
     .children(note)
@@ -765,4 +800,75 @@ fn linger(s: &App, i: usize, z: f32, e: El) -> El {
         return e;
     }
     draw(e, "text-box-linger", &l.shown, l.under.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::markup;
+    use crate::own_menu::At;
+    use reader_ops::edit::StandardFont;
+
+    fn blank() -> App {
+        let mut s = crate::app::init_headless();
+        let mut tab = crate::tab::Tab::new(1, "test.pdf".into());
+        tab.doc = Some(reader_core::Document::from_bytes(reader_ops::edit::blank_pdf(300.0, 400.0), None).unwrap());
+        s.tabs = vec![tab];
+        s.active = 0;
+        s.viewport = [600.0, 800.0];
+        s.scale = 1.0;
+        crate::edit::editor(&mut s).unwrap();
+        crate::edit::show(&mut s, 0);
+        s
+    }
+
+    fn saved(s: &App) -> (String, f64, Option<FontSpec>) {
+        let doc = &s.tab().unwrap().edit.editor.as_ref().unwrap().doc;
+        let m = annots::list(doc, 0).unwrap().pop().unwrap().markup.unwrap();
+        let Shape::FreeText { size, font, .. } = m.shape else { panic!() };
+        (m.contents.unwrap(), size, font)
+    }
+
+    #[test]
+    fn a_text_box_keeps_its_font_through_typing_restyling_and_undo() {
+        let mut s = blank();
+        let times = Some(FontSpec::Standard(StandardFont::TimesRoman));
+        let courier = Some(FontSpec::Standard(StandardFont::Courier));
+        place(&mut s, 0, [30.0, 40.0], None);
+        s.edit.tb.text.insert("First");
+        markup::pick_font(&mut s, times.clone());
+        assert!(commit(&mut s));
+        assert_eq!(saved(&s).2, times);
+        let (page, annot) = s.edit.mk.picked.unwrap();
+        markup::pick_font(&mut s, courier.clone());
+        assert_eq!(saved(&s).2, courier);
+        crate::edit::undo(&mut s);
+        assert_eq!(saved(&s).2, times);
+
+        assert!(edit(&mut s, page, annot, None));
+        s.edit.tb.text.insert(" line");
+        assert!(commit(&mut s));
+        markup::pick_size(&mut s, 18.0);
+        assert_eq!(saved(&s), ("First line".into(), 18.0, times));
+
+        assert!(edit(&mut s, page, annot, None));
+        markup::pick_font(&mut s, courier.clone());
+        assert!(has_uncommitted(&s));
+        assert!(commit(&mut s));
+        assert_eq!(saved(&s).2, courier);
+    }
+
+    #[test]
+    fn font_choices_are_in_the_tool_and_both_text_box_menus() {
+        let mut s = blank();
+        markup::open_text_box_options(&mut s);
+        assert_eq!(s.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        place(&mut s, 0, [30.0, 40.0], None);
+        s.edit.tb.text.insert("Text");
+        markup::typing_menu(&mut s, At::Point(30.0, 40.0));
+        assert!(s.own_menu.take().unwrap().has_item("fonts"));
+        assert!(commit(&mut s));
+        markup::open_menu(&mut s, At::Point(30.0, 40.0));
+        assert!(s.own_menu.take().unwrap().has_item("fonts"));
+    }
 }

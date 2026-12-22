@@ -720,7 +720,7 @@ pub fn toggle(s: &App, k: &Kit, labels: bool) -> El {
     let on = super::active(s);
     let keys = crate::keymap::label("reading-mode");
     let press = |s: &mut App| crate::nav::jump(s, super::toggle);
-    let k = if on { crate::chrome::on_kit(k.dark) } else { k };
+    let k = if on { crate::chrome::toolbar_on_kit(k.dark, s.large_icons) } else { k };
     let b = if labels {
         Button::new(t::reading_read()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).icon(&READER).pressed(on).help(t::reading_mode()).shortcut(keys).on_press(press).build(k)
     } else {

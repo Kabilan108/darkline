@@ -668,6 +668,19 @@ fn commit_with(s: &mut App, key: i64) -> bool {
 
 /// Leave the field being filled: its commit, then its blur. False when its scripts refused the
 /// value (it stays, and isn't blurred).
+/// Leave the focused field as a click away does, what's typed in it committed: for Undo and Redo,
+/// whose toolbar buttons keep the focus where it is. False when its script refuses the value.
+pub fn leave_focused(s: &mut App) -> bool {
+    if s.edit.fm.focus.is_none() {
+        return true;
+    }
+    if !leave(s, 1) {
+        return false;
+    }
+    s.edit.fm.focus = None;
+    true
+}
+
 fn leave(s: &mut App, key: i64) -> bool {
     let Some((fi, _)) = focused(s) else { return true };
     if !commit_with(s, key) {
