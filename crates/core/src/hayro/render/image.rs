@@ -430,6 +430,42 @@ impl Renderer<'_> {
         );
     }
 
+    /// Draws a reduced image 1:1 on the device pixel grid (`reduce`), with its soft mask or colour
+    /// key, rather than resizing it and then filtering the result again. A mask of another size
+    /// is reduced on its own and applied as `draw_image_with_alpha_mask` applies it.
+    fn draw_on_grid(&mut self, image: &mut ImageData, alpha: &mut Option<LumaData>, transform: Affine, night: bool) -> bool {
+        let level = self.global.level;
+        let (width, height) = (image.width(), image.height());
+        let Some(mask) = alpha.as_ref().filter(|a| (a.width, a.height) != (width, height)) else {
+            let Some((pixmap, at, bounds)) = reduce::on_grid(image, alpha.as_ref(), transform, night, level) else {
+                return false;
+            };
+            self.ctx.scale_bound();
+            self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
+            return true;
+        };
+        let Some((pixmap, at, bounds)) = reduce::on_grid(image, None, transform, night, level) else {
+            return false;
+        };
+        let mask_transform = transform
+            * Affine::scale_non_uniform(width as f64 / mask.width as f64, height as f64 / mask.height as f64);
+        self.ctx.scale_bound();
+        self.ctx.push_layer(None, None, None, None, None);
+        self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
+        self.ctx.push_layer(None, Some(peniko::BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
+        if let Some((pixmap, at, bounds)) = reduce::mask_on_grid(mask, mask_transform, level) {
+            self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
+        } else if let Some(mask) = alpha.take() {
+            // An enlarged mask goes through the scaler.
+            self.ctx.set_transform(mask_transform);
+            let solid = SolidColorImage { color: [0; 3], width: mask.width, height: mask.height, interpolate: mask.interpolate };
+            self.draw_image(RenderImageData::Solid(solid), Some(mask));
+        }
+        self.ctx.pop_layer();
+        self.ctx.pop_layer();
+        true
+    }
+
     fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine, bounds: Rect) {
         let image = Image {
             image: ImageSource::Pixmap(pixmap),
@@ -647,7 +683,7 @@ impl Renderer<'_> {
                 let room = DECODED_IMAGES_BYTES - self.decoded_images.bytes;
                 let mut keep = None;
                 let mut draw =
-                    |mut image: ImageData, alpha: Option<LumaData>| {
+                    |mut image: ImageData, mut alpha: Option<LumaData>| {
                         let night = self.theme == crate::PageTheme::Night && {
                             // Scanners can split one page into full-width or full-height bands.
                             // Compare with the whole crop, not with the tile being rendered.
@@ -659,11 +695,7 @@ impl Renderer<'_> {
                         };
                         let (sx, sy) = image.scale_factors();
                         transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        if alpha.is_none() && !self.in_type3_glyph
-                            && let Some((pixmap, at, bounds)) = reduce::on_grid(&image, transform, night, self.global.level)
-                        {
-                            self.ctx.scale_bound();
-                            self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
+                        if !self.in_type3_glyph && self.draw_on_grid(&mut image, &mut alpha, transform, night) {
                             return;
                         }
                         self.ctx.set_transform(transform);
@@ -833,7 +865,7 @@ fn downscale_with_alpha<const N: usize>(
         .collect()
 }
 
-fn premultiply_with_alpha<const N: usize>(level: Level, color: &mut [u8], alpha: &[u8]) {
+pub(super) fn premultiply_with_alpha<const N: usize>(level: Level, color: &mut [u8], alpha: &[u8]) {
     let simd_pixels = alpha.len() / 32 * 32;
     let (simd_color, tail_color) = color.split_at_mut(simd_pixels * N);
     let (simd_alpha, tail_alpha) = alpha.split_at(simd_pixels);

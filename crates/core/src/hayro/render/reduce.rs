@@ -1,10 +1,10 @@
-//! Opaque axis-aligned images whose sample grid doesn't line up with the page.
+//! Axis-aligned images whose sample grid doesn't line up with the page.
 //! Resizing to an integer size and then transforming that bitmap either filters
 //! twice (interpolated) or skips a row/column (nearest). Instead centre each
 //! Hermite kernel on the device pixel that will actually display its result.
 
 use fearless_simd::Level;
-use hayro_interpret::ImageData;
+use hayro_interpret::{ImageData, LumaData};
 use kurbo::{Affine, Rect};
 use vello_cpu::{PixelMetadata, Pixmap};
 
@@ -20,7 +20,11 @@ pub(super) fn extent(pixels: u32, scale: f64) -> f64 {
     }
 }
 
-pub(super) fn on_grid(image: &ImageData, transform: Affine, night: bool, level: Level) -> Option<(Pixmap, Affine, Rect)> {
+/// With an `alpha` of the image's size (a soft mask, a colour key) the colour is premultiplied
+/// in place, and only once the image is known to go on the grid. Hermite's weights are never
+/// negative and sum to 256, and colour and alpha round the same way, so the reduced colour
+/// never exceeds its alpha.
+pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform: Affine, night: bool, level: Level) -> Option<(Pixmap, Affine, Rect)> {
     let (w, h, pixels) = match image {
         ImageData::Rgb(i) => (i.width, i.height, i.data.len() / 3),
         ImageData::Luma(i) => (i.width, i.height, i.data.len()),
@@ -28,15 +32,48 @@ pub(super) fn on_grid(image: &ImageData, transform: Affine, night: bool, level: 
     if u64::from(w) * u64::from(h) != pixels as u64 {
         return None;
     }
-    grid(w, h, transform, false, |horizontal, vertical| {
+    if let Some(a) = alpha && (a.width != w || a.height != h || a.data.len() != pixels) {
+        return None;
+    }
+    let alpha = alpha.map(|a| &a.data[..]);
+    grid(w, h, transform, false, alpha.is_some(), |horizontal, vertical| {
+        if let Some(alpha) = alpha {
+            match image {
+                ImageData::Rgb(i) => super::image::premultiply_with_alpha::<3>(level, &mut i.data, alpha),
+                ImageData::Luma(i) => super::image::premultiply_with_alpha::<1>(level, &mut i.data, alpha),
+            }
+        }
         Some(fearless_simd::dispatch!(level, _simd => match image {
-            ImageData::Rgb(i) => reduce::<3>(&i.data, w as usize, horizontal, vertical, false),
-            ImageData::Luma(i) => reduce::<1>(&i.data, w as usize, horizontal, vertical, night),
+            ImageData::Rgb(i) => reduce::<3>(&i.data, alpha, w as usize, horizontal, vertical, false),
+            ImageData::Luma(i) => reduce::<1>(&i.data, alpha, w as usize, horizontal, vertical, night),
         }))
     })
 }
 
-fn grid(w: u32, h: u32, transform: Affine, aligned: bool, render: impl FnOnce(&Axis, &Axis) -> Option<Vec<u8>>) -> Option<(Pixmap, Affine, Rect)> {
+/// A soft mask of another size than its image, as the image's coverage: black premultiplied by
+/// the mask, for a `DestIn` layer.
+pub(super) fn mask_on_grid(mask: &LumaData, transform: Affine, level: Level) -> Option<(Pixmap, Affine, Rect)> {
+    let (w, h) = (mask.width, mask.height);
+    if u64::from(w) * u64::from(h) != mask.data.len() as u64 {
+        return None;
+    }
+    grid(w, h, transform, false, true, |horizontal, vertical| {
+        let mut out = fearless_simd::dispatch!(level, _simd => reduce::<1>(&mask.data, None, w as usize, horizontal, vertical, false));
+        for p in out.as_chunks_mut::<4>().0 {
+            *p = [0, 0, 0, p[0]];
+        }
+        Some(out)
+    })
+}
+
+fn grid(
+    w: u32,
+    h: u32,
+    transform: Affine,
+    aligned: bool,
+    transparent: bool,
+    render: impl FnOnce(&Axis, &Axis) -> Option<Vec<u8>>,
+) -> Option<(Pixmap, Affine, Rect)> {
     let [a, b, c, d, x, y] = transform.as_coeffs();
     // One unit of a fixed-point weight is 1/256. Leave reductions finer
     // than that, enlargements, flips and rotations to the general scaler.
@@ -66,7 +103,7 @@ fn grid(w: u32, h: u32, transform: Affine, aligned: bool, render: impl FnOnce(&A
     let horizontal = Axis::new(w, cols, a, left - x);
     let vertical = Axis::new(h, rows, d, top - y);
     let pixels = render(&horizontal, &vertical)?;
-    let metadata = PixelMetadata { may_have_transparency: false, ..Default::default() };
+    let metadata = PixelMetadata { may_have_transparency: transparent, ..Default::default() };
     Some((Pixmap::from_parts(pixels, cols, rows, metadata), Affine::translate((left, top)), bounds))
 }
 
@@ -84,7 +121,7 @@ pub(super) fn streamed(
     let limit = hayro_interpret::hayro_syntax::max_decoded_len();
     // An aligned image that fits still uses the regular integer-size scaler.
     let oversized = rows.packed_len() > limit as u64;
-    grid(w, h, transform, oversized, |x, y| {
+    grid(w, h, transform, oversized, false, |x, y| {
         let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
         let mut dest = out.chunks_exact_mut(x.starts.len() * 4);
         let mut sums: Vec<Vec<u16>> = Vec::new();
@@ -198,39 +235,68 @@ impl Axis {
 // Inline into the SIMD dispatch so the contiguous row sums vectorise at the
 // machine's native width. Only a single filtered scanline lives at a time.
 #[inline(always)]
-fn reduce<const N: usize>(src: &[u8], width: usize, x: &Axis, y: &Axis, night: bool) -> Vec<u8> {
+fn reduce<const N: usize>(src: &[u8], alpha: Option<&[u8]>, width: usize, x: &Axis, y: &Axis, night: bool) -> Vec<u8> {
     let stride = width * N;
     let mut row = vec![0u16; stride + x.taps * N];
+    let mut coverage = vec![0u16; alpha.map_or(0, |_| width + x.taps)];
+    // A masked gray image gets the paper's tint in proportion to its alpha, below.
+    let tint = night && alpha.is_none();
     let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
     for ((&start, weights), dst) in y.starts.iter().zip(y.weights.chunks_exact(y.taps)).zip(out.chunks_exact_mut(x.starts.len() * 4)) {
-        let mut lines = src[start * stride..].chunks_exact(stride);
-        let (groups, tail) = weights[..weights.len().min(lines.len())].as_chunks::<4>();
-        row.fill(128);
-        // Accumulate four source rows together to avoid reloading the sums per tap.
-        for &[w0, w1, w2, w3] in groups {
-            let a = lines.next().unwrap();
-            let b = lines.next().unwrap();
-            let c = lines.next().unwrap();
-            let d = lines.next().unwrap();
-            for (i, sum) in row[..stride].iter_mut().enumerate() {
-                *sum += a[i] as u16 * w0 + b[i] as u16 * w1 + c[i] as u16 * w2 + d[i] as u16 * w3;
-            }
-        }
-        for (line, &weight) in lines.zip(tail) {
-            for (sum, &v) in row.iter_mut().zip(line) {
-                *sum += u16::from(v) * weight;
-            }
-        }
+        vertical(src, stride, start, weights, &mut row);
         // Specialise the common widths; wider kernels use the same loop.
         match x.taps {
-            4 => horizontal::<N>(&row, x, 4, night, dst),
-            6 => horizontal::<N>(&row, x, 6, night, dst),
-            8 => horizontal::<N>(&row, x, 8, night, dst),
-            10 => horizontal::<N>(&row, x, 10, night, dst),
-            taps => horizontal::<N>(&row, x, taps, night, dst),
+            4 => horizontal::<N>(&row, x, 4, tint, dst),
+            6 => horizontal::<N>(&row, x, 6, tint, dst),
+            8 => horizontal::<N>(&row, x, 8, tint, dst),
+            10 => horizontal::<N>(&row, x, 10, tint, dst),
+            taps => horizontal::<N>(&row, x, taps, tint, dst),
+        }
+        if let Some(alpha) = alpha {
+            vertical(alpha, width, start, weights, &mut coverage);
+            opacity(&coverage, x, night, dst);
         }
     }
     out
+}
+
+#[inline(always)]
+fn vertical(src: &[u8], stride: usize, start: usize, weights: &[u16], row: &mut [u16]) {
+    let mut lines = src[start * stride..].chunks_exact(stride);
+    let (groups, tail) = weights[..weights.len().min(lines.len())].as_chunks::<4>();
+    row.fill(128);
+    // Accumulate four source rows together to avoid reloading the sums per tap.
+    for &[w0, w1, w2, w3] in groups {
+        let a = lines.next().unwrap();
+        let b = lines.next().unwrap();
+        let c = lines.next().unwrap();
+        let d = lines.next().unwrap();
+        for (i, sum) in row[..stride].iter_mut().enumerate() {
+            *sum += a[i] as u16 * w0 + b[i] as u16 * w1 + c[i] as u16 * w2 + d[i] as u16 * w3;
+        }
+    }
+    for (line, &weight) in lines.zip(tail) {
+        for (sum, &v) in row.iter_mut().zip(line) {
+            *sum += u16::from(v) * weight;
+        }
+    }
+}
+
+/// The alpha of a row `horizontal` filled with premultiplied colour, with a gray image's paper
+/// tint at night as `draw_image` adds it to a resized one.
+#[inline(always)]
+fn opacity(row: &[u16], x: &Axis, night: bool, dst: &mut [u8]) {
+    for ((&first, weights), p) in x.starts.iter().zip(x.weights.chunks_exact(x.taps)).zip(dst.as_chunks_mut::<4>().0) {
+        let mut sum = 128u16;
+        for (&value, &weight) in row[first..][..x.taps].iter().zip(weights) {
+            sum += (value >> 8) * weight;
+        }
+        let a = (sum >> 8) as u8;
+        p[3] = a;
+        if night {
+            p[2] = p[2].saturating_add(((2 * u16::from(a) + 127) / 255) as u8).min(a);
+        }
+    }
 }
 
 #[inline(always)]

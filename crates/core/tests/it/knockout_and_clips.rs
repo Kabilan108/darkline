@@ -7,7 +7,12 @@
 //! 1-bit soft mask drawn many times, its mask decoded for every draw (issue16263.pdf, #468: a
 //! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size.
 
+use reader_core::display::Sink;
+use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
+use reader_core::display::vello_cpu::peniko::{BlendMode, Fill, ImageQuality};
+use reader_core::display::vello_cpu::{ImageSource, PaintType, Pixmap, Tint};
 use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
+use std::sync::Arc;
 
 fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -300,6 +305,63 @@ fn image_reduction_preserves_fine_rules_at_fractional_origins_and_extents() {
         let ink = if interpolate { ink } else { ink + u16::from(255 - px(&b, column - 1, 44)[0]) };
         assert!(ink >= 50, "rule in a {width}-pixel image: {ink}");
     }
+}
+
+/// The image paints a display list sets: each pixmap with the quality it's sampled at.
+#[derive(Default)]
+struct Images(Vec<(ImageQuality, Arc<Pixmap>)>);
+
+impl Sink for Images {
+    fn set_paint(&mut self, p: &PaintType) {
+        if let PaintType::Image(i) = p
+            && let ImageSource::Pixmap(pixmap) = &i.image
+        {
+            self.0.push((i.sampler.quality, pixmap.clone()));
+        }
+    }
+    fn set_transform(&mut self, _: Affine) {}
+    fn set_fill_rule(&mut self, _: Fill) {}
+    fn set_paint_transform(&mut self, _: Affine) {}
+    fn set_stroke(&mut self, _: &Stroke) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn set_tint(&mut self, _: Option<Tint>) {}
+    fn set_aliasing_threshold(&mut self, _: Option<u8>) {}
+    fn reset_state(&mut self) {}
+    fn fill_path(&mut self, _: &BezPath) {}
+    fn stroke_path(&mut self, _: &BezPath) {}
+    fn fill_rect(&mut self, _: &Rect) {}
+    fn push_clip_path(&mut self, _: &BezPath) {}
+    fn push_clip_rect(&mut self, _: &Rect) {}
+    fn pop_clip(&mut self) {}
+    fn push_layer(&mut self, _: Option<&BezPath>, _: Option<BlendMode>, _: Option<f32>) {}
+    fn pop_layer(&mut self) {}
+}
+
+// #505: with a soft mask the same reduction was resized to whole pixels and then filtered again
+// where it was drawn, spreading the rule over two columns. It goes on the device grid as the
+// opaque image does, drawn 1:1 from premultiplied pixels that never exceed their alpha.
+#[test]
+fn a_soft_masked_image_reduction_stays_sharp_and_premultiplied() {
+    let mut data = vec![255; 128 * 32 * 3];
+    for row in data.as_chunks_mut::<{ 128 * 3 }>().0 {
+        row[63 * 3..64 * 3].fill(0);
+    }
+    // White fading in over the left quarter, opaque at the rule.
+    let alpha: Vec<u8> = (0..128 * 32).map(|i| (i % 128 * 8).min(255) as u8).collect();
+    let image = stream("/Type /XObject /Subtype /Image /Width 128 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate true /SMask 6 0 R", &data);
+    let mask = stream("/Type /XObject /Subtype /Image /Width 128 /Height 32 /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate true", &alpha);
+    let doc = Document::from_bytes(page("/XObject << /Im 5 0 R >>", "32 0 0 8 0.5 40 cm /Im Do", vec![image, mask]), None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let ink = 255 - px(&b, 16, 44)[0];
+    assert!(ink >= 50, "rule under a soft mask: {ink}");
+
+    let mut images = Images::default();
+    doc.display_list(0, 1.0, Default::default()).unwrap().replay(&mut images, None);
+    let [(quality, pixmap)] = &images.0[..] else { panic!("{} image paints", images.0.len()) };
+    assert_eq!(*quality, ImageQuality::Low, "drawn 1:1");
+    let pixels = pixmap.data_as_u8_slice().as_chunks::<4>().0;
+    assert!(pixels.iter().all(|&[r, g, b, a]| r <= a && g <= a && b <= a), "colour above alpha");
+    assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255), "no partial alpha");
 }
 
 #[test]
