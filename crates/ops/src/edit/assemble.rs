@@ -945,6 +945,8 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
 
     // Named destinations, their pages remapped, kept beside the embedded files.
     let mut dest_entries: Vec<(Vec<u8>, Obj)> = Vec::new();
+    // Names already kept, the first source's winning: a manual can hold 293,000 (Intel's).
+    let mut dest_names: HashSet<Vec<u8>> = HashSet::new();
     for s in 0..d.sources.len() {
         let mut raw: Vec<(Vec<u8>, Obj)> = Vec::new();
         if let Some(names) = d.dget(&cats[s], b"Names").and_then(|o| o.as_dict().cloned())
@@ -956,10 +958,11 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             raw.extend(legacy.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         for (key, value) in raw {
-            if dest_entries.iter().any(|(k, _)| *k == key) {
+            if dest_names.contains(&key) {
                 continue;
             }
             let Some(mapped) = remap_dest(&mut c, s, &value, &out_of) else { continue };
+            dest_names.insert(key.clone());
             dest_entries.push((key, Obj::Array(mapped)));
         }
     }
