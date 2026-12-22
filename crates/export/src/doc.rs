@@ -1687,7 +1687,9 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     let in_region = |s: &Src| {
         s.lines.first().is_some_and(|l| (l.rect.height() < 0.9 * body && regions.iter().any(|(p, r)| *p == l.page && r.contains(l.rect.center()))) || feet.iter().any(|(p, r)| *p == l.page && *r == l.rect))
     };
-    // Paragraphs continued across blocks and pages; lists continued; figures' alt text.
+    // In continuous output a paragraph or list can span a page mark. In paged output
+    // finish both before emitting the mark, so each fragment stays on its physical page.
+    let paged = (opts.format == crate::Format::Markdown && opts.page_markers) || (opts.format == crate::Format::Text && opts.page_breaks);
     let mut blocks: Vec<Block> = Vec::new();
     let mut sources: Vec<Src> = Vec::new();
     let mut open: Option<usize> = None;
@@ -1707,12 +1709,21 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                 c
             };
             let ordered = items.first().is_some_and(|i| i.2);
+            let mut levels = Vec::new();
             let mut src = Src::default();
             let items = items
                 .into_iter()
                 .map(|(x, _, _, n, t, s)| {
                     src.add(s);
-                    ((xs.iter().rposition(|c| x >= c - 0.8 * size).unwrap_or(0)).min(3) as u8, n, tidy(t))
+                    let mut depth = xs.iter().rposition(|c| x >= c - 0.8 * size).unwrap_or(0);
+                    if paged {
+                        // A page may start with siblings whose parent was on the previous page.
+                        // Only indent under a parent already emitted on this page.
+                        levels.truncate(levels.partition_point(|&level| level < depth));
+                        levels.push(depth);
+                        depth = levels.len() - 1;
+                    }
+                    (depth.min(3) as u8, n, tidy(t))
                 })
                 .collect();
             blocks.push(Block::List { ordered, items });
@@ -1763,11 +1774,13 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                 sources.push(src);
                 open = (!done).then_some(blocks.len() - 1);
             }
-            // Floats and page marks between the halves of a paragraph keep it open.
-            Pre::Block(b @ (Block::Page { .. } | Block::Footnote { .. } | Block::Figure { .. } | Block::Caption(_) | Block::Table { .. }), src) => {
-                if !matches!(b, Block::Page { .. }) {
-                    finish_list(&mut list, &mut blocks, &mut sources);
-                }
+            Pre::Block(b @ Block::Page { .. }, src) if !paged => {
+                blocks.push(b);
+                sources.push(src);
+            }
+            // Floats between the halves of a paragraph keep it open.
+            Pre::Block(b @ (Block::Footnote { .. } | Block::Figure { .. } | Block::Caption(_) | Block::Table { .. }), src) => {
+                finish_list(&mut list, &mut blocks, &mut sources);
                 blocks.push(b);
                 sources.push(src);
             }
