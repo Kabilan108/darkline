@@ -693,6 +693,16 @@ impl Renderer<'_> {
                             let paper_sized = area >= self.page_area * 0.35 || bounds.width() >= w * 0.90 || bounds.height() >= h * 0.90;
                             super::night::adapt(&mut image, alpha.as_ref(), paper_sized, self.in_type3_glyph)
                         };
+                        // An image and its mask are one picture, and a soft mask often holds the
+                        // shapes (labels, outlines): enlarging the colours smoothly and the mask
+                        // with nearest-neighbour drew some mask rows twice, so 4 pt bars of a
+                        // 60x40 picture at 1.25x came out 3.25 to 5.25 pt (#660). So an image
+                        // with /Interpolate smooths its mask too, whether the mask leaves the
+                        // flag out or says false (as image tools write it, /Matte or not:
+                        // un-premultiplying needs both filtered alike).
+                        if let Some(alpha) = alpha.as_mut() {
+                            alpha.interpolate |= image.interpolate();
+                        }
                         let (sx, sy) = image.scale_factors();
                         transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
                         if !self.in_type3_glyph && self.draw_on_grid(&mut image, &mut alpha, transform, night) {

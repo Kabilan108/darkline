@@ -7,7 +7,8 @@
 //! 1-bit soft mask drawn many times, its mask decoded for every draw (issue16263.pdf, #468: a
 //! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size. A luminosity
 //! mask whose group has no `/CS` was dropped (#643), and images placed edge to edge showed a light
-//! line at each join inside a pixel, worse with each clipped to its own rectangle (#642).
+//! line at each join inside a pixel, worse with each clipped to its own rectangle (#642). An
+//! enlarged image with `/Interpolate` whose soft mask had none drew the mask's shapes jagged (#660).
 
 use reader_core::display::Sink;
 use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
@@ -618,6 +619,92 @@ fn images_placed_edge_to_edge_leave_no_light_line_where_they_meet() {
             }
             let tiles = lightest_join(&tiled, b.width as usize, f64::from(scale));
             assert_eq!(tiles, 48, "{side} px images at {scale}x in tiles: a join shows {tiles}");
+        }
+    }
+}
+
+/// A 60 x 40 soft mask holding a ring and five bars 1.6 mask pixels thick, each pixel its
+/// coverage, as hex: the picture of #660.
+fn ring_and_bars() -> String {
+    let mut hex = String::new();
+    for y in 0..40 {
+        for x in 0..60 {
+            let mut covered = 0;
+            for j in 0..8 {
+                for i in 0..8 {
+                    let (u, v) = (f64::from(x) + (f64::from(i) + 0.5) / 8.0, f64::from(y) + (f64::from(j) + 0.5) / 8.0);
+                    let r = (u - 18.0).hypot(v - 20.0);
+                    if (12.0..15.0).contains(&r) || (u > 38.0 && u < 58.0 && v > 4.0 && v < 36.0 && (v - 4.0) % 7.0 < 1.6) {
+                        covered += 1;
+                    }
+                }
+            }
+            hex += &format!("{:02x}", (covered * 255 + 32) / 64);
+        }
+    }
+    hex + ">"
+}
+
+/// A black `side` x `side * 2 / 3` image with `/Interpolate true` drawn 75 x 50 pt twice, at x 15.3
+/// and 105.3, y 50: its soft mask (`ring_and_bars`) has no `/Interpolate` on the left and
+/// `/Interpolate true` on the right.
+fn masked_pictures(side: usize) -> Vec<u8> {
+    let (w, h) = (side, side * 2 / 3);
+    let image = |mask: u32| stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate true /SMask {mask} 0 R"), &vec![0; w * h]);
+    let mask = |extra: &str| stream(&format!("/Type /XObject /Subtype /Image /Width 60 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode {extra}"), ring_and_bars().as_bytes());
+    page(
+        "/XObject << /A 5 0 R /B 6 0 R >>",
+        "q 75 0 0 50 15.3 50 cm /A Do Q q 75 0 0 50 105.3 50 cm /B Do Q",
+        vec![image(7), image(8), mask(""), mask("/Interpolate true")],
+    )
+}
+
+// #660: an image with /Interpolate true whose soft mask has none was enlarged smoothly and its mask
+// with nearest-neighbour, which drew some mask rows twice: 2 pt bars at 1.25x came out 1.62 to
+// 2.62 pt. The mask follows its image now, so both pictures draw alike: an image of the mask's
+// size, a smaller one (its mask drawn on its own) and a larger one (reduced on the pixel grid
+// while its mask is enlarged), in the page and its tiles; the GPU's scenes in reader-render-gpu's
+// tests.
+#[test]
+fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
+    for side in [60, 6, 600] {
+        let doc = Document::from_bytes(masked_pictures(side), None).unwrap();
+        for scale in [1.0, 1.5] {
+            let req = RenderRequest::page(0, scale);
+            let b = doc.render(&req, &CancelToken::new()).unwrap();
+            let mut tiled = vec![0; b.data.len()];
+            for ty in (0..b.height).step_by(96) {
+                for tx in (0..b.width).step_by(96) {
+                    let (w, h) = (96.min(b.width - tx), 96.min(b.height - ty));
+                    let t = doc.render(&req.region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
+                    for row in 0..h {
+                        let at = 4 * ((ty + row) * b.width + tx) as usize;
+                        tiled[at..at + 4 * w as usize].copy_from_slice(&t.data[4 * (row * t.width) as usize..][..4 * w as usize]);
+                    }
+                }
+            }
+            let s = f64::from(scale);
+            let width = b.width as usize;
+            for (how, data) in [("page", &b.data), ("tiles", &tiled)] {
+                let gray = |x: usize, y: usize| data[4 * (y * width + x)];
+                // The pictures, top-down y 60..110, 90 pt apart.
+                let offset = (90.0 * s) as usize;
+                let mut most = 0;
+                for y in (60.0 * s) as usize..(110.0 * s) as usize {
+                    for x in (15.3 * s) as usize..(90.3 * s) as usize + 1 {
+                        most = most.max(gray(x, y).abs_diff(gray(x + offset, y)));
+                    }
+                }
+                assert!(most <= 1, "{side} px image at {scale}x, {how}: the pictures differ by {most}");
+                // Each bar is 2 pt thick: its ink summed down a column through its middle.
+                for k in 0..5 {
+                    let top = 60.0 + 1.25 * (4.0 + 7.0 * f64::from(k));
+                    let x = (75.3 * s) as usize;
+                    let ink: f64 = (((top - 3.0) * s) as usize..((top + 5.0) * s) as usize).map(|y| f64::from(255 - gray(x, y)) / 255.0).sum();
+                    let thick = ink / s;
+                    assert!((1.9..2.2).contains(&thick), "{side} px image at {scale}x, {how}: bar {k} is {thick:.2} pt");
+                }
+            }
         }
     }
 }

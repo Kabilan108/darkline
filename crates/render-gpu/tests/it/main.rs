@@ -415,3 +415,75 @@ fn touching_images_meet_and_a_mask_without_a_colour_space_fades() {
     assert!(at(32).iter().zip([255, 127, 127]).all(|(g, w)| g.abs_diff(w) <= 4), "half way: {:?}", at(32));
     assert!(at(8)[1] > 200 && at(56)[1] < 40, "fades: {:?} .. {:?}", at(8), at(56));
 }
+
+/// A black image with /Interpolate true whose soft mask (a ring and five bars 1.6 mask pixels
+/// thick) has none was enlarged smoothly and its mask with nearest-neighbour, drawing some mask rows
+/// twice (#660). Drawn 30 x 20 pt at x 1.3 and 33.3 (the right one's mask with /Interpolate true)
+/// at 1.25x and 1.875x: both pictures alike, each bar 0.8 pt thick.
+#[test]
+fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+
+    let mut mask = String::new();
+    for y in 0..40 {
+        for x in 0..60 {
+            let mut covered = 0;
+            for j in 0..8 {
+                for i in 0..8 {
+                    let (u, v) = (f64::from(x) + (f64::from(i) + 0.5) / 8.0, f64::from(y) + (f64::from(j) + 0.5) / 8.0);
+                    let r = (u - 18.0).hypot(v - 20.0);
+                    if (12.0..15.0).contains(&r) || (u > 38.0 && u < 58.0 && v > 4.0 && v < 36.0 && (v - 4.0) % 7.0 < 1.6) {
+                        covered += 1;
+                    }
+                }
+            }
+            mask += &format!("{:02x}", (covered * 255 + 32) / 64);
+        }
+    }
+    let mask = |extra: &str| format!("<< /Type /XObject /Subtype /Image /Width 60 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode {extra} /Length {} >> stream\n{mask}>\nendstream", mask.len() + 1);
+    for side in [60, 6, 600] {
+        let (w, h) = (side, side * 2 / 3);
+        let image = |smask: u32| format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Interpolate true /SMask {smask} 0 R /Length {} >> stream\n{}>\nendstream", w * h * 2 + 1, "00".repeat(w * h));
+        let doc = page_pdf(
+            "/XObject << /A 5 0 R /B 6 0 R >>",
+            "q 30 0 0 20 1.3 22 cm /A Do Q q 30 0 0 20 33.3 22 cm /B Do Q",
+            &[&image(7), &image(8), &mask(""), &mask("/Interpolate true")],
+        );
+        for scale in [2.5f32, 3.75] {
+            let scene = PageScene::build_with(&doc, 0, scale, ListOptions::default()).unwrap();
+            assert!(scene.fallback().is_none(), "drawn from the display list");
+            let size = (64.0 * scale).ceil() as u32;
+            let target = target_texture(&gpu.device, size, size);
+            let view = target.create_view(&Default::default());
+            let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+            renderer.render_complete(&gpu, &view, size, size, Color::WHITE, &[placement]).unwrap();
+            let px = readback(&gpu, &target, size, size);
+            let s = f64::from(scale);
+            let gray = |x: usize, y: usize| px[4 * (y * size as usize + x)];
+            // The pictures, top-down y 22..42, 32 pt apart.
+            let offset = (32.0 * s) as usize;
+            let mut most = 0;
+            for y in (22.0 * s) as usize..(42.0 * s) as usize {
+                for x in (1.3 * s) as usize..(31.3 * s) as usize + 1 {
+                    most = most.max(gray(x, y).abs_diff(gray(x + offset, y)));
+                }
+            }
+            assert!(most <= 2, "{side} px image at {scale}x: the pictures differ by {most}");
+            for k in 0..5 {
+                let top = 22.0 + 0.5 * (4.0 + 7.0 * f64::from(k));
+                let x = (25.3 * s) as usize;
+                let ink: f64 = (((top - 1.2) * s) as usize..((top + 2.0) * s) as usize).map(|y| f64::from(255 - gray(x, y)) / 255.0).sum();
+                let thick = ink / s;
+                assert!((0.76..0.88).contains(&thick), "{side} px image at {scale}x: bar {k} is {thick:.2} pt");
+            }
+        }
+    }
+}

@@ -5,10 +5,13 @@
 //! views do (the page, its tiles from the display list, the phone's page, and with
 //! READER_TEAR_GPU=1 the GPU's scene): images placed edge to edge, also each clipped to its own
 //! rectangle, show no lighter line where they meet (#642), and a luminosity soft mask whose group
-//! has no /CS fades as the same mask with one does (#643). --bug-name plants one of the faults in
-//! the file instead: `seams-antialiased-clip` clips the images to rectangles drawn as paths (a point
-//! mid-edge), which clip antialiased as every rectangle did before #642; `mask-dropped` leaves
-//! the second bar's mask out, as a mask without /CS was before #643.
+//! has no /CS fades as the same mask with one does (#643), and an enlarged image with /Interpolate
+//! whose soft mask has none draws as the same picture whose mask has it (#660). --bug-name plants
+//! one of the faults in the file instead: `seams-antialiased-clip` clips the images to rectangles
+//! drawn as paths (a point mid-edge), which clip antialiased as every rectangle did before #642;
+//! `mask-dropped` leaves the second bar's mask out, as a mask without /CS was before #643;
+//! `mask-nearest` takes /Interpolate off the first picture, which then enlarges its mask with
+//! nearest-neighbour as every mask without /Interpolate was before #660.
 use crate::common;
 use reader_core::{Bitmap, CancelToken, Document, PageTheme, PixelRect, RenderRequest, TileKey, display::ListOptions};
 use reader_desktop::{app::App, tab::Tab, tiles};
@@ -23,10 +26,12 @@ const HOST: &str = "night-mode";
 const BUG: &str = "daylight-preview";
 const SEAMS_BUG: &str = "seams-antialiased-clip";
 const MASK_BUG: &str = "mask-dropped";
+const NEAREST_BUG: &str = "mask-nearest";
 const VIEWPORT: [f32; 2] = [320., 320.];
-/// The pages `pages` adds for #642 and #643.
+/// The pages `pages` adds for #642, #643 and #660.
 const SEAMS_PAGE: usize = 3;
 const MASK_PAGE: usize = 4;
+const PICTURES_PAGE: usize = 5;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Action {
@@ -105,7 +110,7 @@ impl Host for Suite {
     fn open(&self, ctx: &HostCtx) -> Result<Runner, Failure> {
         let dir = common::trial_dir(ctx, HOST)?;
         let bug = ctx.bug.as_deref() == Some(BUG);
-        let plant = ctx.bug.clone().filter(|b| [SEAMS_BUG, MASK_BUG].contains(&b.as_str()));
+        let plant = ctx.bug.clone().filter(|b| [SEAMS_BUG, MASK_BUG, NEAREST_BUG].contains(&b.as_str()));
         let (tx, requests) = channel();
         let (replies, rx) = channel();
         let thread = std::thread::Builder::new().name(HOST.into()).spawn(move || {
@@ -243,7 +248,7 @@ impl Trial {
         let desktop = self.desktop.tabs[0].doc.as_ref().ok_or("desktop lost the document")?;
         let zoom = self.desktop.tabs[0].view.layout.zoom;
         for (who, doc, theme, scale) in [("phone", phone, phone_theme, 1.), ("desktop", desktop, theme, zoom)] {
-            for (page, check) in [(SEAMS_PAGE, joins as fn(&[u8], u32, f32) -> Result<(), String>), (MASK_PAGE, fades)] {
+            for (page, check) in [(SEAMS_PAGE, joins as fn(&[u8], u32, f32) -> Result<(), String>), (MASK_PAGE, fades), (PICTURES_PAGE, pictures)] {
                 let request = RenderRequest { theme, ..RenderRequest::page(page, scale) };
                 let whole = doc.render(&request, &cancel).map_err(|e| e.to_string())?;
                 check(&whole.data, whole.width, scale).map_err(|e| format!("{who} page {} at {scale}, {theme:?}: {e}", page + 1))?;
@@ -319,6 +324,35 @@ fn fades(data: &[u8], width: u32, scale: f32) -> Result<(), String> {
     Ok(())
 }
 
+/// Page 6: a black image with /Interpolate true and its soft mask (a ring and four bars, 32 x 20
+/// pixels) drawn 45 x 28 pt at x 4.3 (the mask without /Interpolate) and 68.3 (the mask with it),
+/// top-down y 18..46: enlarged 1.4 to 3.6 times, both pictures alike. 64 pt apart, a whole number
+/// of pixels at the views' zooms (in 64ths), so both sit on the same pixel phase.
+fn pictures(data: &[u8], width: u32, scale: f32) -> Result<(), String> {
+    let s = f64::from(scale);
+    let at = |x: u32, y: u32| &data[4 * (y * width + x) as usize..][..3];
+    let offset = (64. * s).round() as u32;
+    let (paper, mut drawn, mut most) = (at(1, (2. * s) as u32), false, (0, 0, 0));
+    for y in (18. * s) as u32..(46. * s) as u32 {
+        for x in (4.3 * s) as u32..(49.3 * s) as u32 + 1 {
+            let (left, right) = (at(x, y), at(x + offset, y));
+            drawn |= left.iter().zip(paper).any(|(a, b)| a.abs_diff(*b) > 60);
+            let d = left.iter().zip(right).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            if d > most.0 {
+                most = (d, x, y);
+            }
+        }
+    }
+    if !drawn {
+        return Err(format!("the pictures aren't drawn on paper {paper:?}"));
+    }
+    let (d, x, y) = most;
+    if d > 2 {
+        return Err(format!("the picture whose mask has no /Interpolate is {:?} at ({:.1}, {:.1}) pt, the other {:?}", at(x, y), f64::from(x) / s, f64::from(y) / s, at(x + offset, y)));
+    }
+    Ok(())
+}
+
 /// The GPU renderer the views use (reader-render-gpu: the display list replayed by vello), for
 /// trials run with READER_TEAR_GPU=1; one for the process.
 struct PageGpu {
@@ -385,7 +419,7 @@ impl PageGpu {
 // A 128 × 64 page: unpainted paper, a black H, black ink on a white fill, and an
 // opaque RGB image covering half the page. Then a gray scan, and a cream scan in
 // narrow bands with a transparent black diagram on top (including the hole in it). Then
-// `joins`' and `fades`' pages, with `plant`'s fault if any.
+// `joins`', `fades`' and `pictures`' pages, with `plant`'s fault if any.
 fn pages(plant: Option<&str>) -> Vec<u8> {
     let stream = |dict: &str, s: &str| format!("<< {dict} /Length {} >>\nstream\n{s}\nendstream", s.len());
     let image = |space: &str, row: &str| stream(
@@ -394,7 +428,7 @@ fn pages(plant: Option<&str>) -> Vec<u8> {
     );
     common::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R 15 0 R 18 0 R] /Count 5 /MediaBox [0 0 128 64] >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R 15 0 R 18 0 R 25 0 R] /Count 6 /MediaBox [0 0 128 64] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R >> /XObject << /Photo 6 0 R >> >> /Contents 7 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 8 0 R >> >> /Contents 9 0 R >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
@@ -425,7 +459,41 @@ fn pages(plant: Option<&str>) -> Vec<u8> {
         stream("/Type /XObject /Subtype /Form /BBox [0 0 128 64] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Shading << /S 24 0 R >> >>", "/S sh"),
         stream("/Type /XObject /Subtype /Form /BBox [0 0 128 64] /Group << /S /Transparency >> /Resources << /Shading << /S 24 0 R >> >>", "/S sh"),
         "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [4 0 124 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /A 27 0 R /B 28 0 R >> >> /Contents 26 0 R >>".into(),
+        stream("", "q 45 0 0 28 4.3 18 cm /A Do Q q 45 0 0 28 68.3 18 cm /B Do Q"),
+        picture(if plant == Some(NEAREST_BUG) { "/SMask 29 0 R" } else { "/Interpolate true /SMask 29 0 R" }),
+        picture("/Interpolate true /SMask 30 0 R"),
+        stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode", &ring_and_bars()),
+        stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Interpolate true", &ring_and_bars()),
     ])
+}
+
+/// A black 32 x 20 image with `extra` in its dictionary.
+fn picture(extra: &str) -> String {
+    let data = format!("{}>", "00".repeat(32 * 20));
+    format!("<< /Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode {extra} /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// `pictures`' 32 x 20 soft mask, hex: a ring and four bars 1.4 pixels thick, each pixel its
+/// coverage.
+fn ring_and_bars() -> String {
+    let mut hex = String::new();
+    for y in 0..20 {
+        for x in 0..32 {
+            let mut covered = 0;
+            for j in 0..8 {
+                for i in 0..8 {
+                    let (u, v) = (f64::from(x) + (f64::from(i) + 0.5) / 8., f64::from(y) + (f64::from(j) + 0.5) / 8.);
+                    let r = (u - 9.).hypot(v - 10.);
+                    if (5.5..7.5).contains(&r) || (u > 19. && u < 30. && v > 2. && v < 17. && (v - 2.) % 4.5 < 1.4) {
+                        covered += 1;
+                    }
+                }
+            }
+            hex += &format!("{:02x}", (covered * 255 + 32) / 64);
+        }
+    }
+    hex + ">"
 }
 
 fn sample(b: &Bitmap, x: u32, y: u32) -> &[u8] {
