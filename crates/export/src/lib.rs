@@ -295,7 +295,7 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
     report.furniture_lines = built.counts.furniture;
     #[cfg(feature = "files")]
     let blocks = if opts.format == Format::Markdown && let Some(writer) = images && !layouts.is_empty() {
-        markdown::drawings(doc, built, &layouts, writer, &mut report.images, opts.threads, cancel)?
+        markdown::drawings(doc, built, layouts, writer, &mut report.images, opts.threads, cancel)?
     } else {
         built.blocks
     };

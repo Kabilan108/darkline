@@ -836,7 +836,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // Lines drawn in render mode 3 (`3 Tr`): they paint nothing, so an opaque fill over them
     // doesn't hide them from a reader, and a figure's image can't show them either.
     let invisible_glyphs: std::collections::HashSet<(i64, i64, i64)> = content.glyphs.iter().filter(|g| g.invisible).map(|g| key(g.quad.bbox())).collect();
-    let invisible: Vec<bool> = if invisible_glyphs.is_empty() {
+    let mut invisible: Vec<bool> = if invisible_glyphs.is_empty() {
         vec![false; tp.lines.len()]
     } else {
         tp.lines
@@ -857,8 +857,10 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         let shown = cs.iter().filter(|c| !covered.contains(&key(c.quad.bbox()))).count();
         !hidden && !covered.is_empty() && cs.len() > shown && shown <= 2 && shown * 5 <= cs.len()
     };
-    for (li, &is_hidden) in invisible.iter().enumerate() {
+    for (li, hidden) in invisible.iter_mut().enumerate() {
+        let is_hidden = *hidden;
         if painted_over(li, is_hidden) {
+            *hidden = true;
             left.push(tp.lines[li].chars.clone());
             continue;
         }
@@ -1326,7 +1328,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     let fields = doc.form_fields(page);
     #[cfg(feature = "files")]
     let drawing = how.images.and_then(|_| {
-        let figure = content.paths >= 3 && items.iter().any(|it| {
+        let figure = (content.paths >= 3 || !saved.is_empty()) && items.iter().any(|it| {
             matches!(it, Item::Lines(ls) if ls.iter().any(|l| l.text.trim_start().starts_with('F')))
         });
         let equations = if turn.on() {
@@ -1342,7 +1344,15 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         if !figure && equations.is_empty() {
             return None;
         }
-        crate::files::DrawingPage::read(page, &tp, turn, equations)
+        let mut drawing = crate::files::DrawingPage::read(page, &tp, turn, &invisible, &saved, content.paths, equations)?;
+        if drawing.labelled.is_some() {
+            for item in &items {
+                if let Item::Table { bbox, .. } = item {
+                    drawing.separate_table(*bbox);
+                }
+            }
+        }
+        Some(drawing)
     });
     Ok(PageDraft {
         page, size, items, source: tp.source, heading_lines, tagged, chars, unmapped, left, fields, turn, scan_ops,

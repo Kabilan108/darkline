@@ -363,6 +363,34 @@ fn markdown_keeps_the_text_and_printed_order_of_a_numbered_fraction() {
     assert_eq!(text.replace(&format!("\n{link}\n"), ""), plain);
 }
 
+#[test]
+fn markdown_keeps_the_raster_and_its_visible_plot_labels() {
+    let d = tmp("plot-labels");
+    let image = format!("q 240 0 0 120 90 540 cm BI /W 32 /H 32 /CS /G /BPC 8 ID {} EI Q", "x".repeat(32 * 32));
+    let page = |mode, n| {
+        let mut content = format!("{image}\n1 0 0 rg BT /F1 10 Tf {mode} Tr\n");
+        for x in [100, 255] {
+            for y in [555, 580, 605, 630] {
+                content.push_str(&format!("1 0 0 1 {x} {y} Tm ({y} Hz) Tj\n"));
+            }
+        }
+        format!("{content}ET\n0 g BT /F1 10 Tf 0 Tr 90 520 Td (Fig. {n} | Spectra.) Tj ET")
+    };
+    let doc = pages_pdf(&d, &[page(0, 1), page(3, 2)]);
+    let md = d.join("out.md");
+    let report = json(&["export", "--to", "md", s(&doc), "-o", s(&md)]);
+    let text = std::fs::read_to_string(md).unwrap();
+    assert!(text.contains("inline-p1-1.png") && text.contains("inline-p2-1.png"), "{text}");
+    assert!(text.contains("drawing-p1-1.png)\n\nFig. 1 | Spectra."), "{text}");
+    assert_eq!(report["images"].as_array().unwrap().len(), 3);
+    let png = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(d.join("out_images/drawing-p1-1.png")).unwrap()));
+    let mut reader = png.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut buf).unwrap();
+    let has = |rgb: &[u8]| buf.chunks_exact(frame.color_type.samples()).any(|p| p.starts_with(rgb));
+    assert!(has(&[120, 120, 120]) && has(&[255, 0, 0]));
+}
+
 fn turned_pages(d: &Path) {
     let mut c = String::from("BT /F2 18 Tf 72 740 Td (A Turned Page) Tj ET\n");
     for k in 0..12 {

@@ -1,8 +1,8 @@
-//! Diagrams drawn with paths, for Markdown with image files.
+//! Diagrams drawn with paths or labelled over a raster, for Markdown with image files.
 
 use crate::page::Turn;
 use reader_core::{Rect, TextPage, TextSource};
-use reader_ops::inspect::DrawingBounds;
+use reader_ops::inspect::{DrawingBounds, DrawingPath};
 
 /// A page with potential drawings. Keep the lines needed to crop them from the
 /// styled page read, without retaining glyphs or reading the text a second time.
@@ -14,19 +14,67 @@ pub struct DrawingPage {
     lines: Vec<(Rect, bool, bool)>,
     panels: Vec<Rect>,
     pub(crate) equations: Vec<Rect>,
+    pub(crate) labelled: Option<Rect>,
+    column: Rect,
+    pub(crate) overlay_only: bool,
+}
+
+// A raster can be just the background of a plot. Look for a set of short
+// labels spread over it, not a title, panel letters or a scan's OCR layer.
+fn labelled_image(tp: &TextPage, hidden: &[bool], saved: &[(Rect, String)]) -> Option<Rect> {
+    let mut images = saved.iter().map(|(r, _)| *r).filter(|r| r.width().min(r.height()) >= 54.0);
+    let image = images.next()?;
+    if images.next().is_some() {
+        return None;
+    }
+    let mut labels = Rect::EMPTY;
+    let mut count = 0;
+    for (line, &hidden) in tp.lines.iter().zip(hidden) {
+        if hidden || !image.contains(line.bbox.center()) || line.words.len() > 3 || line.chars.len() >= 42 {
+            continue;
+        }
+        let text = &tp.chars[line.chars.clone()];
+        if text.iter().rev().find(|c| !c.c.is_whitespace()).is_some_and(|c| matches!(c.c, '.' | '!' | '?')) {
+            continue;
+        }
+        let mut chars = text.iter().map(|c| c.c).filter(|c| c.is_alphanumeric());
+        if chars.next().is_some_and(|c| c.is_numeric() || chars.next().is_some()) {
+            labels = labels.union(&line.bbox);
+            count += 1;
+        }
+    }
+    (count >= 6 && labels.width() >= 0.5 * image.width() && labels.height() >= 0.5 * image.height()).then_some(image)
 }
 
 impl DrawingPage {
-    pub(crate) fn above(&self, image: Rect, caption: Rect) -> bool {
-        let (r, cap) = (self.turn.rect(image), self.turn.rect(caption));
-        r.width().min(r.height()) >= 54.0 && (-1.0..=32.0).contains(&(cap.y0 - r.y1))
+    fn aligned(&self, r: Rect, caption: Rect, gap: f32) -> bool {
+        let cap = self.turn.rect(caption);
+        r.width().min(r.height()) >= 54.0 && (-1.0..=gap).contains(&(cap.y0 - r.y1))
             && r.x1.min(cap.x1) - r.x0.max(cap.x0) >= 0.5 * r.width().min(cap.width())
     }
 
-    pub(crate) fn read(page: usize, tp: &TextPage, turn: Turn, equations: Vec<Rect>) -> Option<Box<Self>> {
+    pub(crate) fn above(&self, image: Rect, caption: Rect) -> bool {
+        self.aligned(self.turn.rect(image), caption, 32.0)
+    }
+
+    pub(crate) fn labelled_above(&self, captions: &[Rect]) -> bool {
+        matches!((self.labelled, captions), (Some(r), [cap]) if self.aligned(r, *cap, 50.0))
+    }
+
+    pub(crate) fn read(page: usize, tp: &TextPage, turn: Turn, hidden: &[bool], saved: &[(Rect, String)], paths: usize, equations: Vec<Rect>) -> Option<Box<Self>> {
         let rect = Rect::from_xywh(0.0, 0.0, tp.size.w, tp.size.h);
         if tp.source != TextSource::Pdf || tp.lines.len() > 4096 || rect.is_empty() || !rect.area().is_finite() {
             return None;
+        }
+        let labelled = labelled_image(tp, hidden, saved);
+        if paths < 3 && labelled.is_none() && equations.is_empty() {
+            return None;
+        }
+        let mut column = rect;
+        if let Some(image) = labelled {
+            for &equation in &equations {
+                separate(&mut column, image, equation);
+            }
         }
         let mut panels = Vec::new();
         let lines = tp.lines.iter().map(|l| {
@@ -36,27 +84,129 @@ impl DrawingPage {
             if matches!(text.as_bytes(), [b'(', b'a'..=b'z', b')', ..]) && panels.len() < 12 {
                 panels.push(r);
             }
-            (r, prose, crate::doc::caption(&text))
+            let caption = crate::doc::caption(&text);
+            if let Some(image) = labelled
+                && (caption || text.split_once('|').is_some_and(|(s, _)| crate::doc::caption(s.trim_end())))
+            {
+                separate(&mut column, image, r);
+            }
+            (r, prose, caption)
         }).collect();
-        Some(Box::new(Self { page, turn, rect, lines, panels, equations }))
+        Some(Box::new(Self { page, turn, rect, lines, panels, equations, labelled, column, overlay_only: false }))
+    }
+
+    pub(crate) fn separate_table(&mut self, table: Rect) {
+        if let Some(image) = self.labelled {
+            separate(&mut self.column, image, table);
+        }
     }
 }
 
-pub(super) fn find(layout: &DrawingPage, drawings: DrawingBounds, captions: &[Rect]) -> Vec<(usize, Rect)> {
+// Bound connected panels at the neighboring table, caption or formula.
+// Leave room for a painted border without cutting into the raster.
+fn separate(column: &mut Rect, image: Rect, other: Rect) {
+    if image.y0 - other.y1 > 50.0 || other.y0 - image.y1 > 50.0 {
+        return;
+    }
+    if other.x0 >= image.x1 {
+        column.x1 = column.x1.min((other.x0 - 2.0).max(image.x1));
+    } else if other.x1 <= image.x0 {
+        column.x0 = column.x0.max((other.x1 + 2.0).min(image.x0));
+    }
+}
+
+// A two-column caption can start in just one column. Stop above it at
+// running text in either column or a rule under the page header.
+fn mixed_crop(layout: &DrawingPage, paths: &[DrawingPath], images: &[Rect], captions: &[Rect]) -> Option<Rect> {
+    let DrawingPage { turn, rect: page, lines, .. } = layout;
+    let (&[picture], &[caption], Some(image)) = (images, captions, layout.labelled) else { return None };
+    let cap = turn.rect(caption);
+    // Label positions came from the full placement. A small clipped
+    // fragment may bear no relation to those labels.
+    if picture.intersect(&image).area() < 0.95 * image.area() || picture.y1 > cap.y0 {
+        return None;
+    }
+    let mut band = Rect::new(layout.column.x0, 0.0, layout.column.x1, cap.y0);
+    for &(r, prose, caption) in lines {
+        if (prose || caption) && r.y1 < cap.y0 {
+            band.y0 = band.y0.max(r.y1);
+        }
+    }
+    for path in paths.iter().rev().take_while(|p| p.rect.y1 < 0.08 * page.height()) {
+        let r = path.rect;
+        if !path.white && r.width() > 0.5 * page.width() && r.height() < 2.0 {
+            band.y0 = band.y0.max(r.y1);
+        }
+    }
+    if picture.y0 < band.y0 {
+        return None;
+    }
+    // A single raster can underlie just one row of a multi-panel figure.
+    let mut bounds = picture;
+    // Grow horizontally only through connected panels. A table or plot in
+    // another column may occupy exactly the same vertical range.
+    let gap = (3.0 * cap.height()).clamp(12.0, 40.0);
+    let ink = paths.iter().filter(|p| !p.white && p.rect.y0 >= band.y0 && p.rect.y1 <= band.y1).map(|p| &p.rect);
+    for r in ink.clone() {
+        if bounds.y0 - r.y1 > 50.0 {
+            break;
+        }
+        if r.width().min(r.height()) >= 2.0 && bounds.x0 - r.x1 <= gap && r.x0 - bounds.x1 <= gap {
+            bounds = bounds.union(r);
+        }
+    }
+    // Reach from axes to ticks, their titles and the panel letters.
+    for _ in 0..3 {
+        let near = bounds.inflate(gap, gap);
+        for &(r, prose, caption) in lines {
+            if !prose && !caption && r.y0 >= band.y0 && r.y1 <= band.y1 && near.intersects(&r) {
+                bounds = bounds.union(&r);
+            }
+        }
+        for r in ink.clone() {
+            if near.intersects(r) {
+                bounds = bounds.union(r);
+            }
+        }
+    }
+    let crop = bounds.inflate(4.0, 4.0).intersect(&band);
+    (crop.area() < 0.7 * page.area()).then(|| turn.back(crop))
+}
+
+pub(super) struct Crop {
+    pub caption: usize,
+    pub rect: Rect,
+    pub overlay: bool,
+}
+
+pub(super) fn find(layout: &DrawingPage, drawings: DrawingBounds, captions: &[Rect], mixed: bool) -> Vec<Crop> {
     // The lines were read upright. The inspector and renderer use the displayed page.
     let DrawingPage { turn, rect: page, lines, panels, .. } = layout;
     let mut paths = drawings.paths;
+    let header = |r: Rect| r.y1 < 0.08 * page.height() && r.height() < 30.0;
     paths.retain_mut(|path| {
         path.rect = turn.rect(path.rect);
-        let r = path.rect;
-        r.area() < 0.7 * page.area() && !(r.y1 < 0.08 * page.height() && r.height() < 30.0)
+        path.rect.area() < 0.7 * page.area() && (mixed || !header(path.rect))
     });
     paths.sort_by(|a, b| b.rect.y1.total_cmp(&a.rect.y1));
     let images: Vec<_> = drawings.images.into_iter().map(|r| turn.rect(r)).filter(|r| r.width() >= 54.0 && r.height() >= 54.0).collect();
+    let overlay = if mixed {
+        // A plot's legend may reach into the header margin.
+        let crop = mixed_crop(layout, &paths, &images, captions);
+        paths.retain(|p| !header(p.rect));
+        crop
+    } else {
+        None
+    };
+    // A caption admitted only for its labelled raster must never select a
+    // standalone drawing in a neighboring column.
+    if layout.overlay_only {
+        return overlay.into_iter().map(|rect| Crop { caption: 0, rect, overlay: true }).collect();
+    }
     // Several panels can each have an explanation starting with "(a)" or "(b)".
     // Keep all the aligned lines of these short descriptions, even between panels.
     let panel = |r: &Rect| panels.len() >= 2 && panels.iter().any(|p| (p.x0 - r.x0).abs() < 3.0 && (0.0..55.0).contains(&(r.y0 - p.y0)));
-    let mut out: Vec<(usize, Rect)> = Vec::new();
+    let mut out: Vec<Crop> = Vec::new();
     for (k, cap) in captions.iter().enumerate() {
         let cap = turn.rect(*cap);
         // A short caption can name a whole row of panels. Only split that row if
@@ -194,9 +344,13 @@ pub(super) fn find(layout: &DrawingPage, drawings: DrawingBounds, captions: &[Re
             continue;
         }
         let rect = turn.back(crop);
-        if !out.iter().any(|(_, r)| r.intersects(&rect)) {
-            out.push((k, rect));
+        if !out.iter().any(|crop| crop.rect.intersects(&rect)) {
+            out.push(Crop { caption: k, rect, overlay: false });
         }
+    }
+    // Never replace an existing vector drawing at the same caption.
+    if out.is_empty() && let Some(rect) = overlay {
+        out.push(Crop { caption: 0, rect, overlay: true });
     }
     out
 }
