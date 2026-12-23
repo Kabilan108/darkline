@@ -113,6 +113,22 @@ fn isolated_panel_labels_are_still_absorbed() {
 }
 
 #[test]
+fn prose_below_a_caption_continues_in_the_next_column() {
+    let content = "q 210 0 0 70 50 490 cm /Im Do Q\n\
+                   BT /F1 7 Tf 90 466 Td (Time in seconds) Tj ET\n\
+                   BT /F1 9 Tf 55 450 Td (Figure 3: Arrival times.) Tj ET\n\
+                   BT /F1 9 Tf 55 439 Td (The curves overlap.) Tj ET\n\
+                   BT /F1 10 Tf 50 423 Td (how long did the readers wait for the first page) Tj ET\n\
+                   BT /F1 10 Tf 50 411 Td (to appear? We measured the delay in each trial,) Tj ET\n\
+                   BT /F1 10 Tf 320 530 Td (and found that the wait was quite short.) Tj ET\n";
+    let (blocks, paras) = read(page(600.0, 600.0, content), "caption");
+    let caption = "Figure 3: Arrival times. The curves overlap.";
+    assert!(blocks.iter().any(|b| matches!(b, Block::Figure { alt, .. } if alt == caption)));
+    assert!(blocks.iter().any(|b| matches!(b, Block::Caption(t) if plain(t) == caption)));
+    assert_eq!(paras, ["Time in seconds", "how long did the readers wait for the first page to appear? We measured the delay in each trial, and found that the wait was quite short."]);
+}
+
+#[test]
 fn prose_over_a_background_picture_still_drops_it() {
     let content = "q 500 0 0 496 0 0 cm /Im Do Q\n\
                    BT /F1 11 Tf 40 420 Td (one two three four five six seven eight nine) Tj ET\n\
