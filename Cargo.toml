@@ -84,7 +84,8 @@ panic = "abort"
 # (Microsoft Print to PDF's all do), not taken for a broken xref; predictor row and output
 # allocations bounded by the decode limit; indirect-object resolution depth capped at 256;
 # BrotliDecode (PDF 2.0, ISO/TS 32001) with PNG/TIFF predictors; encryption errors preserved when
-# rebuilding a damaged xref (including catalogs stored in encrypted object streams).
+# rebuilding a damaged xref (including catalogs stored in encrypted object streams);
+# optional outline reads isolate and bound object streams and check string size before decoding.
 hayro-syntax = { path = "vendor/hayro-syntax" }
 # hayro-interpret: 1-bit masks box-filtered to the size they're drawn at (the USGS map's stencil
 # took 720 MB for a 650-pixel preview); a glyph run's font dictionary, for text extraction;

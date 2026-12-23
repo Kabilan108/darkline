@@ -391,6 +391,10 @@ impl Backend for HayroBackend {
         outline::read(&self.pdf, &self.page_refs)
     }
 
+    fn outline_hints(&self, cancel: &CancelToken) -> Vec<OutlineItem> {
+        outline::hints(&self.pdf, &self.page_refs, cancel)
+    }
+
     fn links(&self, page: usize) -> Vec<crate::outline::PageLink> {
         outline::links(&self.pdf, page, &self.page_refs, &self.current_visibility())
     }

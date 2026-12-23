@@ -258,7 +258,10 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
             }
         }
     }
-    let built = doc::build(drafts, pass.tagged, opts, &[&pass.measures, &flow_edges(doc, pages)], true, cancel)?;
+    let mut built = doc::build(drafts, pass.tagged, opts, &[&pass.measures, &flow_edges(doc, pages)], true, cancel)?;
+    if opts.format == Format::Markdown && matches!(built.heading_source, Some(HeadingSource::Text | HeadingSource::None)) {
+        built.complete_headings(&doc.outline_hints(cancel)?, cancel)?;
+    }
     report.heading_source = built.heading_source.map(|s| match s {
         HeadingSource::Tagged => "tagged".into(),
         HeadingSource::Text => "text".into(),

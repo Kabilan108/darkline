@@ -287,6 +287,27 @@ fn headings_each_run(d: &Path) {
     assert!(runs.iter().all(|r| r == &runs[0]), "{runs:?}");
 }
 
+#[test]
+fn a_bookmarked_section_in_body_type_keeps_its_printed_number() {
+    let d = tmp("bookmarked-section");
+    let head = "BT /F1 9 Tf 72 710 Td (2.1. Cell counts) Tj ET\nBT /F1 9 Tf 72 680 Td (Cell counts were recorded twice.) Tj ET\n";
+    let tree = ["<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>", "<< /Title (CELL COUNTS) /Parent 8 0 R /Dest [3 0 R /Fit] >>"];
+    let f = heading_page(&d, head, " /Outlines 8 0 R", "", &tree);
+    let md = ok(&["export", "--to", "md", s(&f)]);
+    assert!(md.starts_with("## 2.1. Cell counts\n\nCell counts were recorded twice."), "{md}");
+}
+
+#[test]
+fn an_oversized_bookmark_does_not_promote_body_text() {
+    let d = tmp("oversized-bookmark");
+    let head = "BT /F1 9 Tf 72 710 Td (Cell counts) Tj ET\nBT /F1 9 Tf 72 680 Td (Cell counts were recorded twice.) Tj ET\n";
+    let title = format!("(Cell counts{})", " ".repeat(4096));
+    let tree = ["<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>", "<< /Title 10 0 R /Parent 8 0 R /Dest [3 0 R /Fit] >>", &title];
+    let f = heading_page(&d, head, " /Outlines 8 0 R", "", &tree);
+    let md = ok(&["export", "--to", "md", s(&f)]);
+    assert!(md.starts_with("Cell counts\n"), "{md}");
+}
+
 fn text_painted_over(d: &Path) {
     let mut c = String::new();
     for k in 0..3 {

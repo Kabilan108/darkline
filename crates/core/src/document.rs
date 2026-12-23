@@ -336,6 +336,15 @@ impl Document {
     pub fn outline(&self) -> Vec<OutlineItem> {
         self.inner.backend.outline()
     }
+    /// Optional heading hints, with only title, page and children populated.
+    /// Empty when unsupported or over budget. Use [`Self::outline`] for navigation.
+    pub fn outline_hints(&self, cancel: &CancelToken) -> Result<Vec<OutlineItem>> {
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        let items = self.inner.backend.outline_hints(cancel);
+        if cancel.is_cancelled() { Err(Error::cancelled()) } else { Ok(items) }
+    }
     /// Page `page`'s links to places in the document and to URIs (read from the file each time:
     /// cache them).
     /// The headings of the document's structure tree (none when untagged).

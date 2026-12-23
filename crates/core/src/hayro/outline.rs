@@ -6,16 +6,76 @@ use crate::layers::{LayerId, OcgStateOp, SetOcgStateAction};
 use crate::outline::{LinkTarget, OutlineItem, PageAnnot, PageLink};
 use hayro_interpret::OcgVisibility;
 use hayro_interpret::util::TransformExt;
-use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, ObjRef, String as PdfString};
+use hayro_interpret::hayro_syntax::{Pdf, xref::XRef};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, ObjRef, RawObject, String as PdfString};
 use std::collections::{HashMap, HashSet};
 
 const MAX_ITEMS: usize = 20_000;
 /// A `/JS` string or stream read for a link or widget action: past this, the action is not run.
 const MAX_JS_BYTES: usize = 256 * 1024;
 
+// Optional heading hints must not pay for a full outline or its actions.
+// Bound lookup work separately from the titles we keep. A large /Kids or
+// /Names array can be perfectly ordinary, even for one requested page.
+struct Hints<'a> {
+    xref: &'a XRef,
+    cancel: &'a crate::CancelToken,
+    left: std::cell::Cell<usize>,
+    title_bytes: usize,
+    titles: HashMap<ObjRef, Option<RawObject<'a>>>,
+}
+
+impl<'a> Hints<'a> {
+    fn spend(&self, bytes: usize) -> bool {
+        // Bound the size of a single dictionary index as well as the pass.
+        self.left.set(if bytes > 256 * 1024 { 0 } else { self.left.get().saturating_sub(bytes) });
+        self.left.get() != 0 && !self.cancel.is_cancelled()
+    }
+
+    // Charge work even for an empty entry, a cached node or an absent field.
+    fn visit(&self) -> bool {
+        self.spend(64)
+    }
+
+    fn title(&mut self, item: &Dict<'a>) -> Option<PdfString<'a>> {
+        // Scan a shared indirect string once, including an oversized one.
+        // Charge every copy before unescaping, decrypting or converting to
+        // UTF-8 (at most three bytes per input byte).
+        let raw = if let Some(id) = item.get_ref(b"Title") {
+            self.titles.entry(id).or_insert_with(|| item.get(b"Title")).as_ref()?.clone()
+        } else {
+            item.get::<RawObject<'_>>(b"Title")?
+        };
+        if raw.encoded_len() > 4096 {
+            return None;
+        }
+        self.title_bytes = self.title_bytes.saturating_sub(raw.encoded_len());
+        if self.title_bytes == 0 {
+            self.left.set(0);
+            return None;
+        }
+        raw.parse()
+    }
+}
+
+// Dictionaries, array elements and indirect objects all accept the same borrowed
+// value. The full outline and links still read their requested type directly.
+macro_rules! lookup {
+    ($hints:expr, $src:expr, $op:ident::<$ty:ty>($($key:expr)?)) => {
+        match &$hints {
+            Some(h) if h.visit() => $src.$op::<RawObject<'_>>($($key)?)
+                .filter(|raw| h.spend(raw.encoded_len()))
+                .and_then(|raw| raw.parse::<$ty>()),
+            Some(_) => None,
+            None => $src.$op::<$ty>($($key)?),
+        }
+    };
+}
+
 struct Ctx<'a> {
+    hints: Option<Hints<'a>>,
     pdf: &'a Pdf,
+    xref: &'a XRef,
     root: Dict<'a>,
     pages: &'a PageRefs,
     /// Pages found from their own objects (`page_index`), before every page's is known.
@@ -49,7 +109,7 @@ impl PageRefs {
         use std::sync::atomic::Ordering::Relaxed;
         if self.all.get().is_none() && self.read.load(Relaxed) <= pdf.pages().len() {
             let mut read = 0;
-            let found = page_index(pdf, r, &mut read);
+            let found = page_index(pdf, r, &mut read, None);
             self.read.fetch_add(read, Relaxed);
             if found.is_some() {
                 return found;
@@ -64,25 +124,37 @@ impl PageRefs {
 /// (a tree whose counts lie gives None, and `PageRefs::find` reads every page instead). A link's target
 /// costs a few nodes, not the whole tree (the Arm manual's 17,150 pages took 130 ms: its first page
 /// of contents waited on them). `read` counts the entries read.
-fn page_index(pdf: &Pdf, r: ObjRef, read: &mut usize) -> Option<usize> {
-    let xref = pdf.xref();
-    let (mut child, mut dict, mut index) = (r, xref.get::<Dict<'_>>(r.into())?, 0usize);
+fn page_index(pdf: &Pdf, r: ObjRef, read: &mut usize, optional: Option<&Ctx<'_>>) -> Option<usize> {
+    let hints = optional.and_then(|ctx| ctx.hints.as_ref());
+    let xref = hints.as_ref().map_or(pdf.xref(), |h| h.xref);
+    let (mut child, mut dict, mut index) = (r, lookup!(hints, xref, get::<Dict<'_>>(r.into()))?, 0usize);
+    if hints.is_some() && lookup!(hints, dict, get::<Name<'_>>(b"Type"))?.as_str() != "Page" {
+        return None;
+    }
     for _ in 0..64 {
-        let Some(MaybeRef::Ref(up)) = dict.get_raw::<Dict<'_>>(b"Parent") else {
-            let page = pdf.pages().get(index)?;
-            return (page.raw().obj_id().map(ObjRef::from) == Some(r)).then_some(index);
+        let Some(up) = dict.get_ref(b"Parent") else {
+            // A normal page lookup can index every object stream. For hints
+            // check the chain against the catalog without touching that cache.
+            if let Some(ctx) = optional {
+                return (child == ctx.root.get_ref(b"Pages")? && index < pdf.pages().len()).then_some(index);
+            }
+            let id = pdf.pages().get(index)?.raw().obj_id();
+            return (id.map(ObjRef::from) == Some(r)).then_some(index);
         };
-        let parent = xref.get::<Dict<'_>>(up.into())?;
-        let mut kids = parent.get::<Array<'_>>(b"Kids")?.raw_iter();
+        let parent = lookup!(hints, xref, get::<Dict<'_>>(up.into()))?;
+        let mut kids = lookup!(hints, parent, get::<Array<'_>>(b"Kids"))?.raw_iter();
         loop {
+            if hints.is_some_and(|h| !h.visit()) {
+                return None;
+            }
             *read += 1;
             let size = match kids.next()? {
                 MaybeRef::Ref(k) if k == child => break,
-                MaybeRef::Ref(k) => xref.get::<Dict<'_>>(k.into()).map(|d| pages_under(&d)),
-                MaybeRef::NotRef(Object::Dict(d)) => Some(pages_under(&d)),
+                MaybeRef::Ref(k) => lookup!(hints, xref, get::<Dict<'_>>(k.into())).map(|d| pages_under(&d, hints)),
+                MaybeRef::NotRef(Object::Dict(d)) => Some(pages_under(&d, hints)),
                 MaybeRef::NotRef(_) => Some(0),
             };
-            index += size?;
+            index = index.checked_add(size?)?;
         }
         (child, dict) = (up, parent);
     }
@@ -90,32 +162,54 @@ fn page_index(pdf: &Pdf, r: ObjRef, read: &mut usize) -> Option<usize> {
 }
 
 /// How many pages a page-tree node holds: its `/Count`, or 1 for a page.
-fn pages_under(d: &Dict<'_>) -> usize {
-    match d.get::<Name<'_>>(b"Type").as_ref().map(|n| n.as_str()) {
-        Some("Pages") => d.get::<i64>(b"Count").map_or(0, |c| c.max(0) as usize),
+fn pages_under(d: &Dict<'_>, hints: Option<&Hints<'_>>) -> usize {
+    match lookup!(hints, d, get::<Name<'_>>(b"Type")).as_ref().map(|n| n.as_str()) {
+        Some("Pages") => lookup!(hints, d, get::<i64>(b"Count")).map_or(0, |c| c.max(0) as usize),
         _ => 1,
     }
 }
 
-fn context<'a>(pdf: &'a Pdf, pages: &'a PageRefs) -> Option<Ctx<'a>> {
-    let xref = pdf.xref();
-    let root = xref.get::<Dict<'_>>(xref.root_id())?;
-    Some(Ctx { pdf, root, pages, found: Default::default(), seen: HashSet::new(), count: 0, nodes: Default::default() })
+fn context<'a>(pdf: &'a Pdf, pages: &'a PageRefs, hints: Option<Hints<'a>>) -> Option<Ctx<'a>> {
+    let xref = hints.as_ref().map_or(pdf.xref(), |h| h.xref);
+    let root = lookup!(hints, xref, get::<Dict<'_>>(xref.root_id()))?;
+    Some(Ctx { pdf, xref, root, pages, hints, found: Default::default(), seen: HashSet::new(), count: 0, nodes: Default::default() })
 }
 
 impl Ctx<'_> {
     /// The number of the page whose object is `r`.
     fn page_of(&self, r: ObjRef) -> Option<usize> {
-        *self.found.borrow_mut().entry(r).or_insert_with(|| self.pages.find(self.pdf, r))
+        *self.found.borrow_mut().entry(r).or_insert_with(|| match &self.hints {
+            // Never start the full page walk or count this work towards one.
+            Some(_) => page_index(self.pdf, r, &mut 0, Some(self)),
+            None => self.pages.find(self.pdf, r),
+        })
     }
 }
 
 pub(crate) fn read(pdf: &Pdf, pages: &PageRefs) -> Vec<OutlineItem> {
     // An outline names pages all over the document.
     pages.all(pdf);
-    let Some(mut ctx) = context(pdf, pages) else { return Vec::new() };
+    let Some(mut ctx) = context(pdf, pages, None) else { return Vec::new() };
     let Some(outlines) = ctx.root.get::<Dict<'_>>(b"Outlines") else { return Vec::new() };
     children(&mut ctx, &outlines, 0)
+}
+
+pub(crate) fn hints(pdf: &Pdf, pages: &PageRefs, cancel: &crate::CancelToken) -> Vec<OutlineItem> {
+    // Even a single short title can live in a large compressed object stream.
+    pdf.xref().with_outline_hints(|xref| {
+        let hints = Hints {
+            xref,
+            cancel,
+            left: std::cell::Cell::new(4 * 1024 * 1024),
+            title_bytes: 1024 * 1024,
+            titles: HashMap::new(),
+        };
+        let Some(mut ctx) = context(pdf, pages, Some(hints)) else { return Vec::new() };
+        let Some(outlines) = lookup!(ctx.hints, ctx.root, get::<Dict<'_>>(b"Outlines")) else { return Vec::new() };
+        let items = children(&mut ctx, &outlines, 0);
+        // A partial tree might mistake its first section for the document title.
+        if ctx.hints.is_some_and(|h| h.left.get() == 0) { Vec::new() } else { items }
+    }).unwrap_or_default()
 }
 
 /// Whether page `page` has annotations other than links, form fields and popups.
@@ -206,7 +300,7 @@ pub(crate) fn form_fields(pdf: &Pdf, page: usize) -> usize {
 pub(crate) fn links(pdf: &Pdf, page: usize, pages: &PageRefs, vis: &OcgVisibility) -> Vec<PageLink> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
-    let Some(ctx) = context(pdf, pages) else { return Vec::new() };
+    let Some(ctx) = context(pdf, pages, None) else { return Vec::new() };
     let tr = p.initial_transform(true).to_kurbo();
     let mut out = Vec::new();
     for a in annots.iter::<Dict<'_>>().take(MAX_ITEMS) {
@@ -227,7 +321,7 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: &PageRefs, vis: &OcgVisibilit
         let own = decoded.first().cloned();
         let mut next = if decoded.len() > 1 { decoded[1..].to_vec() } else { Vec::new() };
         // A 3D view, navigation action, media action, /Dest, or fallback /Next target.
-        let target = match (go_to_3d_view(&ctx, &a), own, media, destination(&ctx, &a)) {
+        let target = match (go_to_3d_view(&ctx, &a), own, media, destination(&ctx, &a, action.as_ref())) {
             (Some(view), _, _, _) => view,
             (None, Some(target), _, _) => target,
             (None, None, Some(action), _) => LinkTarget::Media(Box::new(action)),
@@ -251,7 +345,7 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: &PageRefs, vis: &OcgVisibilit
 pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: &PageRefs, vis: &OcgVisibility) -> Vec<LinkTarget> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
-    let Some(ctx) = context(pdf, pages) else { return Vec::new() };
+    let Some(ctx) = context(pdf, pages, None) else { return Vec::new() };
     for a in annots.iter::<Dict<'_>>().take(MAX_ITEMS) {
         if a.obj_id().map(|id| id.obj_number) != Some(annot_obj) {
             continue;
@@ -280,7 +374,7 @@ pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: &Pag
 /// A named destination in this document (`/Names /Dests`, then the catalog's `/Dests`) as a page
 /// and the top in page space.
 pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: &PageRefs) -> Option<(usize, Option<f32>)> {
-    let ctx = context(pdf, pages)?;
+    let ctx = context(pdf, pages, None)?;
     let dest = named(&ctx, name.as_bytes())?;
     let (page, top) = resolve(&ctx, dest, 0)?;
     page.map(|page| (page, top))
@@ -628,9 +722,9 @@ fn go_to_3d_view_action(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> 
 /// Resolve an outline link (`/First` or `/Next`) through the xref with a fresh context so a long
 /// sibling list doesn't chain every prior sibling into hayro-syntax's `parent_chain` (and trip its
 /// resolution depth cap); cycles are guarded by the caller's `seen` set.
-fn outline_step<'a>(pdf: &'a Pdf, d: &Dict<'a>, key: &[u8]) -> Option<Dict<'a>> {
+fn outline_step<'a>(ctx: &Ctx<'a>, d: &Dict<'a>, key: &[u8]) -> Option<Dict<'a>> {
     match d.get_raw::<Dict<'a>>(key)? {
-        MaybeRef::Ref(r) => pdf.xref().get::<Dict<'a>>(r.into()),
+        MaybeRef::Ref(r) => lookup!(ctx.hints, ctx.xref, get::<Dict<'a>>(r.into())),
         MaybeRef::NotRef(d) => Some(d),
     }
 }
@@ -640,7 +734,7 @@ fn children<'a>(ctx: &mut Ctx<'a>, parent: &Dict<'a>, depth: usize) -> Vec<Outli
     if depth > 64 {
         return out;
     }
-    let mut next = outline_step(ctx.pdf, parent, b"First");
+    let mut next = outline_step(ctx, parent, b"First");
     while let Some(item) = next {
         if let Some(id) = item.obj_id()
             && !ctx.seen.insert(id.into()) {
@@ -650,30 +744,56 @@ fn children<'a>(ctx: &mut Ctx<'a>, parent: &Dict<'a>, depth: usize) -> Vec<Outli
         if ctx.count > MAX_ITEMS {
             break;
         }
-        let title = item.get::<PdfString<'_>>(b"Title").map(|s| decode_text_string(s.as_bytes())).unwrap_or_default();
-        let action = item.get::<Dict<'_>>(b"A");
-        // The item's own action when it isn't a destination (a SetOCGState); its destination,
-        // else a GoTo its action's `/Next` chain still has.
-        let own = action.as_ref().filter(|a| a.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "SetOCGState")).and_then(|a| action_target(ctx, a));
-        let (page, top) = destination(ctx, &item).or_else(|| action.as_ref().and_then(|a| next_goto(ctx, a, 0))).unwrap_or((None, None));
-        let kids = children(ctx, &item, depth + 1);
-        let open = item.get::<i64>(b"Count").is_some_and(|n| n > 0);
-        out.push(OutlineItem { title, page, top, open, action: own, children: kids });
-        next = outline_step(ctx.pdf, &item, b"Next");
+        let mut entry = OutlineItem::default();
+        if let Some(h) = &mut ctx.hints {
+            if !h.visit() {
+                break;
+            }
+            if let Some(title) = h.title(&item) {
+                entry.title = decode_text_string(title.as_bytes());
+                // A layer action can chain to a GoTo. Never fetch the layer list.
+                entry.page = hint_destination(ctx, &item).and_then(|(page, _)| page);
+            }
+        } else {
+            entry.title = item.get::<PdfString<'_>>(b"Title").map(|s| decode_text_string(s.as_bytes())).unwrap_or_default();
+            let action = item.get::<Dict<'_>>(b"A");
+            entry.action = action.as_ref().filter(|a| a.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "SetOCGState")).and_then(|a| action_target(ctx, a));
+            (entry.page, entry.top) = destination(ctx, &item, action.as_ref()).or_else(|| next_goto(ctx, action.as_ref()?, 0)).unwrap_or_default();
+            entry.open = item.get::<i64>(b"Count").is_some_and(|n| n > 0);
+        }
+        entry.children = children(ctx, &item, depth + 1);
+        out.push(entry);
+        next = outline_step(ctx, &item, b"Next");
     }
     out
 }
 
-fn destination(ctx: &Ctx<'_>, item: &Dict<'_>) -> Option<(Option<usize>, Option<f32>)> {
+fn destination(ctx: &Ctx<'_>, item: &Dict<'_>, action: Option<&Dict<'_>>) -> Option<(Option<usize>, Option<f32>)> {
     if let Some(d) = item.get::<Object<'_>>(b"Dest") {
         return resolve(ctx, d, 0);
     }
-    let action = item.get::<Dict<'_>>(b"A")?;
-    let kind = action.get::<Name<'_>>(b"S")?;
+    goto(ctx, action?)
+}
+
+fn hint_destination(ctx: &Ctx<'_>, item: &Dict<'_>) -> Option<(Option<usize>, Option<f32>)> {
+    let dest = lookup!(ctx.hints, item, get::<Object<'_>>(b"Dest"));
+    let direct = dest.is_some();
+    if let Some(found) = dest.and_then(|d| resolve(ctx, d, 0)) {
+        return Some(found);
+    }
+    let action = lookup!(ctx.hints, item, get::<Dict<'_>>(b"A"))?;
+    if !direct && let Some(found) = goto(ctx, &action) {
+        return Some(found);
+    }
+    next_goto(ctx, &action, 0)
+}
+
+fn goto(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<(Option<usize>, Option<f32>)> {
+    let kind = lookup!(ctx.hints, action, get::<Name<'_>>(b"S"))?;
     if kind.as_str() != "GoTo" {
         return None;
     }
-    resolve(ctx, action.get::<Object<'_>>(b"D")?, 0)
+    resolve(ctx, lookup!(ctx.hints, action, get::<Object<'_>>(b"D"))?, 0)
 }
 
 /// The first `GoTo` in an action's `/Next` chain: a `SetOCGState` item that also moves the view
@@ -682,23 +802,22 @@ fn next_goto(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize) -> Option<(Option<u
     if depth >= 16 {
         return None;
     }
-    let mut chain: Vec<Dict<'_>> = Vec::new();
+    let follow = |next: Dict<'_>| goto(ctx, &next).or_else(|| next_goto(ctx, &next, depth + 1));
+    if let Some(h) = &ctx.hints {
+        if !h.visit() {
+            return None;
+        }
+        let next = action.get::<RawObject<'_>>(b"Next").filter(|v| h.spend(v.encoded_len()))?;
+        if let Some(dict) = next.parse::<Dict<'_>>() {
+            return follow(dict);
+        }
+        let mut nodes = next.parse::<Array<'_>>()?.flex_iter();
+        return std::iter::from_fn(|| lookup!(ctx.hints, nodes, next::<Dict<'_>>())).find_map(follow);
+    }
     if let Some(next) = action.get::<Dict<'_>>(b"Next") {
-        chain.push(next);
-    } else if let Some(nodes) = action.get::<Array<'_>>(b"Next") {
-        chain.extend(nodes.iter::<Dict<'_>>());
+        return follow(next);
     }
-    for next in chain {
-        if next.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "GoTo")
-            && let Some(found) = next.get::<Object<'_>>(b"D").and_then(|d| resolve(ctx, d, 0))
-        {
-            return Some(found);
-        }
-        if let Some(found) = next_goto(ctx, &next, depth + 1) {
-            return Some(found);
-        }
-    }
-    None
+    action.get::<Array<'_>>(b"Next")?.iter::<Dict<'_>>().find_map(follow)
 }
 
 fn resolve(ctx: &Ctx<'_>, dest: Object<'_>, depth: u8) -> Option<(Option<usize>, Option<f32>)> {
@@ -707,7 +826,7 @@ fn resolve(ctx: &Ctx<'_>, dest: Object<'_>, depth: u8) -> Option<(Option<usize>,
     }
     match dest {
         Object::Array(a) => Some(explicit(ctx, &a)),
-        Object::Dict(d) => resolve(ctx, d.get::<Object<'_>>(b"D")?, depth + 1),
+        Object::Dict(d) => resolve(ctx, lookup!(ctx.hints, d, get::<Object<'_>>(b"D"))?, depth + 1),
         Object::Name(n) => resolve(ctx, named(ctx, n.as_ref())?, depth + 1),
         Object::String(s) => resolve(ctx, named(ctx, s.as_bytes())?, depth + 1),
         _ => None,
@@ -722,6 +841,9 @@ fn explicit(ctx: &Ctx<'_>, a: &Array<'_>) -> (Option<usize>, Option<f32>) {
         _ => None,
     };
     let page = page.filter(|p| *p < ctx.pdf.pages().len().max(1));
+    if ctx.hints.is_some() {
+        return (page, None);
+    }
     let mut flex = a.flex_iter();
     let _ = flex.next::<Object<'_>>();
     let kind = flex.next::<Name<'_>>();
@@ -754,13 +876,14 @@ fn explicit(ctx: &Ctx<'_>, a: &Array<'_>) -> (Option<usize>, Option<f32>) {
 }
 
 fn named<'a>(ctx: &Ctx<'a>, name: &[u8]) -> Option<Object<'a>> {
-    if let Some(names) = ctx.root.get::<Dict<'_>>(b"Names")
-        && let Some(tree) = names.get::<Dict<'_>>(b"Dests")
+    if let Some(names) = lookup!(ctx.hints, ctx.root, get::<Dict<'_>>(b"Names"))
+        && let Some(tree) = lookup!(ctx.hints, names, get::<Dict<'_>>(b"Dests"))
         && let Some(found) = name_tree(ctx, &tree, names.get_ref(b"Dests"), name, 0)
     {
         return Some(found);
     }
-    ctx.root.get::<Dict<'_>>(b"Dests")?.get::<Object<'_>>(name)
+    let dests = lookup!(ctx.hints, ctx.root, get::<Dict<'_>>(b"Dests"))?;
+    lookup!(ctx.hints, dests, get::<Object<'_>>(name))
 }
 
 /// A name tree's node as one pass reads it (`Ctx::nodes`): a leaf's names, or its kids with
@@ -777,25 +900,26 @@ fn node<'a>(ctx: &Ctx<'a>, dict: &Dict<'a>, id: Option<ObjRef>) -> std::rc::Rc<N
     if let Some(n) = id.and_then(|id| ctx.nodes.borrow().get(&id).cloned()) {
         return n;
     }
-    let n = std::rc::Rc::new(if let Some(names) = dict.get::<Array<'_>>(b"Names") {
+    let n = std::rc::Rc::new(if let Some(names) = lookup!(ctx.hints, dict, get::<Array<'_>>(b"Names")) {
         let mut it = names.flex_iter();
         let mut out = Vec::new();
-        while let (Some(k), Some(v)) = (it.next::<PdfString<'_>>(), it.next::<Object<'_>>()) {
+        while let (Some(k), Some(v)) = (lookup!(ctx.hints, it, next::<PdfString<'_>>()), lookup!(ctx.hints, it, next::<Object<'_>>())) {
             out.push((k.as_bytes().to_vec(), v));
         }
         Node::Leaf(out)
     } else {
-        let kids = dict.get::<Array<'_>>(b"Kids").map(|kids| {
+        let kids = lookup!(ctx.hints, dict, get::<Array<'_>>(b"Kids")).map(|kids| {
             kids.raw_iter()
+                .take_while(|_| ctx.hints.as_ref().is_none_or(|h| h.visit()))
                 .filter_map(|k| {
                     let (kid, id) = match k {
-                        MaybeRef::Ref(r) => (ctx.pdf.xref().get::<Dict<'a>>(r.into())?, Some(r)),
+                        MaybeRef::Ref(r) => (lookup!(ctx.hints, ctx.xref, get::<Dict<'a>>(r.into()))?, Some(r)),
                         MaybeRef::NotRef(Object::Dict(d)) => (d, None),
                         _ => return None,
                     };
-                    let limits = kid.get::<Array<'_>>(b"Limits").and_then(|l| {
+                    let limits = lookup!(ctx.hints, kid, get::<Array<'_>>(b"Limits")).and_then(|l| {
                         let mut l = l.flex_iter();
-                        Some((l.next::<PdfString<'_>>()?.as_bytes().to_vec(), l.next::<PdfString<'_>>()?.as_bytes().to_vec()))
+                        Some((lookup!(ctx.hints, l, next::<PdfString<'_>>())?.as_bytes().to_vec(), lookup!(ctx.hints, l, next::<PdfString<'_>>())?.as_bytes().to_vec()))
                     });
                     Some((limits, kid, id))
                 })
@@ -813,7 +937,7 @@ fn node<'a>(ctx: &Ctx<'a>, dict: &Dict<'a>, id: Option<ObjRef>) -> std::rc::Rc<N
 /// limits are in order): an index page of the PDF reference resolves 420 named destinations,
 /// which reading the tree again for each made 22 ms. A tree out of order is searched in full.
 fn name_tree<'a>(ctx: &Ctx<'a>, dict: &Dict<'a>, id: Option<ObjRef>, key: &[u8], depth: u8) -> Option<Object<'a>> {
-    if depth > 32 {
+    if depth > 32 || ctx.hints.as_ref().is_some_and(|h| !h.visit()) {
         return None;
     }
     match &*node(ctx, dict, id) {

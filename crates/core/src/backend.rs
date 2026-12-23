@@ -251,6 +251,12 @@ pub trait Backend: Send + Sync {
         Vec::new()
     }
     fn outline(&self) -> Vec<OutlineItem>;
+    /// Optional bookmark hints for heading detection. Only title, page and
+    /// children are used. Opt in only with a bounded, cancellable reader.
+    /// Falling back to `outline` would load every title and action on export.
+    fn outline_hints(&self, _cancel: &CancelToken) -> Vec<OutlineItem> {
+        Vec::new()
+    }
     /// The page's `/Trans` and `/Dur`, read from its own dictionary (neither is inheritable).
     /// An engine that doesn't say has neither.
     fn page_presentation(&self, _page: usize) -> crate::transition::PagePresentation {

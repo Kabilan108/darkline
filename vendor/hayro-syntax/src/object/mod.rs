@@ -41,6 +41,42 @@ pub(crate) trait ObjectRefLike<'a>: Sized {
     fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self>;
 }
 
+/// Patched: a borrowed value for checking size before unescaping or decrypting
+/// strings. Only for non-stream values. Use XRef::with_outline_hints to
+/// bound the containing object stream as well.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct RawObject<'a>(&'a [u8], ReaderContext<'a>);
+
+impl<'a> RawObject<'a> {
+    /// Size in bytes, including delimiters.
+    pub fn encoded_len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Read the value in its original context.
+    pub fn parse<T: Readable<'a>>(&self) -> Option<T> {
+        Reader::new(self.0).read_with_context(&self.1)
+    }
+}
+
+impl<'a> Readable<'a> for RawObject<'a> {
+    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+        Some(Self(r.skip::<Object<'_>>(ctx.in_content_stream())?, ctx.clone()))
+    }
+}
+
+impl<'a> TryFrom<Object<'a>> for RawObject<'a> {
+    type Error = ();
+
+    fn try_from(_: Object<'a>) -> Result<Self, Self::Error> {
+        // An already parsed object no longer has its original encoding.
+        Err(())
+    }
+}
+
+impl<'a> ObjectLike<'a> for RawObject<'a> {}
+
 /// A primitive PDF object.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Object<'a> {

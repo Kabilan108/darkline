@@ -109,6 +109,8 @@ impl PdfData {
 // PDF objects that actually stem from different data sources.
 pub(crate) struct Data {
     data: PdfData,
+    /// Set only in a temporary outline cache. Any refused stream invalidates the pass.
+    pub(crate) hint_failed: Option<core::sync::atomic::AtomicBool>,
     // 32 segments are more than enough as we can't have more objects than this.
     object_streams: SegmentList<ObjectStream, 32>,
     map: Mutex<FxHashMap<ObjectIdentifier, usize>>,
@@ -125,6 +127,7 @@ impl Data {
     pub(crate) fn new(data: PdfData) -> Self {
         Self {
             data,
+            hint_failed: None,
             object_streams: SegmentList::new(),
             map: Mutex::new(FxHashMap::default()),
         }
@@ -146,8 +149,15 @@ impl Data {
         }
 
         // Decoding may resolve other objects, so do it without holding the cache lock.
-        let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
-        let object_stream = ObjectStream::new(&stream)?;
+        let object_stream = if self.hint_failed.is_some() {
+            if self.map.get().len() >= 16 {
+                return None;
+            }
+            ctx.xref().hint_stream(id)?
+        } else {
+            let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
+            ObjectStream::new(&stream)?
+        };
 
         let mut locked = self.map.get();
         if let Some(&idx) = locked.get(&id) {
