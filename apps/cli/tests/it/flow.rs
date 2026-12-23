@@ -195,6 +195,14 @@ fn prose_columns_between_rules(d: &Path) {
 }
 
 #[test]
+fn markdown_keeps_raised_digits_apart_from_the_number() {
+    let d = tmp("raised-digits");
+    let f = one_page(&d, "BT /F1 10 Tf 72 700 Td (Compare 108 with 10) Tj /F1 7 Tf 3 Ts (8) Tj /F1 10 Tf 0 Ts ( and C = 1) Tj /F1 7 Tf 3 Ts (111,112) Tj /F1 10 Tf 0 Ts (.) Tj ET\n");
+    let out = ok(&["export", "--to", "md", s(&f), "-o", "-"]);
+    assert!(out.contains("Compare 108 with 10<sup>8</sup> and C = 1<sup>111,112</sup>."), "{out}");
+}
+
+#[test]
 fn footnotes_link_their_marks_and_follow_the_text() {
     run("notes", &[
         ("49af53fd", "marks set together link each its own note", marks_set_together),
