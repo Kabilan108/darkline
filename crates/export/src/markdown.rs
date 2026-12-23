@@ -3,6 +3,102 @@
 use crate::model::{Block, Link, Span};
 use crate::Options;
 use reader_core::DocInfo;
+#[cfg(feature = "files")]
+use crate::{ImageWriter, doc, files::DrawingPage};
+#[cfg(feature = "files")]
+use reader_core::{CancelToken, Document, Error, Result};
+
+#[cfg(feature = "files")]
+fn figure_caption(spans: &[Span]) -> Option<String> {
+    if !spans.first()?.text.trim_start().starts_with('F') {
+        return None;
+    }
+    let text: String = spans.iter().flat_map(|s| s.text.chars()).take(81).collect();
+    let numbered = text.split_whitespace().take(2).any(|w| w.contains(|c: char| c.is_ascii_digit()));
+    if !numbered || !doc::caption(&text) {
+        return None;
+    }
+    // Captions sometimes run into a body paragraph. Prefer a complete first
+    // sentence for the description, after the figure number.
+    if let Some((i, _)) = text.match_indices(". ").find(|&(i, _)| {
+        text[..i].split_whitespace().skip(2).last().is_some_and(|w| w.chars().count() > 2) && text[i + 2..].starts_with(char::is_uppercase)
+    }) {
+        return Some(text[..=i].to_string());
+    }
+    Some(if text.chars().count() > 80 { format!("{}…", text.chars().take(79).collect::<String>().trim_end()) } else { text })
+}
+
+/// Add saved drawings to the finished flow. A diagram's labels can look like a table, and
+/// a table can include prose from the next column. Never remove either to make room for it.
+#[cfg(feature = "files")]
+pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collections::HashMap<usize, Box<DrawingPage>>, writer: &dyn ImageWriter, images: &mut Vec<String>, threads: usize, cancel: &CancelToken) -> Result<Vec<Block>> {
+    const MAX_CAPTIONS: usize = 12;
+    let doc::Built { blocks, sources, .. } = built;
+    let mut pages = blocks.iter().enumerate().filter_map(|(i, b)| match b {
+        Block::Page { page, .. } => Some((i, *page)),
+        _ => None,
+    }).peekable();
+    let mut jobs = Vec::new();
+    while let Some((start, page)) = pages.next() {
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        let Some(layout) = layouts.get(&page) else { continue };
+        let range = start + 1..pages.peek().map_or(blocks.len(), |&(i, _)| i);
+        // A list of figures or index can have dozens of references on a page.
+        let (captions, at): (Vec<_>, Vec<_>) = range.clone().filter_map(|i| {
+            let (Block::Caption(t) | Block::Para(t)) = &blocks[i] else { return None };
+            let line = sources[i].lines.first().filter(|l| l.page == page)?;
+            Some((line.rect, (i, figure_caption(t)?)))
+        }).take(MAX_CAPTIONS + 1).unzip();
+        // A linked raster directly above each caption already accounts for the page.
+        if captions.is_empty() || captions.len() > MAX_CAPTIONS || captions.iter().zip(&at).all(|(&cap, &(i, _))| {
+            matches!(blocks[i - 1], Block::Figure { path: Some(_), .. })
+                && sources[i - 1].region.is_some_and(|(p, r)| p == page && layout.above(r, cap))
+        }) {
+            continue;
+        }
+        jobs.push((range, layout, captions, at));
+    }
+    // A 2048-square crop alone can need 16 MiB before encoding. Bound concurrent
+    // renderers independently of the number of cores used to read the text.
+    let results = crate::on_pages(jobs.len(), crate::page_threads(threads).min(3), cancel, |i| {
+        let (_, layout, captions, _) = &jobs[i];
+        writer.page_drawings(doc, layout, captions, cancel)
+    })?;
+    let mut insert = std::collections::HashMap::new();
+    let mut covered = std::collections::HashSet::new();
+    for (n, result) in results {
+        let (range, layout, _, at) = &jobs[n];
+        for (k, rect, path) in result? {
+            let Some((i, alt)) = at.get(k) else { continue };
+            let std::collections::hash_map::Entry::Vacant(slot) = insert.entry(*i) else { continue };
+            images.push(path.clone());
+            slot.insert(Block::Figure { path: Some(path), alt: alt.clone() });
+            // The flow may already have recognised part of the drawing by its axes.
+            for j in range.clone() {
+                if matches!(blocks[j], Block::Figure { path: None, .. }) && let Some((p, r)) = sources[j].region
+                    && p == layout.page && r.intersect(&rect).area() > 0.5 * r.area() {
+                    covered.insert(j);
+                }
+            }
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    if insert.is_empty() {
+        return Ok(blocks);
+    }
+    let mut out = Vec::with_capacity(blocks.len() + insert.len());
+    for (i, b) in blocks.into_iter().enumerate() {
+        out.extend(insert.remove(&i));
+        if !covered.contains(&i) {
+            out.push(b);
+        }
+    }
+    Ok(out)
+}
 
 /// Characters that would be read as Markdown inside running text.
 fn escape(s: &str) -> String {
@@ -12,6 +108,23 @@ fn escape(s: &str) -> String {
             out.push('\\');
         }
         out.push(c);
+    }
+    out
+}
+
+// The report keeps the file name. In Markdown the same name can end the image
+// link, or turn part of it into a query or a fragment.
+fn image_path(path: &str) -> String {
+    if path.contains("://") || path.starts_with("data:") {
+        return path.replace(' ', "%20");
+    }
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '\\' if cfg!(windows) => out.push('/'),
+            ' ' | '(' | ')' | '#' | '?' | '%' | '<' | '>' | '\\' | '&' | '\0'..='\x1f' => out.push_str(&format!("%{:02X}", c as u8)),
+            _ => out.push(c),
+        }
     }
     out
 }
@@ -199,7 +312,7 @@ pub(crate) fn write(blocks: &[Block], opts: &Options, info: &DocInfo) -> String 
                 }
                 s.trim_end().to_string()
             }
-            Block::Figure { path: Some(p), alt } => format!("![{}]({})", escape(alt), p.replace(' ', "%20")),
+            Block::Figure { path: Some(p), alt } => format!("![{}]({})", escape(alt), image_path(p)),
             Block::Figure { path: None, .. } => continue,
             Block::Footnote { n, mark, text, referenced } => {
                 if *referenced {

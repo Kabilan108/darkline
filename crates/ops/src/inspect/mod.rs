@@ -22,7 +22,7 @@ pub use models::{error_code, Activation, ModelMeta, ModelReport, SceneStats, Uni
 pub use files::Attachment;
 pub use media::{MAX_MEDIA, MediaClip, MediaItem, MediaReport, MoviePlay, PlayParams, SoundInfo};
 pub use forms::{Field, Form, Widget};
-pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImageHit, PageImages, PixelData, hit_in};
+pub use images::{DrawingBounds, DrawingPath, ExtractMode, ImageInfo, ImagePlacement, PageImageHit, PageImages, PixelData, hit_in};
 pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
 pub use color::{AnnotTypeCount, ColorInventory, ColorSpaceEntry};
 pub use resources::{FontInfo, Layer, LayerConfig, LayerOrderNode};

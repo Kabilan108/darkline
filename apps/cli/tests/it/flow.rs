@@ -306,6 +306,37 @@ fn text_painted_over(d: &Path) {
     assert!(md.contains("Check for updates") && md.contains("Struck through text stays in."), "{md}");
 }
 
+#[test]
+fn markdown_saves_a_drawn_figure_beside_its_caption() {
+    let d = tmp("drawn-figure");
+    let doc = one_page(&d, "1 0 0 RG 2 w 90 600 m 130 670 l 170 610 l S
+        170 610 m 210 690 l 250 620 l S 250 620 m 280 655 l 290 640 l S
+        BT /F1 10 Tf 90 580 Td (Figure 1: A red trace.) Tj ET
+        BT /F1 11 Tf 320 660 Td (The neighboring column must stay in the text.) Tj ET
+        BT /F1 10 Tf 90 560 Td (The next comparison shows both conditions side by side.) Tj ET
+        90 440 m 120 538 l 145 460 l S 145 460 m 170 530 l 200 475 l S
+        0 0 1 RG 350 440 m 380 538 l 405 460 l S 405 460 m 430 530 l 460 475 l S
+        BT /F1 10 Tf 90 420 Td (Figure 2: Two traces.) Tj ET");
+    let md = d.join("out.md");
+    let report = json(&["export", "--to", "md", s(&doc), "-o", s(&md)]);
+    let text = std::fs::read_to_string(md).unwrap();
+    let mut stripped = text.clone();
+    for (i, caption) in ["Figure 1: A red trace.", "Figure 2: Two traces."].iter().enumerate() {
+        let path = report["images"][i].as_str().unwrap();
+        let png = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(d.join(path)).unwrap()));
+        let mut reader = png.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut buf).unwrap();
+        let has = |rgb: &[u8]| buf.chunks_exact(frame.color_type.samples()).any(|p| p.starts_with(rgb));
+        assert!(has(&[255, 0, 0]));
+        assert_eq!(has(&[0, 0, 255]), i == 1);
+        assert!(text.contains(&format!("]({path})\n\n{caption}")), "{text}");
+        stripped = stripped.replace(&format!("![{caption}]({path})\n\n"), "");
+    }
+    assert_eq!(stripped, ok(&["export", "--to", "md", s(&doc), "--images", "none"]));
+    assert!(text.contains("The neighboring column must stay in the text."));
+}
+
 fn turned_pages(d: &Path) {
     let mut c = String::from("BT /F2 18 Tf 72 740 Td (A Turned Page) Tj ET\n");
     for k in 0..12 {

@@ -77,6 +77,8 @@ pub(crate) struct PageDraft {
     pub fields: usize,
     /// How it was turned to read upright (its boxes are the turned page's).
     pub turn: Turn,
+    #[cfg(feature = "files")]
+    pub drawing: Option<Box<crate::files::DrawingPage>>,
     /// Deterministic heuristic scan-step count accumulated across table/figure/line/block passes.
     pub scan_ops: usize,
 }
@@ -669,7 +671,7 @@ impl Turn {
         Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
     }
 
-    fn rect(&self, r: Rect) -> Rect {
+    pub(crate) fn rect(&self, r: Rect) -> Rect {
         if self.on() { Self::map(r, |p| self.point(p)) } else { r }
     }
 
@@ -1322,5 +1324,17 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         }
     }
     let fields = doc.form_fields(page);
-    Ok(PageDraft { page, size, items, source: tp.source, heading_lines, tagged, chars, unmapped, left, fields, turn, scan_ops })
+    #[cfg(feature = "files")]
+    let drawing = if how.images.is_some() && content.paths >= 3 && items.iter().any(|it| {
+        matches!(it, Item::Lines(ls) if ls.iter().any(|l| l.text.trim_start().starts_with('F')))
+    }) {
+        crate::files::DrawingPage::read(page, &tp, turn)
+    } else {
+        None
+    };
+    Ok(PageDraft {
+        page, size, items, source: tp.source, heading_lines, tagged, chars, unmapped, left, fields, turn, scan_ops,
+        #[cfg(feature = "files")]
+        drawing,
+    })
 }

@@ -129,6 +129,13 @@ pub trait ImageWriter: Sync {
     /// Save the images page `page` (0-based) draws; each one's box in page space and its path
     /// as the output should refer to it.
     fn page_images(&self, page: usize) -> Vec<(Rect, String)>;
+
+    /// Save drawings above figure captions (first line boxes, in page space). Each result
+    /// gives the caption's index in `captions`, the drawing's box and the saved image's path.
+    #[cfg(feature = "files")]
+    fn page_drawings(&self, _doc: &Document, _page: &files::DrawingPage, _captions: &[Rect], _cancel: &CancelToken) -> Result<Vec<(usize, Rect, String)>> {
+        Ok(Vec::new())
+    }
 }
 
 /// One table found.
@@ -186,26 +193,24 @@ pub struct Report {
     pub ms: f64,
 }
 
-/// Every page of `pages` read with styles, in parallel, in order.
-fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops::Range<usize>>]>, how: &page::Read<'_>, threads: usize, cancel: &CancelToken) -> Result<(Vec<page::PageDraft>, Vec<usize>)> {
-    let threads = if threads == 0 { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) } else { threads }.min(pages.len().max(1));
+fn page_threads(threads: usize) -> usize {
+    if threads == 0 { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) } else { threads }
+}
+
+/// Workers take the next available page. Return results in request order.
+fn on_pages<T: Send>(count: usize, threads: usize, cancel: &CancelToken, read: impl Fn(usize) -> Result<T> + Sync) -> Result<Vec<(usize, Result<T>)>> {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<(usize, Result<page::PageDraft>)> = reader_core::par::scope(|sc| {
-        let workers: Vec<_> = (0..threads)
+    let mut results: Vec<_> = reader_core::par::scope(|sc| {
+        let workers: Vec<_> = (0..threads.min(count))
             .map(|_| {
                 sc.spawn(|| {
                     let mut mine = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= pages.len() || cancel.is_cancelled() {
+                        if i >= count || cancel.is_cancelled() {
                             break;
                         }
-                        let range = ranges.and_then(|r| r[i].clone());
-                        // A page that breaks the pipeline is reported, not lost with the others
-                        // this thread read.
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, pages[i], range, how, cancel)))
-                            .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", pages[i] + 1))));
-                        mine.push((i, r));
+                        mine.push((i, read(i)));
                     }
                     mine
                 })
@@ -216,8 +221,18 @@ fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops:
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
-    let mut results = results;
     results.sort_by_key(|(i, _)| *i);
+    Ok(results)
+}
+
+/// Every page of `pages` read with styles, in parallel, in order.
+fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops::Range<usize>>]>, how: &page::Read<'_>, threads: usize, cancel: &CancelToken) -> Result<(Vec<page::PageDraft>, Vec<usize>)> {
+    let results = on_pages(pages.len(), page_threads(threads), cancel, |i| {
+        let range = ranges.and_then(|r| r[i].clone());
+        // A page that breaks the pipeline is reported, not lost with the others this thread read.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, pages[i], range, how, cancel)))
+            .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", pages[i] + 1))))
+    })?;
     // The pages that couldn't be read (1-based) beside the others.
     let (mut drafts, mut failed) = (Vec::with_capacity(results.len()), Vec::new());
     for (i, r) in results {
@@ -237,9 +252,15 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
     // The flow's blocks, as reading mode, Word and Excel have them: one reading of a document's
     // headings, lists and tables for every format.
     let pass = Pass::sample(doc, cancel)?;
-    let (drafts, failed) = flow_drafts(doc, pages, &pass, opts.tables, images, opts.threads, cancel)?;
+    let (mut drafts, failed) = flow_drafts(doc, pages, &pass, opts.tables, images, opts.threads, cancel)?;
     let mut report = Report { pages: pages.iter().map(|p| p + 1).collect(), failed_pages: failed, ..Default::default() };
-    for d in &drafts {
+    #[cfg(feature = "files")]
+    let mut layouts = HashMap::new();
+    for d in &mut drafts {
+        #[cfg(feature = "files")]
+        if let Some(layout) = d.drawing.take() {
+            layouts.insert(d.page, layout);
+        }
         if d.source != reader_core::TextSource::Pdf {
             report.ocr_pages.push(d.page + 1);
         }
@@ -265,9 +286,17 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
         HeadingSource::None => "none".into(),
     });
     report.furniture_lines = built.counts.furniture;
-    count(&built.blocks, &mut report.blocks);
+    #[cfg(feature = "files")]
+    let blocks = if opts.format == Format::Markdown && let Some(writer) = images && !layouts.is_empty() {
+        markdown::drawings(doc, built, &layouts, writer, &mut report.images, opts.threads, cancel)?
+    } else {
+        built.blocks
+    };
+    #[cfg(not(feature = "files"))]
+    let blocks = built.blocks;
+    count(&blocks, &mut report.blocks);
     report.ms = t0.elapsed().as_secs_f64() * 1000.0;
-    Ok((built.blocks, report))
+    Ok((blocks, report))
 }
 
 fn count(blocks: &[Block], c: &mut BlockCounts) {
