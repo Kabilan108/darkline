@@ -9,13 +9,14 @@ use crate::{ImageWriter, doc, files::DrawingPage};
 use reader_core::{CancelToken, Document, Error, Result};
 
 #[cfg(feature = "files")]
-fn figure_caption(spans: &[Span]) -> Option<String> {
+fn figure_caption(spans: &[Span], allow_pipe: bool) -> Option<String> {
     if !spans.first()?.text.trim_start().starts_with('F') {
         return None;
     }
     let text: String = spans.iter().flat_map(|s| s.text.chars()).take(81).collect();
     let numbered = text.split_whitespace().take(2).any(|w| w.contains(|c: char| c.is_ascii_digit()));
-    if !numbered || !doc::caption(&text) {
+    let pipe = allow_pipe && text.split_once('|').is_some_and(|(lead, _)| doc::caption(lead.trim_end()));
+    if !numbered || !(doc::caption(&text) || pipe) {
         return None;
     }
     // Captions sometimes run into a body paragraph. Prefer a complete first
@@ -31,7 +32,7 @@ fn figure_caption(spans: &[Span]) -> Option<String> {
 /// Add saved drawings to the finished flow. A diagram's labels can look like a table, and
 /// a table can include prose from the next column. Never remove either to make room for it.
 #[cfg(feature = "files")]
-pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collections::HashMap<usize, Box<DrawingPage>>, writer: &dyn ImageWriter, images: &mut Vec<String>, threads: usize, cancel: &CancelToken) -> Result<Vec<Block>> {
+pub(crate) fn drawings(doc: &Document, built: doc::Built, mut layouts: std::collections::HashMap<usize, Box<DrawingPage>>, writer: &dyn ImageWriter, images: &mut Vec<String>, threads: usize, cancel: &CancelToken) -> Result<Vec<Block>> {
     const MAX_CAPTIONS: usize = 12;
     let doc::Built { blocks, sources, .. } = built;
     let mut pages = blocks.iter().enumerate().filter_map(|(i, b)| match b {
@@ -43,19 +44,25 @@ pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collect
         if cancel.is_cancelled() {
             return Err(Error::cancelled());
         }
-        let Some(layout) = layouts.get(&page) else { continue };
+        let Some(mut layout) = layouts.remove(&page) else { continue };
         let range = start + 1..pages.peek().map_or(blocks.len(), |&(i, _)| i);
         // A list of figures or index can have dozens of references on a page.
-        let (mut captions, at): (Vec<_>, Vec<_>) = range.clone().filter_map(|i| {
+        let collect = |allow_pipe| range.clone().filter_map(|i| {
             let (Block::Caption(t) | Block::Para(t)) = &blocks[i] else { return None };
             let line = sources[i].lines.first().filter(|l| l.page == page)?;
-            Some((line.rect, (i, figure_caption(t)?)))
+            Some((line.rect, (i, figure_caption(t, allow_pipe)?)))
         }).take(MAX_CAPTIONS + 1).unzip();
-        // A linked raster directly above each caption already accounts for the page.
-        if captions.len() > MAX_CAPTIONS || captions.iter().zip(&at).all(|(&cap, &(i, _))| {
+        let (mut captions, mut at): (Vec<_>, Vec<_>) = collect(false);
+        // Standalone drawings are eligible only for the original captions
+        // without a saved image. Extra captions can name a labelled raster.
+        layout.overlay_only = captions.is_empty() || captions.iter().zip(&at).all(|(&cap, &(i, _))| {
             matches!(blocks[i - 1], Block::Figure { path: Some(_), .. })
                 && sources[i - 1].region.is_some_and(|(p, r)| p == page && layout.above(r, cap))
-        }) {
+        });
+        if captions.is_empty() && layout.labelled.is_some() {
+            (captions, at) = collect(true);
+        }
+        if captions.len() > MAX_CAPTIONS || layout.overlay_only && !layout.labelled_above(&captions) {
             captions.clear();
         }
         // Put the preview beside the formula, before any explanation that
@@ -83,7 +90,8 @@ pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collect
         let drawings = if captions.is_empty() { Vec::new() } else { writer.page_drawings(doc, layout, captions, cancel)? };
         let mut saved = Vec::new();
         for (index, &(block, rect)) in equations.iter().enumerate() {
-            if !drawings.iter().any(|(_, r, _)| r.intersects(&rect))
+            // A nearby plot can overlap part of a formula and still omit its number.
+            if !drawings.iter().any(|(_, r, _)| r.intersect(&rect) == rect)
                 && let Some(path) = writer.equation_image(doc, layout.page, index, rect, cancel)?
             {
                 saved.push((block, path));

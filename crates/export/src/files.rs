@@ -26,6 +26,8 @@ pub struct ImageFiles<'a> {
     href: String,
     /// Each image saved once, by id, even when drawn on many pages.
     saved: Mutex<HashSet<String>>,
+    /// The bounds pass alone can't identify stencils or collapsed placements.
+    skip_overlays: Mutex<HashSet<usize>>,
     errors: Mutex<Vec<String>>,
 }
 
@@ -35,7 +37,7 @@ impl<'a> ImageFiles<'a> {
         let href = href.into();
         // Stripping the output folder from itself leaves an empty relative path.
         let href = if href.is_empty() { ".".to_string() } else { href };
-        Self { insp, dir: dir.into(), href, saved: Mutex::new(HashSet::new()), errors: Mutex::new(Vec::new()) }
+        Self { insp, dir: dir.into(), href, saved: Mutex::new(HashSet::new()), skip_overlays: Mutex::new(HashSet::new()), errors: Mutex::new(Vec::new()) }
     }
 
     /// Files that couldn't be written.
@@ -76,7 +78,7 @@ fn save_drawing(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl ImageFiles<'_> {
-    fn crop(&self, doc: &Document, page: usize, rect: Rect, name: String, cancel: &CancelToken) -> reader_core::Result<Option<String>> {
+    fn crop(&self, doc: &Document, page: usize, rect: Rect, name: String, overlay: bool, cancel: &CancelToken) -> reader_core::Result<Option<String>> {
         if cancel.is_cancelled() {
             return Err(Error::cancelled());
         }
@@ -97,6 +99,17 @@ impl ImageFiles<'_> {
         };
         if bmp.data.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| r.min(g).min(b) >= 250) {
             return Ok(None);
+        }
+        // An opaque image can paint over the text. A solid rectangle
+        // inside the crop's four-point margin has no visible labels.
+        if overlay {
+            let pad = (4.0 * scale).ceil() as usize + 1;
+            let (w, h) = (bmp.width as usize, bmp.height as usize);
+            let pixels = bmp.data.as_chunks::<4>().0;
+            if w <= 2 * pad || h <= 2 * pad || pixels.chunks_exact(w).skip(pad).take(h - 2 * pad)
+                .all(|row| row[pad..w - pad].iter().all(|px| *px == pixels[pad * w + pad])) {
+                return Ok(None);
+            }
         }
         let dest = self.dir.join(&name);
         let bytes = png(bmp.width, bmp.height, 4, &bmp.data);
@@ -119,15 +132,16 @@ impl ImageFiles<'_> {
 impl ImageWriter for ImageFiles<'_> {
     fn page_drawings(&self, doc: &Document, layout: &DrawingPage, captions: &[Rect], cancel: &CancelToken) -> reader_core::Result<Vec<(usize, Rect, String)>> {
         let page = layout.page;
+        let mixed = layout.labelled_above(captions) && !self.skip_overlays.lock().unwrap().contains(&page);
         let bounds = match self.insp.drawing_bounds(page, cancel) {
-            Ok(bounds) if bounds.paths.iter().any(|p| p.curve_or_diagonal) => bounds,
+            Ok(bounds) if mixed || bounds.paths.iter().any(|p| p.curve_or_diagonal) => bounds,
             Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
             _ => return Ok(Vec::new()),
         };
         let mut saved = Vec::new();
-        for (k, rect) in drawings::find(layout, bounds, captions) {
+        for drawings::Crop { caption: k, rect, overlay } in drawings::find(layout, bounds, captions, mixed) {
             let name = format!("drawing-p{}-{}.png", page + 1, k + 1);
-            if let Some(path) = self.crop(doc, page, rect, name, cancel)? {
+            if let Some(path) = self.crop(doc, page, rect, name, overlay, cancel)? {
                 saved.push((k, rect, path));
             }
         }
@@ -135,13 +149,19 @@ impl ImageWriter for ImageFiles<'_> {
     }
 
     fn equation_image(&self, doc: &Document, page: usize, index: usize, rect: Rect, cancel: &CancelToken) -> reader_core::Result<Option<String>> {
-        self.crop(doc, page, rect, format!("equation-p{}-{}.png", page + 1, index + 1), cancel)
+        self.crop(doc, page, rect, format!("equation-p{}-{}.png", page + 1, index + 1), false, cancel)
     }
 
     fn page_images(&self, page: usize) -> Vec<(Rect, String)> {
         // The page's own images, each read here: whether one is linked mustn't depend on another
         // page having saved it yet. The first page to an image writes its file.
         let Ok(mut r) = self.insp.page_images(page, Some(ExtractMode::Original), &Mutex::new(HashSet::new())) else { return Vec::new() };
+        if r.images.iter().any(|i| i.stencil || i.masked) || r.placements.iter().any(|p| {
+            let [a, b, _, d] = p.quad;
+            (b[0] - a[0]) * (d[1] - a[1]) == (b[1] - a[1]) * (d[0] - a[0])
+        }) {
+            self.skip_overlays.lock().unwrap().insert(page);
+        }
         let big: HashSet<String> = r.images.iter().filter(|i| i.width.max(i.height) >= MIN_PIXELS).map(|i| i.id.clone()).collect();
         let mut links: HashMap<String, String> = HashMap::new();
         for (id, px) in std::mem::take(&mut r.pixels) {
