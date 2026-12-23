@@ -95,6 +95,53 @@ fn text_formats_and_search() {
     assert!(o.status.success());
 }
 
+/// A custom symbol font without a complete Unicode map turned negative measurements positive.
+#[test]
+fn unmapped_minus_in_measurements() {
+    // Synthetic Type 1C font. qA and qB are 600 by 48 bars at y=250 in a 760-unit cell,
+    // with round and square ends. qC..qF are an underscore, a hyphen, two bars and a wedge.
+    let cff = [
+        1, 0, 4, 1, 0, 1, 1, 1, 6, 77, 97, 114, 107, 115,
+        0, 1, 1, 1, 8, 189, 15, 193, 17, 139, 139, 18,
+        0, 6, 1, 1, 3, 5, 7, 9, 11, 13, 113, 65, 113, 66, 113, 67, 113, 68, 113, 69, 113, 70, 0, 0,
+        1, 1, 135, 5, 0, 7, 1, 1, 2, 31, 44, 56, 70, 91, 105, 14,
+        249, 140, 247, 2, 247, 166, 21, 125, 123, 130, 124, 124, 155, 130, 153, 31, 248, 176, 6, 153, 155, 148, 154, 154, 123, 148, 125, 31, 14,
+        249, 140, 219, 247, 118, 21, 248, 236, 187, 252, 236, 6, 14,
+        249, 140, 219, 44, 21, 248, 236, 187, 252, 236, 6, 14,
+        249, 140, 247, 122, 247, 118, 21, 247, 192, 187, 251, 192, 6, 14,
+        249, 140, 219, 247, 118, 21, 248, 236, 155, 252, 236, 6, 155, 4, 248, 236, 155, 252, 236, 6, 14,
+        249, 140, 219, 247, 118, 21, 248, 236, 6, 252, 236, 187, 5, 14,
+    ];
+    // Code 13 (hex) maps the very same outline as 11 to an en dash. Code 18 gives it a wider cell.
+    // The marks below the controls are erased, white on white, black on black, or stroked over.
+    let cmap = b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <13> <2013> endbfchar endcmap";
+    let content = br"BT 40 150 Td /F 12 Tf (Change: ) Tj /S 12 Tf <11> Tj /F 12 Tf (2.5 to ) Tj /S 12 Tf <12> Tj /F 12 Tf (0.4) Tj
+        0 -25 Td (Range: 3) Tj /S 12 Tf <13> Tj /F 12 Tf (6) Tj
+        0 -25 Td (Controls: ) Tj /S 12 Tf <1415161718> Tj 3 Tr <11> Tj 0 Tr
+        /Span << /ActualText (x) >> BDC /Span BMC <11> Tj EMC EMC
+        0 -25 Td <11> Tj 1 g <12> Tj 0 g /F 12 Tf (7) Tj ET
+        1 g 40 74 10 6 re f 0 g 40 50 10 8 re f
+        BT 40 50 Td /S 12 Tf <11> Tj /F 12 Tf (8) Tj
+        0 -25 Td /S 12 Tf 2 Tr 1 G 2 w <12> Tj 0 Tr /F 12 Tf (9) Tj ET";
+    let pdf = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F 4 0 R /S 5 0 R >> >> /Contents 9 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Marks /FirstChar 17 /LastChar 24 /Widths [760 760 760 760 760 760 760 800] /Encoding << /Differences [17 /qA /qB /qA /qC /qD /qE /qF /qA] >> /FontDescriptor 6 0 R /ToUnicode 8 0 R >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /Marks /Flags 4 /FontBBox [0 -100 760 300] /ItalicAngle 0 /Ascent 300 /Descent -100 /CapHeight 300 /StemV 48 /FontFile3 7 0 R >>".to_vec(),
+        stream_obj("/Subtype /Type1C", &cff),
+        stream_obj("", cmap),
+        stream_obj("", content),
+    ]);
+    let file = tmp("minus").join("signs.pdf");
+    std::fs::write(&file, pdf).unwrap();
+    for out in [text_of(s(&file)), ok(&["export", "--to", "md", s(&file)])] {
+        assert!(out.contains("−2.5 to −0.4") && out.contains("3–6") && out.contains('7'), "{out}");
+        assert_eq!(out.matches('−').count(), 2, "{out}");
+    }
+}
+
 /// A case-sensitive query with a capital finds nothing on a page without one (it found every
 /// lower-case match there: the case check read only the page's capitals).
 #[test]

@@ -3,7 +3,7 @@
 use super::HayroBackend;
 use crate::backend::{FontInfo, PageContent, RawGlyph};
 use crate::geom::{Point, Quad, Rect};
-use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::font::{Glyph, GlyphId, GlyphRun, OutlineGlyph};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{
@@ -24,6 +24,14 @@ const COVER_CELL: f64 = 24.0;
 struct Collect {
     /// Styled: glyphs' inked areas, the thread's (`RenderCache::glyph_areas`) while a page is read.
     areas: FxHashMap<u128, f64>,
+    /// Unmapped outlines checked on this page, including misses. A code's advance can vary
+    /// even for the same outline, so check centring in the cell on each use.
+    bars: FxHashMap<u128, Option<KRect>>,
+    /// Tentative minus signs and their ink boxes in page space, until later paint is known.
+    minuses: Vec<(usize, KRect)>,
+    /// Non-text paint can hide a bar from either side of the draw order.
+    /// None means the page exceeded the budget for this optional inference.
+    backdrop: Option<Vec<KRect>>,
     /// Styled: glyphs by the cells their boxes touch, and how much of each fills have painted over.
     cells: std::collections::HashMap<(i32, i32), Vec<usize>>,
     painted: Vec<f32>,
@@ -151,6 +159,21 @@ fn type3_em(dict: &Dict<'_>) -> f64 {
     if (0.1..=3.0).contains(&typical) { 1.0 } else { (typical / 0.5).clamp(1e-3, 1e3) }
 }
 
+/// A single solid bar on the math axis (a quarter em above the baseline). Require both
+/// long, straight edges and allow a little missing ink at the ends for round caps.
+fn minus_bar(path: &BezPath) -> Option<KRect> {
+    let [PathEl::MoveTo(_), sides @ .., PathEl::ClosePath] = path.elements() else { return None };
+    if sides.len() > 6 || sides.iter().any(|e| matches!(e, PathEl::MoveTo(_) | PathEl::ClosePath)) || !path.is_finite() {
+        return None;
+    }
+    let b = path.control_box();
+    if !(580.0..=640.0).contains(&b.width()) || !(35.0..=60.0).contains(&b.height()) || (b.center().y - 250.0).abs() > 10.0 {
+        return None;
+    }
+    let edge = |y| path.segments().any(|s| matches!(s, kurbo::PathSeg::Line(l) if l.p0.y == y && l.p1.y == y && (l.p1.x - l.p0.x).abs() >= 0.88 * b.width()));
+    (edge(b.y0) && edge(b.y1) && (0.97..=1.001).contains(&(kurbo::Shape::area(path).abs() / b.area()))).then_some(b)
+}
+
 /// Straight horizontal and vertical strokes, and thin filled bars, of `path` drawn with `t`.
 fn rules(path: &BezPath, t: Affine, mode: &DrawMode, out: &mut Vec<Rect>) {
     let els = path.elements();
@@ -217,6 +240,59 @@ fn rules(path: &BezPath, t: Affine, mode: &DrawMode, out: &mut Vec<Rect>) {
 const MAX_TEXT_CALLS: u64 = 500_000;
 
 impl Collect {
+    fn check_minus(&mut self, glyph: &OutlineGlyph, advance: f64, t: Affine, paint: &Paint<'_>) {
+        // Dark, opaque ink only. White text on white paper can be an invisible text layer.
+        let Paint::Color(color) = paint else { return };
+        let [r, g, b, alpha] = color.to_rgba().components();
+        if self.backdrop.is_none() || alpha < 1.0 || r.max(g).max(b) > 0.5 || !(740.0..=800.0).contains(&advance) || glyph.glyph_id() == GlyphId::NOTDEF {
+            return;
+        }
+        // Bound both outline reads and the work per later draw, even on a wholly unmapped page.
+        let key = glyph.identifier().cache_key();
+        if self.minuses.len() >= 128 || (self.bars.len() >= 128 && !self.bars.contains_key(&key)) {
+            return;
+        }
+        if let Some(b) = self.bars.entry(key).or_insert_with(|| minus_bar(&glyph.outline()))
+            && (b.center().x - advance / 2.0).abs() <= 8.0
+        {
+            self.minuses.push((self.out.glyphs.len(), t.transform_rect_bbox(*b)));
+        }
+    }
+
+    fn note_paint(&mut self, bounds: KRect, light: bool) {
+        let Some(boxes) = &mut self.backdrop else { return };
+        if !bounds.is_finite() || boxes.len() >= 1024 {
+            self.backdrop = None;
+        } else if light {
+            // A pale table background gives enough contrast, but the same
+            // fill after the glyph can completely erase a thin stroke.
+            self.minuses.retain(|(_, bar)| bounds.intersect(*bar).area() == 0.0);
+        } else {
+            boxes.push(bounds);
+        }
+    }
+
+    fn finish_minuses(&mut self, page: KRect) {
+        let Some(boxes) = &self.backdrop else { return };
+        if self.out.glyphs.len() > 16_384 {
+            return;
+        }
+        for &(i, ink) in &self.minuses {
+            if !page.contains_rect(ink) || boxes.iter().any(|b| b.intersect(ink).area() > 0.0) {
+                continue;
+            }
+            // Fill and stroke can arrive as separate glyphs. A second text
+            // pass may paint over just the bar, leaving the number visible.
+            if self.out.glyphs.iter().enumerate().any(|(j, g)| {
+                let r = g.quad.bbox();
+                j != i && !g.invisible && ink.intersect(KRect::new(r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64)).area() > 0.0
+            }) {
+                continue;
+            }
+            self.out.glyphs[i].text.push('−');
+        }
+    }
+
     /// The glyphs drawn so far that opaque fills after them paint over, four fifths of each at
     /// least: PLOS ONE's "Check for updates" badge (a gradient in hundreds of strips) over the
     /// placeholder text under it. Not a strike through text, a highlight's edge.
@@ -329,10 +405,36 @@ fn column_quad(t: Affine, origin: kurbo::Vec2, advance: f64) -> Quad {
     Quad { points: [p(500.0, 0.0), p(500.0, -advance), p(-500.0, -advance), p(-500.0, 0.0)] }
 }
 
+// Allow for sharp joins and square caps. A hairline stays a device
+// pixel even under a tiny transform, so budget one point in page space.
+fn paint_bounds(b: KRect, t: Affine, mode: &DrawMode) -> KRect {
+    let (DrawMode::Stroke(s) | DrawMode::FillAndStroke(_, s)) = mode else {
+        return t.transform_rect_bbox(b);
+    };
+    let reach = s.miter_limit.max(2.0) as f64 / 2.0;
+    if s.line_width == 0.0 {
+        return t.transform_rect_bbox(b).inflate(reach, reach);
+    }
+    let pad = s.line_width.abs() as f64 * reach;
+    t.transform_rect_bbox(b.inflate(pad, pad))
+}
+
 impl<'a> Device<'a> for Collect {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
         self.out.paths += 1;
+        // A correction can hide just the bar, too little of its cell for `cover`. Err on
+        // the side of leaving it unmapped if later paint could obscure it.
+        if self.backdrop.is_some() && !matches!(mode, DrawMode::Invisible) {
+            if path.elements().len() > 4096 {
+                self.backdrop = None;
+            } else {
+                let bounds = paint_bounds(path.control_box(), props.transform, mode);
+                let light = matches!(mode, DrawMode::Fill(_)) && matches!(props.blend_mode, BlendMode::Normal)
+                    && matches!(&props.paint, Paint::Color(c) if c.to_rgba().components()[..3].iter().all(|v| *v >= 0.85));
+                self.note_paint(bounds, light);
+            }
+        }
         if self.styled {
             rules(path, props.transform, mode, &mut self.out.rules);
             self.cover(path, &props, mode);
@@ -349,6 +451,7 @@ impl<'a> Device<'a> for Collect {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
         let invisible = matches!(mode, DrawMode::Invisible);
+        let stroked = matches!(mode, DrawMode::Stroke(_) | DrawMode::FillAndStroke(_, _));
         let vertical = run.writing_mode() == WritingMode::Vertical;
         let mcid = self.marked.iter().rev().find_map(|m| *m);
         // The run's font: its dictionary's name and descriptor, and its program's weight.
@@ -369,6 +472,16 @@ impl<'a> Device<'a> for Collect {
             _ => 1.0,
         };
         for g in run.glyphs() {
+            // The stroke width is in user space, not scaled with the
+            // glyph. It can cover a sign well outside the advance box.
+            if stroked && self.backdrop.is_some() {
+                if let Glyph::Outline(o) = &**g {
+                    let ink = g.transform().transform_rect_bbox(o.outline().control_box());
+                    self.note_paint(paint_bounds(ink, props.transform, mode), false);
+                } else {
+                    self.backdrop = None;
+                }
+            }
             // A substitute's glyph is fitted to its width (condensed, or centred): its box is the
             // cell the PDF gives it, so it's taken from the transform without that fit.
             let fit = match &**g {
@@ -404,7 +517,18 @@ impl<'a> Device<'a> for Collect {
             let text = match g.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(s)) => s,
-                None => String::new(),
+                None => {
+                    // An omitted minus reverses a measurement. Only infer it for plain fills
+                    // outside marked content (which may supply its own /ActualText).
+                    if let Glyph::Outline(o) = &**g
+                        && !vertical && size > 0.0 && fit == Affine::IDENTITY && self.marked.is_empty()
+                        && matches!(mode, DrawMode::Fill(_)) && matches!(props.blend_mode, BlendMode::Normal)
+                        && props.soft_mask.is_none() && self.groups.is_empty() && self.clips.is_empty()
+                    {
+                        self.check_minus(o, advance, t, &props.paint);
+                    }
+                    String::new()
+                }
             };
             let ink = match &**g {
                 Glyph::Outline(o) if self.styled && text.chars().next().is_some_and(|c| c.is_alphanumeric()) => {
@@ -437,6 +561,7 @@ impl<'a> Device<'a> for Collect {
         self.charge();
         // The transform maps the image's pixel grid.
         let (w, h) = (image.width() as f64, image.height() as f64);
+        self.note_paint(props.transform.transform_rect_bbox(KRect::new(0.0, 0.0, w, h)), false);
         self.out.images.push(quad(props.transform, 0.0, 0.0, w, h));
     }
     fn pop_clip(&mut self) {
@@ -456,7 +581,7 @@ pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
 }
 
 fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
-    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
+    let mut dev = Collect { areas: Default::default(), bars: Default::default(), minuses: Vec::new(), backdrop: Some(Vec::new()), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
     super::raster::guarded(b, || {
@@ -480,6 +605,7 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             );
             dev.areas = cache.glyph_areas.take();
             interpret_page(page, &mut ctx, &mut dev);
+            dev.finish_minuses(KRect::new(0.0, 0.0, w as f64, h as f64));
             cache.glyph_areas.replace(std::mem::take(&mut dev.areas));
         })
     });
