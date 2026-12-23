@@ -7,7 +7,7 @@ use crate::model::{Block, Inline, Link, Source, Span};
 use crate::page::{Item, Line, PageDraft, is_cjk};
 use crate::Options;
 use reader_core::{CancelToken, Error, Rect};
-use reader_core::outline::{HeadingLines, furniture_key, text_headings};
+use reader_core::outline::{HeadingLines, OutlineItem, furniture_key, text_headings};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -31,6 +31,9 @@ pub(crate) struct Built {
     /// Each block's sources (`blocks`' order).
     pub sources: Vec<Src>,
     pub heading_source: Option<HeadingSource>,
+    // Including the sample outside a selected range, for levels and styles.
+    headings: Vec<H>,
+    has_title: bool,
     pub counts: Counts,
     /// Text left out of the blocks: running heads, feet and page numbers, vertical lines.
     pub left_out: Vec<Source>,
@@ -77,6 +80,7 @@ pub(crate) struct Measures {
     /// Figures' pages and places (a logo every slide repeats).
     figures: Vec<(usize, Rect)>,
     heading_lines: Vec<HeadingLines>,
+    cover: Option<(f32, String)>,
     /// Lines of a word and a number alone ("Article 11", "Art 28", "المادة 2"): the numbers each
     /// word was seen with.
     labels: HashMap<String, HashSet<String>>,
@@ -143,6 +147,9 @@ impl Measures {
         }
         if headings && let Some(h) = &d.heading_lines {
             self.heading_lines.push(h.clone());
+            if d.page == 0 {
+                self.cover = cover_line(d).map(|l| (l.size, fold(&l.text)));
+            }
         }
     }
 
@@ -180,6 +187,123 @@ fn whole_words(title: &str, folded: &str, line: &str) -> bool {
 /// Lower-case letters and digits only, for comparing titles with lines.
 fn fold(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// A printed section number may be missing in the bookmark. Its dots give
+/// the depth even if the bookmark tree is flat.
+fn section_number(text: &str) -> Option<(usize, &str)> {
+    let (n, rest) = text.split_once(char::is_whitespace)?;
+    let parts = n.strip_suffix('.').unwrap_or(n).split('.');
+    parts.clone().all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())).then(|| (parts.count(), rest))
+}
+
+/// Line height in half points, and mixed case or all caps.
+fn heading_style(height: f32, text: &str) -> (i32, bool) {
+    ((height * 2.0).round() as i32, text.chars().any(char::is_lowercase))
+}
+
+/// A heading style seen on different pages, always at the same level.
+fn repeated_styles(headings: &[H]) -> HashMap<(i32, bool), u8> {
+    let mut styles = HashMap::new();
+    for h in headings {
+        let (Some(top), Some(bottom)) = (h.top, h.bottom) else { continue };
+        let (rank, page, repeated) = styles.entry(heading_style(bottom - top, &h.title)).or_insert((h.level, h.page, false));
+        if *rank != h.level {
+            *rank = 0;
+        }
+        *repeated |= *page != h.page;
+    }
+    styles.into_iter().filter_map(|(k, (rank, _, repeated))| (rank > 0 && repeated).then_some((k, rank))).collect()
+}
+
+impl Built {
+    /// Bookmarks often give only a page. Match a whole paragraph unique on
+    /// that page, keeping its printed text, spans and sources. Without bookmarks,
+    /// look for a paragraph above prose set like the document's other headings.
+    pub(crate) fn complete_headings(&mut self, outline: &[OutlineItem], cancel: &CancelToken) -> reader_core::Result<()> {
+        // A paper's bookmarks may all be children of its title. A lone top-level
+        // heading also stands for the title when the outline starts with sections.
+        let (roots, shift) = match outline {
+            [root] if !root.children.is_empty() && root.page == Some(0) => (&root.children[..], 1),
+            _ => (outline, usize::from(self.has_title)),
+        };
+        let mut flat = Vec::new();
+        OutlineItem::walk(roots, &mut flat, 1);
+        let titles: HashMap<_, _> = flat.into_iter().filter_map(|(depth, item)| Some(((item.page?, fold(&item.title)), depth))).collect();
+        let styles = if titles.is_empty() { repeated_styles(&self.headings) } else { HashMap::new() };
+        if titles.is_empty() && styles.is_empty() {
+            return Ok(());
+        }
+
+        let mut matches = HashMap::new();
+        for (i, (block, src)) in self.blocks.iter().zip(&self.sources).enumerate() {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            let spans = match block {
+                Block::Para(t) => t,
+                Block::Heading { text, .. } | Block::Title(text) if !titles.is_empty() => text,
+                _ => continue,
+            };
+            let (Some(first), Some(last)) = (src.lines.first(), src.lines.last()) else { continue };
+            if src.lines.len() > 4 || first.page != last.page { continue; }
+            let text = crate::model::plain(spans);
+            if text.ends_with(['.', '。']) || text.contains(|c| matches!(c, '<' | '=' | '>' | '\u{2200}'..='\u{22ff}'))
+                || !text.split_whitespace().any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 3) {
+                continue;
+            }
+            let key = (first.page, fold(&text));
+            let number = section_number(&text);
+            let bookmark = titles.get(&key).or_else(|| titles.get(&(first.page, fold(number?.1))));
+            let level = if let Some(&depth) = bookmark {
+                (number.map_or(depth, |(n, _)| n) + shift).min(6) as u8
+            } else if let Some(&level) = styles.get(&heading_style(first.rect.height(), &text))
+                && self.above_prose(i, &text, spans, first, last)
+            {
+                level
+            } else {
+                continue;
+            };
+            matches.entry(key).and_modify(|m| *m = None).or_insert(Some((i, level)));
+        }
+        for (i, level) in matches.into_values().flatten() {
+            // A chart label or a table cell can have a bookmark's exact text.
+            let in_column = self.in_column(i);
+            match &mut self.blocks[i] {
+                Block::Para(t) if in_column => {
+                    self.blocks[i] = Block::Heading { level, text: std::mem::take(t) };
+                    self.heading_source = Some(HeadingSource::Text);
+                }
+                Block::Heading { level: old, .. } if *old > 1 => *old = level,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn in_column(&self, i: usize) -> bool {
+        let first = &self.sources[i].lines[0];
+        [i.wrapping_sub(1), i + 1].into_iter().any(|j| {
+            matches!(self.blocks.get(j), Some(Block::Para(_) | Block::Heading { .. } | Block::List { .. }))
+                && (if j < i { self.sources[j].lines.last() } else { self.sources[j].lines.first() })
+                    .is_some_and(|l| l.page == first.page && l.rect.x1.min(first.rect.x1) > l.rect.x0.max(first.rect.x0))
+        })
+    }
+
+    /// Bold or larger, over a paragraph in the same column. A wrapped
+    /// heading fills most of the column before its last line.
+    fn above_prose(&self, i: usize, text: &str, spans: &[Span], first: &Source, last: &Source) -> bool {
+        let Some(line) = self.sources.get(i + 1).and_then(|s| s.lines.first()) else { return false };
+        let h = first.rect.height();
+        let dx = line.rect.x0 - first.rect.x0;
+        let gap = line.rect.y0 - last.rect.y1;
+        matches!(self.blocks[i + 1], Block::Para(_)) && line.page == first.page
+            && (-0.2 * h..=h).contains(&dx) && (-0.2 * h..=2.0 * h).contains(&gap)
+            && (first.rect == last.rect || first.rect.width() >= 0.75 * line.rect.width())
+            && (spans.iter().all(|s| s.bold || s.text.trim().is_empty()) || h >= 1.1 * line.rect.height())
+            && text.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+            && !terminated(text) && !text.ends_with(',') && text.chars().count() <= 160 && !caption(text)
+    }
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -572,6 +696,12 @@ struct H {
     bottom: Option<f32>,
     title: String,
     folded: String,
+}
+
+fn cover_line(d: &PageDraft) -> Option<&Line> {
+    d.items.iter().filter_map(|it| if let Item::Lines(l) = it { Some(l) } else { None }).flatten()
+        .filter(|l| l.bbox.y1 < 0.5 * d.size.h && l.text.split_whitespace().count() <= 20 && l.text.chars().any(char::is_alphabetic))
+        .min_by(|a, b| b.size.total_cmp(&a.size).then(a.bbox.y0.total_cmp(&b.bbox.y0)))
 }
 
 /// Internal before `Block`: list items keep their position for nesting.
@@ -1199,25 +1329,30 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     }
     // No title from the headings (numbered headings start after a title page): the first
     // page's largest line, set well above the body in its top half.
-    if source == Some(HeadingSource::Text) && !hs.iter().any(|h| h.level == 0)
-        && let Some(d) = drafts.first().filter(|d| d.page == 0)
-    {
-        let lines: Vec<&Line> = d.items.iter().filter_map(|it| if let Item::Lines(l) = it { Some(l) } else { None }).flatten().collect();
-        if let Some(top) = lines.iter().filter(|l| l.bbox.y1 < 0.5 * d.size.h && l.text.split_whitespace().count() <= 20 && l.text.chars().any(char::is_alphabetic)).min_by(|a, b| b.size.total_cmp(&a.size).then(a.bbox.y0.total_cmp(&b.bbox.y0)))
-            && top.size >= 1.3 * body
-            && !hs.iter().any(|h| h.page == 0 && h.folded.contains(&fold(&top.text)))
-        {
+    let mut has_title = hs.iter().filter(|h| h.level <= 1).count() == 1;
+    if source == Some(HeadingSource::Text) && !hs.iter().any(|h| h.level == 0) {
+        let first = drafts.first().filter(|d| d.page == 0);
+        let top = first.and_then(cover_line);
+        // A Markdown range starting later still uses the title's level.
+        let sampled = sample.filter(|_| first.is_none() && anchors && opts.format == crate::Format::Markdown);
+        let cover = top.map(|l| (l.size, fold(&l.text))).or_else(|| sampled?.cover.clone());
+        let add_title = cover.is_some_and(|(size, key)| size >= 1.3 * body && !hs.iter().any(|h| h.page == 0 && h.folded.contains(&key)));
+        if add_title {
+            has_title = true;
+            for h in &mut hs {
+                h.level = (h.level + 1).min(6);
+            }
+        }
+        if add_title && let Some((d, top)) = first.zip(top) {
             // With the lines of the same size just under it.
+            let lines = d.items.iter().filter_map(|it| if let Item::Lines(l) = it { Some(l) } else { None }).flatten();
             let mut bottom = top.bbox.y1;
             let mut title = top.text.clone();
-            for l in lines.iter().filter(|l| l.bbox.y0 > top.bbox.y0 && (l.size - top.size).abs() < 0.5) {
+            for l in lines.filter(|l| l.bbox.y0 > top.bbox.y0 && (l.size - top.size).abs() < 0.5) {
                 if l.bbox.y0 - bottom < 0.8 * top.size {
                     bottom = l.bbox.y1;
                     title = format!("{title} {}", l.text);
                 }
-            }
-            for h in &mut hs {
-                h.level = (h.level + 1).min(6);
             }
             hs.insert(0, H { level: 0, page: 0, top: Some(top.bbox.y0), bottom: Some(bottom), folded: fold(&title), title });
         }
@@ -1822,7 +1957,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         }
         left_out.iter_mut().for_each(back);
     }
-    Ok(Built { blocks, sources, heading_source: source, counts, left_out, scan_ops: scan_ops.get() })
+    Ok(Built { blocks, sources, heading_source: source, headings: hs, has_title, counts, left_out, scan_ops: scan_ops.get() })
 }
 
 /// A run of lines (no headings in it) on page `page` as code, a caption, lists and paragraphs.

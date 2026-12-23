@@ -533,6 +533,63 @@ impl XRef {
         Some(xref)
     }
 
+    /// Patched: read optional outline hints with a private cache. A previous
+    /// outline read cannot waive the limits, and a refusal cannot affect it.
+    #[doc(hidden)]
+    #[cfg(feature = "std")]
+    pub fn with_outline_hints<R>(&self, read: impl FnOnce(&XRef) -> R) -> Option<R> {
+        let Inner::Some(r) = &self.0 else { return None };
+        let mut data = Data::new(r.data.get().clone());
+        data.hint_failed = Some(false.into());
+        let data = Arc::new(data);
+        let mut repr = SomeRepr::clone(r);
+        repr.data = data.clone();
+        repr.noted = Arc::default();
+        let xref = XRef(Inner::Some(Arc::new(repr)));
+        // At most 16 streams, each strictly smaller than 256 KiB decoded.
+        let result = crate::with_max_decoded_len(256 * 1024, || read(&xref));
+        (!data.hint_failed.as_ref()?.load(core::sync::atomic::Ordering::Relaxed)).then_some(result)
+    }
+
+    /// As in each_in_object_streams, accept only a direct dictionary and
+    /// correct length. Bound the header *before* building its key index.
+    pub(crate) fn hint_stream(&self, id: ObjectIdentifier) -> Option<ObjectStream> {
+        let Inner::Some(repr) = &self.0 else { return None };
+        if repr.overlay.as_ref().is_some_and(|o| o.map.contains_key(&id)) {
+            return None;
+        }
+        let EntryType::Normal(offset) = repr.map.get().xref_map.get(&id)? else { return None };
+        let bytes = repr.data.get().as_ref().get(offset..)?;
+        let mut r = Reader::new(&bytes[..bytes.len().min(4096)]);
+        r.skip_white_spaces();
+        if r.read_without_context::<ObjectIdentifier>()? != id {
+            return None;
+        }
+        r.skip_white_spaces_and_comments();
+        let mut ctx = ReaderContext::new(self, false);
+        ctx.set_obj_number(id);
+        let dict = r.read_with_context::<Dict<'_>>(&ctx)?;
+        if dict.data().contains(&b'R') || dict.contains_key(b"F")
+            || dict.contains_key(b"DecodeParms") || dict.contains_key(b"DP")
+            || dict.get::<usize>(N)? > 4096
+        {
+            return None;
+        }
+        let length = dict.get::<usize>(b"Length")?;
+        if length > crate::max_decoded_len() {
+            return None;
+        }
+        // Bound the search for both delimiters too. A comment after
+        // the dictionary can otherwise run to the end of the file.
+        let limit = (r.offset() + 128).checked_add(length)?.min(bytes.len());
+        let mut body = Reader::new_with(&bytes[..limit], r.offset());
+        let stream = object::stream::parse_proper(&mut body, &dict)?;
+        if dict.contains_key(b"Filter") && stream.filters().as_slice() != [crate::filter::Filter::FlateDecode] {
+            return None;
+        }
+        ObjectStream::new(&stream).filter(|o| o.data.len() < crate::max_decoded_len())
+    }
+
     pub(crate) fn len(&self) -> usize {
         match &self.0 {
             Inner::Dummy => 0,
@@ -876,6 +933,10 @@ impl XRef {
             return None;
         };
 
+        if repr.data.hint_failed.as_ref().is_some_and(|failed| failed.load(core::sync::atomic::Ordering::Relaxed)) {
+            return None;
+        }
+
         // Patched: refuse indirect resolution past MAX_OBJECT_RESOLUTION_DEPTH across overlay,
         // normal, and object-stream entries before touching the xref or triggering repair.
         if ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH {
@@ -951,6 +1012,10 @@ impl XRef {
                 ctx.parent_chain_push(id);
 
                 let Some(object_stream) = repr.data.object_stream(obj_stream_id, &ctx) else {
+                    if let Some(failed) = &repr.data.hint_failed {
+                        failed.store(true, core::sync::atomic::Ordering::Relaxed);
+                        return None;
+                    }
                     repr.noted.object_streams.get().insert(obj_stream_id.obj_number);
                     return None;
                 };
@@ -973,6 +1038,11 @@ impl XRef {
     where
         T: ObjectLike<'a>,
     {
+        // Optional reads must never rebuild the shared table.
+        if let Inner::Some(r) = &self.0 && let Some(failed) = &r.data.hint_failed {
+            failed.store(true, core::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
         // The xref table is broken, try to repair if not already repaired.
         if was_repaired {
             None

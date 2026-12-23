@@ -1082,6 +1082,41 @@ diff -ruN a/src/data.rs b/src/data.rs
          }
      }
  }
+@@ -64,6 +109,8 @@
+ // PDF objects that actually stem from different data sources.
+ pub(crate) struct Data {
+     data: PdfData,
++    /// Set only in a temporary outline cache. Any refused stream invalidates the pass.
++    pub(crate) hint_failed: Option<core::sync::atomic::AtomicBool>,
+     // 32 segments are more than enough as we can't have more objects than this.
+     object_streams: SegmentList<ObjectStream, 32>,
+     map: Mutex<FxHashMap<ObjectIdentifier, usize>>,
+@@ -80,6 +127,7 @@
+     pub(crate) fn new(data: PdfData) -> Self {
+         Self {
+             data,
++            hint_failed: None,
+             object_streams: SegmentList::new(),
+             map: Mutex::new(FxHashMap::default()),
+         }
+@@ -101,8 +149,15 @@
+         }
+
+         // Decoding may resolve other objects, so do it without holding the cache lock.
+-        let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
+-        let object_stream = ObjectStream::new(&stream)?;
++        let object_stream = if self.hint_failed.is_some() {
++            if self.map.get().len() >= 16 {
++                return None;
++            }
++            ctx.xref().hint_stream(id)?
++        } else {
++            let stream = ctx.xref().get_with::<Stream<'_>>(id, ctx)?;
++            ObjectStream::new(&stream)?
++        };
+
+         let mut locked = self.map.get();
+         if let Some(&idx) = locked.get(&id) {
 diff -ruN a/src/filter/ascii_85.rs b/src/filter/ascii_85.rs
 --- a/src/filter/ascii_85.rs
 +++ b/src/filter/ascii_85.rs
@@ -2996,6 +3031,52 @@ diff -ruN a/src/object/indirect.rs b/src/object/indirect.rs
          r.skip::<ObjectIdentifier>(false)?;
          r.skip_white_spaces_and_comments();
          r.skip::<T>(false)?;
+diff -ruN a/src/object/mod.rs b/src/object/mod.rs
+--- a/src/object/mod.rs
++++ b/src/object/mod.rs
+@@ -41,6 +41,42 @@
+     fn cast_ref<'b>(obj: &'b Object<'a>) -> Option<&'b Self>;
+ }
+
++/// Patched: a borrowed value for checking size before unescaping or decrypting
++/// strings. Only for non-stream values. Use XRef::with_outline_hints to
++/// bound the containing object stream as well.
++#[doc(hidden)]
++#[derive(Clone, Debug)]
++pub struct RawObject<'a>(&'a [u8], ReaderContext<'a>);
++
++impl<'a> RawObject<'a> {
++    /// Size in bytes, including delimiters.
++    pub fn encoded_len(&self) -> usize {
++        self.0.len()
++    }
++
++    /// Read the value in its original context.
++    pub fn parse<T: Readable<'a>>(&self) -> Option<T> {
++        Reader::new(self.0).read_with_context(&self.1)
++    }
++}
++
++impl<'a> Readable<'a> for RawObject<'a> {
++    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
++        Some(Self(r.skip::<Object<'_>>(ctx.in_content_stream())?, ctx.clone()))
++    }
++}
++
++impl<'a> TryFrom<Object<'a>> for RawObject<'a> {
++    type Error = ();
++
++    fn try_from(_: Object<'a>) -> Result<Self, Self::Error> {
++        // An already parsed object no longer has its original encoding.
++        Err(())
++    }
++}
++
++impl<'a> ObjectLike<'a> for RawObject<'a> {}
++
+ /// A primitive PDF object.
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum Object<'a> {
 diff -ruN a/src/object/ref.rs b/src/object/ref.rs
 --- a/src/object/ref.rs
 +++ b/src/object/ref.rs
@@ -5039,7 +5120,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                  mutable.has_ocgs = has_ocgs;
                  mutable.metadata = Arc::new(metadata);
              }
-@@ -380,10 +461,78 @@
+@@ -380,10 +461,135 @@
          Ok(xref)
      }
  
@@ -5115,10 +5196,67 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +        Some(xref)
 +    }
 +
++    /// Patched: read optional outline hints with a private cache. A previous
++    /// outline read cannot waive the limits, and a refusal cannot affect it.
++    #[doc(hidden)]
++    #[cfg(feature = "std")]
++    pub fn with_outline_hints<R>(&self, read: impl FnOnce(&XRef) -> R) -> Option<R> {
++        let Inner::Some(r) = &self.0 else { return None };
++        let mut data = Data::new(r.data.get().clone());
++        data.hint_failed = Some(false.into());
++        let data = Arc::new(data);
++        let mut repr = SomeRepr::clone(r);
++        repr.data = data.clone();
++        repr.noted = Arc::default();
++        let xref = XRef(Inner::Some(Arc::new(repr)));
++        // At most 16 streams, each strictly smaller than 256 KiB decoded.
++        let result = crate::with_max_decoded_len(256 * 1024, || read(&xref));
++        (!data.hint_failed.as_ref()?.load(core::sync::atomic::Ordering::Relaxed)).then_some(result)
++    }
++
++    /// As in each_in_object_streams, accept only a direct dictionary and
++    /// correct length. Bound the header *before* building its key index.
++    pub(crate) fn hint_stream(&self, id: ObjectIdentifier) -> Option<ObjectStream> {
++        let Inner::Some(repr) = &self.0 else { return None };
++        if repr.overlay.as_ref().is_some_and(|o| o.map.contains_key(&id)) {
++            return None;
++        }
++        let EntryType::Normal(offset) = repr.map.get().xref_map.get(&id)? else { return None };
++        let bytes = repr.data.get().as_ref().get(offset..)?;
++        let mut r = Reader::new(&bytes[..bytes.len().min(4096)]);
++        r.skip_white_spaces();
++        if r.read_without_context::<ObjectIdentifier>()? != id {
++            return None;
++        }
++        r.skip_white_spaces_and_comments();
++        let mut ctx = ReaderContext::new(self, false);
++        ctx.set_obj_number(id);
++        let dict = r.read_with_context::<Dict<'_>>(&ctx)?;
++        if dict.data().contains(&b'R') || dict.contains_key(b"F")
++            || dict.contains_key(b"DecodeParms") || dict.contains_key(b"DP")
++            || dict.get::<usize>(N)? > 4096
++        {
++            return None;
++        }
++        let length = dict.get::<usize>(b"Length")?;
++        if length > crate::max_decoded_len() {
++            return None;
++        }
++        // Bound the search for both delimiters too. A comment after
++        // the dictionary can otherwise run to the end of the file.
++        let limit = (r.offset() + 128).checked_add(length)?.min(bytes.len());
++        let mut body = Reader::new_with(&bytes[..limit], r.offset());
++        let stream = object::stream::parse_proper(&mut body, &dict)?;
++        if dict.contains_key(b"Filter") && stream.filters().as_slice() != [crate::filter::Filter::FlateDecode] {
++            return None;
++        }
++        ObjectStream::new(&stream).filter(|o| o.data.len() < crate::max_decoded_len())
++    }
++
      pub(crate) fn len(&self) -> usize {
          match &self.0 {
              Inner::Dummy => 0,
-@@ -391,6 +540,199 @@
+@@ -391,6 +597,199 @@
          }
      }
  
@@ -5318,7 +5456,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn trailer_data(&self) -> &TrailerData {
          match &self.0 {
              Inner::Dummy => unreachable!(),
-@@ -422,16 +764,16 @@
+@@ -422,16 +821,16 @@
          match &self.0 {
              Inner::Dummy => unimplemented!(),
              Inner::Some(r) => {
@@ -5339,7 +5477,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                                  {
                                      (*offset, *index)
                                  } else {
-@@ -476,9 +818,11 @@
+@@ -476,9 +875,11 @@
              return;
          }
  
@@ -5353,10 +5491,14 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  
      #[inline]
-@@ -532,11 +876,31 @@
+@@ -532,11 +933,35 @@
              return None;
          };
  
++        if repr.data.hint_failed.as_ref().is_some_and(|failed| failed.load(core::sync::atomic::Ordering::Relaxed)) {
++            return None;
++        }
++
 +        // Patched: refuse indirect resolution past MAX_OBJECT_RESOLUTION_DEPTH across overlay,
 +        // normal, and object-stream entries before touching the xref or triggering repair.
 +        if ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH {
@@ -5386,7 +5528,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          };
  
          let mut r = Reader::new(repr.data.get().as_ref());
-@@ -568,7 +932,10 @@
+@@ -568,7 +993,10 @@
                  // Generation number is implicitly 0.
                  let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
  
@@ -5398,19 +5540,35 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                      return None;
                  }
  
-@@ -583,7 +950,10 @@
+@@ -583,7 +1011,14 @@
  
                  ctx.parent_chain_push(id);
  
 -                let object_stream = repr.data.object_stream(obj_stream_id, &ctx)?;
 +                let Some(object_stream) = repr.data.object_stream(obj_stream_id, &ctx) else {
++                    if let Some(failed) = &repr.data.hint_failed {
++                        failed.store(true, core::sync::atomic::Ordering::Relaxed);
++                        return None;
++                    }
 +                    repr.noted.object_streams.get().insert(obj_stream_id.obj_number);
 +                    return None;
 +                };
  
                  if object_stream.obj_number(index) == Some(id.obj_number) {
                      return object_stream.get(index, &ctx);
-@@ -639,7 +1009,11 @@
+@@ -603,6 +1038,11 @@
+     where
+         T: ObjectLike<'a>,
+     {
++        // Optional reads must never rebuild the shared table.
++        if let Inner::Some(r) = &self.0 && let Some(failed) = &r.data.hint_failed {
++            failed.store(true, core::sync::atomic::Ordering::Relaxed);
++            return None;
++        }
+         // The xref table is broken, try to repair if not already repaired.
+         if was_repaired {
+             None
+@@ -639,7 +1079,11 @@
      finder.jump(pos);
      finder.forward_tag(needle)?;
      finder.skip_white_spaces_and_comments();
@@ -5423,7 +5581,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  /// A type of xref entry.
-@@ -655,10 +1029,244 @@
+@@ -655,10 +1099,244 @@
  
  type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
  
@@ -5669,7 +5827,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      repaired: bool,
  }
  
-@@ -683,11 +1291,15 @@
+@@ -683,11 +1361,15 @@
  struct SomeRepr {
      data: Arc<Data>,
      map: Arc<RwLock<MapRepr>>,
@@ -5685,7 +5843,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  #[derive(Debug, Clone)]
-@@ -708,14 +1320,14 @@
+@@ -708,14 +1390,14 @@
  impl XRefEntry {
      pub(crate) fn read(data: &[u8]) -> Option<Self> {
          #[inline(always)]
@@ -5703,7 +5861,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                      _ => return None,
                  }
              }
-@@ -723,8 +1335,8 @@
+@@ -723,8 +1405,8 @@
              Some(accum)
          }
  
@@ -5714,7 +5872,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
          let used = data[17] == b'n';
  
-@@ -736,21 +1348,174 @@
+@@ -736,21 +1418,174 @@
      }
  }
  
@@ -5892,7 +6050,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          return None;
      }
  
-@@ -796,7 +1561,7 @@
+@@ -796,7 +1631,7 @@
  fn populate_from_xref_table<'a>(
      data: &'a [u8],
      reader: &mut Reader<'a>,
@@ -5901,7 +6059,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      visited: &mut BTreeSet<usize>,
  ) -> Option<&'a [u8]> {
      let trailer = {
-@@ -810,17 +1575,23 @@
+@@ -810,17 +1645,23 @@
  
      let mut max_obj = 0;
  
@@ -5929,7 +6087,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
          reader.skip_white_spaces();
  
-@@ -849,16 +1620,16 @@
+@@ -849,16 +1690,16 @@
  fn populate_from_xref_stream<'a>(
      data: &'a [u8],
      reader: &mut Reader<'a>,
@@ -5949,7 +6107,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  
      let size = stream.dict().get::<u32>(SIZE)?;
-@@ -869,28 +1640,31 @@
+@@ -869,28 +1710,31 @@
          return None;
      }
  
@@ -5999,7 +6157,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              f1_len,
              f2_len,
              f3_len,
-@@ -901,24 +1675,48 @@
+@@ -901,24 +1745,48 @@
      Some(stream.dict().data())
  }
  
@@ -6064,7 +6222,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  fn xref_stream_subsection<'a>(
-@@ -931,65 +1729,67 @@
+@@ -931,65 +1799,67 @@
      insert_map: &mut XrefMap,
  ) -> Option<()> {
      for i in 0..num_elements {
@@ -6184,7 +6342,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  fn read_xref_table_trailer<'a>(
-@@ -1012,7 +1812,11 @@
+@@ -1012,7 +1882,11 @@
      reader.read_with_context::<Dict<'_>>(ctx)
  }
  
@@ -6197,7 +6355,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
          let id = if let Some(id) = trailer_dict
              .get::<Array<'_>>(ID)
-@@ -1024,9 +1828,17 @@
+@@ -1024,9 +1898,17 @@
              vec![]
          };
  
@@ -6217,7 +6375,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  }
  
-@@ -1125,6 +1937,17 @@
+@@ -1125,6 +2007,17 @@
      }
  }
  
@@ -6235,7 +6393,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -1144,7 +1967,7 @@
+@@ -1144,7 +2037,7 @@
              .as_bytes(),
          );
  
