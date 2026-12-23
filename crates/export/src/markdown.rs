@@ -31,15 +31,15 @@ fn escape_start(s: String) -> String {
     s
 }
 
-/// Emphasis around a span's text, with its edge spaces outside.
-fn wrap(text: &str, mark: &str) -> String {
+/// Markup around a span's text, with its edge spaces outside.
+fn wrap(text: &str, open: &str, close: &str) -> String {
     let core = text.trim();
     if core.is_empty() {
         return text.to_string();
     }
     let lead = &text[..text.len() - text.trim_start().len()];
     let trail = &text[text.trim_end().len()..];
-    format!("{lead}{mark}{core}{mark}{trail}")
+    format!("{lead}{open}{core}{close}{trail}")
 }
 
 fn code_span(text: &str) -> String {
@@ -54,8 +54,70 @@ fn code_span(text: &str) -> String {
     format!("{lead}{fence}{pad}{core}{pad}{fence}{trail}")
 }
 
+/// A raised number touching a digit. One citation can span several links and separators.
+fn raised_number(before: &[Span], rest: &[Span]) -> usize {
+    let Some((base, earlier)) = before.split_last() else { return 0 };
+    let digit = |c: char| c.is_ascii_digit();
+    let Some(prefix) = base.text.strip_suffix(digit) else { return 0 };
+    if base.code || base.note.is_some() {
+        return 0;
+    }
+    let n = rest.iter().take_while(|s| s.sup && !s.code && s.note.is_none() && !s.text.trim().is_empty()).count();
+    let run = &rest[..n];
+    let text = crate::model::plain(run);
+    let number = text.trim_end();
+    if number.starts_with(' ') || !number.ends_with(digit) || !number.chars().all(|c| digit(c) || "+-−–,. ".contains(c)) {
+        return 0;
+    }
+    // A lone digit above another can also be a stacked fraction, or a prime mapped to zero.
+    // A change of typeface can split a base such as 10 between spans.
+    let prefix = if prefix.is_empty() {
+        earlier.last().filter(|s| !s.sup && !s.code && s.note.is_none()).map_or("", |s| s.text.as_str())
+    } else {
+        prefix
+    };
+    if number.len() == 1 && run[0].link.is_none() && !prefix.ends_with(digit) && !prefix.ends_with('.') {
+        return 0;
+    }
+    n
+}
+
 /// Inline text as Markdown.
 pub(crate) fn inline(spans: &[Span]) -> String {
+    let mut raised_end = 0;
+    let mut push = |out: &mut String, i: usize| {
+        let s = &spans[i];
+        if let Some(n) = s.note {
+            out.push_str(&format!("[^{n}]"));
+            return;
+        }
+        if s.code {
+            out.push_str(&code_span(&s.text));
+            return;
+        }
+        let mut t = escape(&s.text);
+        let mark = match (s.bold, s.italic) {
+            (true, true) => "***",
+            (true, false) => "**",
+            (false, true) => "*",
+            (false, false) => "",
+        };
+        if !mark.is_empty() {
+            t = wrap(&t, mark, mark);
+        }
+        if s.sup && i > 0 && !spans[i - 1].sup {
+            raised_end = i + raised_number(&spans[..i], &spans[i..]);
+        }
+        if i < raised_end {
+            // Page links have no Markdown destination. Keep a citation like 111,112 together,
+            // but close the tag at a change in emphasis or a web link's edge.
+            let plain = |s: &Span| !s.bold && !s.italic && !matches!(s.link, Some(Link::Uri(_)));
+            let open = !spans[i - 1].sup || !plain(s) || !plain(&spans[i - 1]);
+            let close = i + 1 == raised_end || !plain(s) || !plain(&spans[i + 1]);
+            t = wrap(&t, if open { "<sup>" } else { "" }, if close { "</sup>" } else { "" });
+        }
+        out.push_str(&t);
+    };
     let mut out = String::new();
     let mut i = 0;
     while i < spans.len() {
@@ -64,36 +126,26 @@ pub(crate) fn inline(spans: &[Span]) -> String {
         if let Some(Link::Uri(u)) = &spans[i].link
             && safe_link(u)
         {
+            let mut inner = String::new();
             let mut j = i;
             while j < spans.len() && spans[j].link == spans[i].link {
+                push(&mut inner, j);
                 j += 1;
             }
-            let inner = inline(&spans[i..j].iter().map(|s| Span { link: None, ..s.clone() }).collect::<Vec<_>>());
+            let inner = merge(&inner);
             let lead = &inner[..inner.len() - inner.trim_start().len()];
             let trail = &inner[inner.trim_end().len()..];
             out.push_str(&format!("{lead}[{}]({}){trail}", inner.trim(), u.replace(' ', "%20").replace(')', "%29")));
             i = j;
-            continue;
-        }
-        let s = &spans[i];
-        if let Some(n) = s.note {
-            out.push_str(&format!("[^{n}]"));
+        } else {
+            push(&mut out, i);
             i += 1;
-            continue;
         }
-        let mut t = if s.code { code_span(&s.text) } else { escape(&s.text) };
-        if !s.code {
-            if s.bold && s.italic {
-                t = wrap(&t, "***");
-            } else if s.bold {
-                t = wrap(&t, "**");
-            } else if s.italic {
-                t = wrap(&t, "*");
-            }
-        }
-        out.push_str(&t);
-        i += 1;
     }
+    merge(&out)
+}
+
+fn merge(out: &str) -> String {
     // Neighbouring emphasis closes and reopens: "**a** **b**" stays readable; "****" doesn't.
     out.replace("****", "").replace("** **", " ")
 }
