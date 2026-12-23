@@ -868,6 +868,11 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                     taken[j] = true;
                 }
                 out.push(f);
+            } else if run.len() >= 4
+                && (filled * 10 < grid_rows.len() * 6 || short * 10 < grid_rows.len() * 7)
+                && let Some(f) = ruled_rows(&rows, &run, &free, region, size, used, &mut taken)
+            {
+                out.push(f);
             }
             continue;
         }
@@ -968,6 +973,116 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         }
     }
     Ok(deferred)
+}
+
+/// Only gaps that run through every line of the band separate cells.
+fn ruled_cells(band: &mut [&Word]) -> Vec<(Rect, String)> {
+    band.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    let mut rest = band;
+    let mut cells = Vec::new();
+    for (_, right) in phrases(rest) {
+        let (cell, tail) = rest.split_at_mut(rest.partition_point(|w| w.bbox.x0 <= right));
+        rest = tail;
+        let bbox = cell.iter().fold(Rect::EMPTY, |r, w| r.union(&w.bbox));
+        cells.push((bbox, cell_text(cell)));
+    }
+    cells
+}
+
+/// A wrapped description beside centred values leaves most lines nearly empty.
+/// Try one row between each pair of rules. Each cell must overlap just one
+/// heading, so a note across the gutters ends the table.
+fn ruled_rows(lines: &[Vec<&Word>], run: &[usize], free: &[Seg], region: Rect, size: f32, used: &mut [bool], taken: &mut [bool]) -> Option<Found> {
+    let mut bands = vec![Vec::new(); run.len() - 1];
+    for &w in lines.iter().flatten() {
+        let i = run[1..run.len() - 1].partition_point(|&j| free[j].at <= w.bbox.center().y);
+        bands[i].push(w);
+    }
+    // A caption removed above can have a rule of its own, with a line of
+    // the caption still above it. Leave that whole band in the text.
+    let first = usize::from(region.y0 > free[run[0]].at && phrases(&bands[0]).len() < 3);
+    let (heads, header): (Vec<_>, Vec<_>) = ruled_cells(&mut bands[first]).into_iter().unzip();
+    if heads.len() < 3 || bands.len().saturating_mul(heads.len()) > MAX_LATTICE_CELLS {
+        return None;
+    }
+    let mut rows = vec![header];
+    let mut full = 0;
+    let mut end = first + 1;
+    let mut ambiguous = false;
+    'bands: for (i, band) in bands.iter_mut().enumerate().skip(end) {
+        let mid = (free[run[i]].at + free[run[i + 1]].at) / 2.0;
+        let mut row = vec![String::new(); heads.len()];
+        let cells = ruled_cells(band);
+        if ambiguous {
+            // A wrapped body row mustn't restart the scan as a header.
+            // Leave a blank band, caption or repeated header for the next table.
+            if cells.is_empty() || crate::doc::caption(&cells[0].1)
+                || cells.iter().skip(1).map(|(_, s)| s).eq(rows[0][1..].iter())
+            {
+                break;
+            }
+            end = i + 1;
+            continue;
+        }
+        let n = cells.len();
+        let mut single = 0;
+        for (bbox, text) in cells {
+            let c = heads.partition_point(|h| h.x1 <= bbox.x0);
+            let after = heads.partition_point(|h| h.x0 < bbox.x1);
+            if after != c + 1 || !row[c].is_empty() || (bbox.center().y - mid).abs() > 0.5 * size {
+                break 'bands;
+            }
+            single += usize::from(bbox.height() <= 1.5 * size);
+            row[c] = text;
+        }
+        // Another table can share a rule with this one.
+        if n == 0 || row[1..] == rows[0][1..] || crate::doc::caption(&row[0]) || n == 1 && row[0].is_empty() {
+            break;
+        }
+        // A compact text row framed like the header between two taller
+        // measurements could be another header or a row of missing values.
+        // Leave the original layout intact if there's no way to tell.
+        let height = |j: usize| free[run[j + 1]].at - free[run[j]].at;
+        if full >= 2 && single == heads.len() && i + 2 < run.len()
+            && (height(i) - height(first)).abs() <= 0.25 * size
+            && height(i - 1).min(height(i + 1)) > height(i) + size
+            && row.iter().all(|s| s.chars().any(char::is_alphabetic) && !s.chars().any(char::is_numeric))
+        {
+            ambiguous = true;
+        }
+        // A rule can separate groups of ordinary rows. Require single-line
+        // values in the middle to distinguish a wrapped cell from stacked rows.
+        if single == 0 || n >= 3 && single < 2 {
+            return None;
+        }
+        full += usize::from(n == heads.len());
+        // Keep lone section labels only between data rows.
+        if n >= 2 {
+            end = i + 1;
+        }
+        rows.push(row);
+    }
+    if ambiguous {
+        // Skip only the ambiguous rows. A caption after the last
+        // shared rule can still introduce an independent table.
+        for &j in &run[..end] {
+            taken[j] = true;
+        }
+        return None;
+    }
+    rows.truncate(end - first);
+    if full < 2 || full * 2 < rows.len() - 1 || running_text(&rows) {
+        return None;
+    }
+    // The bottom rule can also be the next table's top rule.
+    for &j in &run[..end] {
+        taken[j] = true;
+    }
+    for w in bands[first..end].iter().flatten() {
+        used[w.idx] = true;
+    }
+    let bbox = Rect { y0: region.y0.max(free[run[first]].at), y1: free[run[end]].at, ..region };
+    Some(Found { bbox, rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans: Vec::new(), widths: Vec::new(), chars: Vec::new() })
 }
 
 /// A header row's columns: one from each phrase's start (words closer than half their height
