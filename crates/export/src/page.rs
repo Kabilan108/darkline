@@ -909,7 +909,10 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
             check_cancel(cancel, &mut ops)?;
             let Some(l) = slots[k].as_ref() else { continue };
             let is_mark = l.text.chars().count() <= 3 && l.text.chars().all(|c| c.is_ascii_digit() || "*∗†‡§¶".contains(c));
-            if !is_mark {
+            // A table note can start with a raised letter. Once the
+            // prose between tables is free, keep that mark with its note.
+            let note = !found.is_empty() && l.text.len() == 1 && l.text.as_bytes()[0].is_ascii_lowercase();
+            if !is_mark && !note {
                 continue;
             }
             // A target line `m` satisfies `l.bbox.y0 >= m.bbox.y0 - 0.6 * m.size` (so
@@ -932,6 +935,11 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                     continue;
                 }
                 let Some(m) = slots[j].as_ref() else { continue };
+                if note && !(m.order == l.order + 1 && l.size < 0.8 * m.size && l.bbox.y1 < m.bbox.y1 - 0.2 * m.size
+                    && (m.bbox.x0 - l.bbox.x1).abs() < 0.3 * m.size && m.text.split_whitespace().nth(2).is_some())
+                {
+                    continue;
+                }
                 if m.bbox.x0 >= l.bbox.x1 - 1.0
                     && m.bbox.x0 - l.bbox.x1 < 2.0 * m.size
                     && l.bbox.y0 >= m.bbox.y0 - 0.6 * m.size
@@ -944,7 +952,13 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
             if let Some(j) = target {
                 let mut mark = slots[k].take().unwrap();
                 for s in &mut mark.spans {
-                    s.sup = true;
+                    s.sup = !note;
+                }
+                // Separate tables can each have their own note "a". Keep
+                // these letters local instead of linking a page-wide footnote.
+                if note {
+                    mark.text.push(' ');
+                    mark.spans.push(Span { text: " ".into(), ..Span::default() });
                 }
                 let m = slots[j].as_mut().unwrap();
                 let mut spans = std::mem::take(&mut mark.spans);

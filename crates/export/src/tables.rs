@@ -723,6 +723,15 @@ struct Deferred {
     found: Found,
 }
 
+/// A second column aligned with the surrounding data makes "Table 2 | High"
+/// a row, even when the space after the number is narrow.
+fn shares_column(row: &[&Word], cols: &[(f32, f32)]) -> bool {
+    phrases(row).iter().skip(1).any(|&(x, _)| {
+        let i = cols.partition_point(|c| c.0 < x - 2.0).max(1);
+        cols.get(i).is_some_and(|c| c.0 < x + 2.0)
+    })
+}
+
 /// Tables between horizontal rules of one width (booktabs' top, middle and bottom rules).
 fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>, scan: &mut Scan<'_>) -> Result<Vec<Deferred>> {
     let mut free: Vec<Seg> = hs.iter().zip(h_used).filter(|(s, u)| !**u && s.b - s.a >= 60.0).map(|(s, _)| *s).collect();
@@ -739,18 +748,39 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         let mut run = vec![set[0]];
         for &j in &set[1..] {
             let (top, bottom) = (free[*run.last().unwrap()].at, free[j].at);
-            let between = words.iter().enumerate().filter(|(k, w)| !used[*k] && w.bbox.center().y > top && w.bbox.center().y < bottom && w.bbox.center().x > s.a - 2.0 && w.bbox.center().x < s.b + 2.0).count();
+            let inside = |y0: f32, y1: f32| words.iter().filter(move |w| w.bbox.center().y > y0 && w.bbox.center().y < y1 && w.bbox.center().x > s.a - 2.0 && w.bbox.center().x < s.b + 2.0);
+            let available = |y0, y1| inside(y0, y1).filter(|w| !used[w.idx]);
+            if bottom - top > 500.0 || available(top, bottom).next().is_none() {
+                break;
+            }
+            // A caption between two sets of top, middle and bottom rules
+            // belongs outside both tables, as does any intervening prose.
+            if run.len() == 3 && set.len() >= 6 {
+                let prev = rows_of(available(free[run[1]].at, top).collect());
+                let columns: Vec<_> = prev.iter().rev().take(2).map(|r| phrases(r)).collect();
+                if columns.len() == 2 && rows_of(available(top, bottom).collect()).iter().any(|row| {
+                    if row.len() < 4 {
+                        return false;
+                    }
+                    let cap = cell_text(&mut row.clone());
+                    if !(cap.starts_with("Table") || cap.starts_with("TABLE")) || !crate::doc::caption(&cap) {
+                        return false;
+                    }
+                    !columns.iter().any(|cols| shares_column(row, cols))
+                }) {
+                    break;
+                }
+            }
             // A gap four times the rows' so far (three known) with running text in it (a line of
             // eight words or more) set larger than the rows is past the table: the page's text down
             // to a rule under it (PLOS's Table 6, continued above the paper's text).
             let gaps: Vec<f32> = run.windows(2).map(|w| free[w[1]].at - free[w[0]].at).collect();
-            let inside = |y0: f32, y1: f32| words.iter().filter(move |w| w.bbox.center().y > y0 && w.bbox.center().y < y1 && w.bbox.center().x > s.a - 2.0 && w.bbox.center().x < s.b + 2.0);
             let past = gaps.len() >= 3 && bottom - top > 4.0 * median(gaps) && {
                 let rows = median(inside(free[run[0]].at, top).map(|w| w.bbox.height()).collect());
                 let larger: Vec<&Word> = inside(top, bottom).filter(|w| w.bbox.height() > 1.15 * rows).collect();
                 larger.iter().any(|w| larger.iter().filter(|o| o.line == w.line).count() >= 8)
             };
-            if between == 0 || bottom - top > 500.0 || past {
+            if past {
                 break;
             }
             run.push(j);
@@ -779,9 +809,41 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         // next page (the PDF Reference's TABLE 3.4): the header stays a table of its own.
         let mut region = region;
         let mut captioned = false;
-        if rows.len() >= 2 && crate::doc::caption(&cell_text(&mut rows[0].clone())) {
-            let cap = rows.remove(0);
-            mine.retain(|&k| !cap.iter().any(|w| std::ptr::eq(*w, &words[k])));
+        if rows.len() >= 2
+            && let cap = cell_text(&mut rows[0].clone())
+            && crate::doc::caption(&cap)
+        {
+            // A wrapped caption can line up with the label or its title.
+            // Order words by position since the painter can split a sentence
+            // or group two header cells into one line.
+            rows[0].sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+            let margin = rows[0][0].bbox.x0;
+            let title = rows[0].get(2).map_or(margin, |w| w.bbox.x0);
+            let mut n = 1;
+            let below = free[run[1]].at;
+            let last = rows.iter().take_while(|r| r[0].bbox.center().y < below).count();
+            while n + 1 < last && (cap.starts_with("Table") || cap.starts_with("TABLE")) {
+                let prev = rows[n - 1].iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
+                let first = rows[n].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                let groups = phrases(&rows[n]);
+                let indent = groups[0].0;
+                if first - prev > 0.8 * size
+                    || indent < margin - 2.0 * size || indent > title.max(margin + size) + size
+                    || groups.windows(2).any(|g| g[1].0 - g[0].1 > 2.0 * size)
+                {
+                    break;
+                }
+                // Keep group labels closer to the headings below them.
+                // Justified caption words can span the very same columns.
+                let end = rows[n].iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
+                let next = rows[n + 1].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                if first - prev > next - end {
+                    break;
+                }
+                n += 1;
+            }
+            let excluded: std::collections::HashSet<_> = rows.drain(..n).flatten().map(|w| w.idx).collect();
+            mine.retain(|k| !excluded.contains(k));
             region.y0 = rows[0].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min) - 2.0;
             captioned = true;
         }
@@ -799,7 +861,9 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         }
         // A figure's caption under a drawing between two rules (the PDF Reference's FIGURE 6.3):
         // as with a caption under the top rule, the region ends above it.
-        if rows.len() >= 2 && crate::doc::caption(&cell_text(&mut rows[rows.len() - 1].clone())) {
+        if rows.len() >= 2 && crate::doc::caption(&cell_text(&mut rows[rows.len() - 1].clone()))
+            && !shares_column(&rows[rows.len() - 1], &phrases(&rows[rows.len() - 2]))
+        {
             let cap = rows.pop().unwrap();
             mine.retain(|&k| !cap.iter().any(|w| std::ptr::eq(*w, &words[k])));
             region.y1 = cap.iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min) - 2.0;

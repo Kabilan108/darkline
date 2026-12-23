@@ -488,6 +488,37 @@ fn header_underline_does_not_count_as_a_body_divider() {
 }
 
 #[test]
+fn captions_separate_tables_with_the_same_rule_width() {
+    let mut c = String::new();
+    for y in [730, 675, 629, 560, 532, 488] {
+        c += &format!("32 {y} m 548 {y} l S\n");
+    }
+    text_at_size(&mut c, 10.0, 40.0, 715.0, "Table 1: Measurements on the same samples");
+    c += "BT /F1 10 Tf 8 Tw 40 704 Td (taken on two different days.) Tj 0 Tw ET\n";
+    text_at_size(&mut c, 10.0, 180.0, 690.0, "First visit");
+    text_at_size(&mut c, 10.0, 310.0, 690.0, "Second visit");
+    for (y, a, b, d) in [(678.0, "Sample", "Mean", "Mean"), (657.0, "Alpha", "1.2", "1.4"), (640.0, "Beta", "2.5", "2.1")] {
+        for (x, cell) in [(40.0, a), (170.0, b), (300.0, d)] {
+            text_at_size(&mut c, 10.0, x, y, cell);
+        }
+    }
+    text_at(&mut c, 40.0, 607.0, "We repeated each observation after one week.");
+    text_at(&mut c, 40.0, 581.0, "Table 2:");
+    text_at(&mut c, 104.0, 581.0, "Repeated measurements.");
+    row3(&mut c, 542.0, "Source", "Mean", "Count");
+    row3(&mut c, 515.0, "Table 1", "1.8", "4");
+    row3(&mut c, 498.0, "Figure 2", "1.5", "6");
+
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 2, "{md}");
+    assert!(md.contains("| Sample | First visit Mean | Second visit Mean |") && md.contains("| Figure 2 | 1.5 | 6 |"), "{md}");
+    assert!(md.contains("taken on two different days.") && md.contains("\nWe repeated each observation"), "{md}");
+}
+
+#[test]
 fn two_disjoint_tables_do_not_drop_two_rule_hybrid_table() {
     let mut c = String::new();
     // 14pt 6-row ruled table above a 10pt 2-rule table.
