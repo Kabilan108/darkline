@@ -1325,13 +1325,25 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     }
     let fields = doc.form_fields(page);
     #[cfg(feature = "files")]
-    let drawing = if how.images.is_some() && content.paths >= 3 && items.iter().any(|it| {
-        matches!(it, Item::Lines(ls) if ls.iter().any(|l| l.text.trim_start().starts_with('F')))
-    }) {
-        crate::files::DrawingPage::read(page, &tp, turn)
-    } else {
-        None
-    };
+    let drawing = how.images.and_then(|_| {
+        let figure = content.paths >= 3 && items.iter().any(|it| {
+            matches!(it, Item::Lines(ls) if ls.iter().any(|l| l.text.trim_start().starts_with('F')))
+        });
+        let equations = if turn.on() {
+            Vec::new()
+        } else {
+            // Rows of an aligned formula can also look like an unruled table.
+            let excluded: Vec<_> = items.iter().filter_map(|it| match it {
+                Item::Figure { bbox, .. } | Item::Table { bbox, method: TableMethod::Lattice | TableMethod::Hybrid, .. } => Some(*bbox),
+                _ => None,
+            }).take(1025).collect();
+            crate::files::equations::find(&tp, &excluded)
+        };
+        if !figure && equations.is_empty() {
+            return None;
+        }
+        crate::files::DrawingPage::read(page, &tp, turn, equations)
+    });
     Ok(PageDraft {
         page, size, items, source: tp.source, heading_lines, tagged, chars, unmapped, left, fields, turn, scan_ops,
         #[cfg(feature = "files")]

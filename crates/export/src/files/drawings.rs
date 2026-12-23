@@ -13,6 +13,7 @@ pub struct DrawingPage {
     rect: Rect,
     lines: Vec<(Rect, bool, bool)>,
     panels: Vec<Rect>,
+    pub(crate) equations: Vec<Rect>,
 }
 
 impl DrawingPage {
@@ -22,7 +23,7 @@ impl DrawingPage {
             && r.x1.min(cap.x1) - r.x0.max(cap.x0) >= 0.5 * r.width().min(cap.width())
     }
 
-    pub(crate) fn read(page: usize, tp: &TextPage, turn: Turn) -> Option<Box<Self>> {
+    pub(crate) fn read(page: usize, tp: &TextPage, turn: Turn, equations: Vec<Rect>) -> Option<Box<Self>> {
         let rect = Rect::from_xywh(0.0, 0.0, tp.size.w, tp.size.h);
         if tp.source != TextSource::Pdf || tp.lines.len() > 4096 || rect.is_empty() || !rect.area().is_finite() {
             return None;
@@ -37,7 +38,7 @@ impl DrawingPage {
             }
             (r, prose, crate::doc::caption(&text))
         }).collect();
-        Some(Box::new(Self { page, turn, rect, lines, panels }))
+        Some(Box::new(Self { page, turn, rect, lines, panels, equations }))
     }
 }
 

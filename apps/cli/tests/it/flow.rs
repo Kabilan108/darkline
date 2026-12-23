@@ -337,6 +337,32 @@ fn markdown_saves_a_drawn_figure_beside_its_caption() {
     assert!(text.contains("The neighboring column must stay in the text."));
 }
 
+#[test]
+fn markdown_keeps_the_text_and_printed_order_of_a_numbered_fraction() {
+    let d = tmp("fraction");
+    let mut c = String::new();
+    for y in [700, 685, 670] {
+        c += &format!("BT /F1 10 Tf 75 {y} Td (The text beside the display includes the results of the previous comparison.) Tj ET\n");
+    }
+    c += "BT /F1 11 Tf 200 615 Td (s =) Tj ET
+        BT /F1 10 Tf 228 622 Td (a + b) Tj ET
+        224 618 m 260 618 l S
+        BT /F1 10 Tf 232 607 Td (2) Tj ET
+        BT /F1 10 Tf 394 615 Td (\\(1\\)) Tj ET
+        BT /F1 10 Tf 75 565 Td (The following result.) Tj ET";
+    let doc = one_page(&d, &c);
+    let md = d.join("fraction.md");
+    let report = json(&["export", "--to", "md", s(&doc), "-o", s(&md)]);
+    let text = std::fs::read_to_string(md).unwrap();
+    let plain = ok(&["export", "--to", "md", s(&doc), "--images", "none"]);
+    assert!(text.contains("![Displayed equation]("), "{text}");
+    let path = report["images"][0].as_str().unwrap();
+    assert!(d.join(path).is_file());
+    let link = format!("![Displayed equation]({path})");
+    assert!(text.contains(&format!("(1)\n\n{link}\n\nThe following result.")), "{text}");
+    assert_eq!(text.replace(&format!("\n{link}\n"), ""), plain);
+}
+
 fn turned_pages(d: &Path) {
     let mut c = String::from("BT /F2 18 Tf 72 740 Td (A Turned Page) Tj ET\n");
     for k in 0..12 {

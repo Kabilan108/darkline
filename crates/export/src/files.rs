@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod drawings;
+pub(crate) mod equations;
 pub use drawings::DrawingPage;
 
 /// Images smaller than this on their longer side are icons and rules, not figures.
@@ -74,6 +75,47 @@ fn save_drawing(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+impl ImageFiles<'_> {
+    fn crop(&self, doc: &Document, page: usize, rect: Rect, name: String, cancel: &CancelToken) -> reader_core::Result<Option<String>> {
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        // Draw only this region, at 180 dpi for small labels and scripts. Don't cache a whole
+        // page's display list for a single use.
+        let scale = 2.5_f32.min(2048.0 / rect.width().max(rect.height()));
+        let (x, y) = (rect.x0 * scale, rect.y0 * scale);
+        let w = (rect.width() * scale + x.fract()).ceil() as u32;
+        let h = (rect.height() * scale + y.fract()).ceil() as u32;
+        let region = PixelRect::new(x as u32, y as u32, w, h);
+        let req = RenderRequest { region: Some(region), display_list: false, annotations: false, ..RenderRequest::page(page, scale) };
+        let bmp = match doc.render_complete(&req, cancel) {
+            Ok(b) => b,
+            Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+            // A crop is optional. Never publish a partial one or turn a renderer
+            // limit into a file error that prevents saving the Markdown.
+            Err(_) => return Ok(None),
+        };
+        if bmp.data.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| r.min(g).min(b) >= 250) {
+            return Ok(None);
+        }
+        let dest = self.dir.join(&name);
+        let bytes = png(bmp.width, bmp.height, 4, &bmp.data);
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        let written = bytes.and_then(|b| {
+            std::fs::create_dir_all(&self.dir).and_then(|_| save_drawing(&dest, &b)).map_err(|e| e.to_string())
+        });
+        match written {
+            Ok(()) => Ok(Some(format!("{}/{name}", self.href.trim_end_matches('/')))),
+            Err(e) => {
+                self.errors.lock().unwrap().push(format!("{}: {e}", dest.display()));
+                Ok(None)
+            }
+        }
+    }
+}
+
 impl ImageWriter for ImageFiles<'_> {
     fn page_drawings(&self, doc: &Document, layout: &DrawingPage, captions: &[Rect], cancel: &CancelToken) -> reader_core::Result<Vec<(usize, Rect, String)>> {
         let page = layout.page;
@@ -84,42 +126,16 @@ impl ImageWriter for ImageFiles<'_> {
         };
         let mut saved = Vec::new();
         for (k, rect) in drawings::find(layout, bounds, captions) {
-            if cancel.is_cancelled() {
-                return Err(Error::cancelled());
-            }
-            // Draw only this region, at 180 dpi for small plot labels. Don't cache a whole
-            // page's display list for a single use.
-            let scale = 2.5_f32.min(2048.0 / rect.width().max(rect.height()));
-            let (x, y) = (rect.x0 * scale, rect.y0 * scale);
-            let w = (rect.width() * scale + x.fract()).ceil() as u32;
-            let h = (rect.height() * scale + y.fract()).ceil() as u32;
-            let region = PixelRect::new(x as u32, y as u32, w, h);
-            let req = RenderRequest { region: Some(region), display_list: false, annotations: false, ..RenderRequest::page(page, scale) };
-            let bmp = match doc.render_complete(&req, cancel) {
-                Ok(b) => b,
-                Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
-                // A crop is optional. Never publish a partial one or turn a renderer
-                // limit into a file error that prevents saving the Markdown.
-                Err(_) => continue,
-            };
-            if bmp.data.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| r.min(g).min(b) >= 250) {
-                continue;
-            }
             let name = format!("drawing-p{}-{}.png", page + 1, k + 1);
-            let dest = self.dir.join(&name);
-            let bytes = png(bmp.width, bmp.height, 4, &bmp.data);
-            if cancel.is_cancelled() {
-                return Err(Error::cancelled());
-            }
-            let written = bytes.and_then(|b| {
-                std::fs::create_dir_all(&self.dir).and_then(|_| save_drawing(&dest, &b)).map_err(|e| e.to_string())
-            });
-            match written {
-                Ok(()) => saved.push((k, rect, format!("{}/{name}", self.href.trim_end_matches('/')))),
-                Err(e) => self.errors.lock().unwrap().push(format!("{}: {e}", dest.display())),
+            if let Some(path) = self.crop(doc, page, rect, name, cancel)? {
+                saved.push((k, rect, path));
             }
         }
         Ok(saved)
+    }
+
+    fn equation_image(&self, doc: &Document, page: usize, index: usize, rect: Rect, cancel: &CancelToken) -> reader_core::Result<Option<String>> {
+        self.crop(doc, page, rect, format!("equation-p{}-{}.png", page + 1, index + 1), cancel)
     }
 
     fn page_images(&self, page: usize) -> Vec<(Rect, String)> {
