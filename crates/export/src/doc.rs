@@ -577,6 +577,7 @@ struct H {
 /// Internal before `Block`: list items keep their position for nesting.
 enum Pre {
     Block(Block, Src),
+    AfterCaption(Inline, Src),
     List(Vec<ListItem>),
 }
 
@@ -594,8 +595,8 @@ fn figure_regions(out: &[Pre]) -> Vec<(usize, Rect)> {
     let mut figures: HashMap<usize, Vec<Rect>> = HashMap::new();
     for p in out {
         match p {
-            Pre::Block(Block::Para(t), _) if crate::model::plain(t).split_whitespace().count() <= 8 => {}
-            Pre::Block(Block::Para(_) | Block::Caption(_), s) => {
+            Pre::Block(Block::Para(t), _) | Pre::AfterCaption(t, _) if crate::model::plain(t).split_whitespace().count() <= 8 => {}
+            Pre::Block(Block::Para(_) | Block::Caption(_), s) | Pre::AfterCaption(_, s) => {
                 for l in &s.lines {
                     text.entry(l.page).or_default().push((s, l.rect));
                 }
@@ -1719,7 +1720,8 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             sources.push(src);
         }
     };
-    for p in out {
+    let mut out = out.into_iter().peekable();
+    while let Some(p) = out.next() {
         match p {
             Pre::List(items) => {
                 open = None;
@@ -1727,6 +1729,16 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                     Some(l) => l.extend(items),
                     None => list = Some(items),
                 }
+            }
+            Pre::AfterCaption(text, src) => {
+                // Keep this text below its caption. Joining backwards can pull it into
+                // a graph label. It can still run on into the next column.
+                finish_list(&mut list, &mut blocks, &mut sources);
+                if matches!(out.peek(), Some(Pre::Block(Block::Para(_), _))) {
+                    open = (!terminated(&tail(&text, 80))).then_some(blocks.len());
+                }
+                blocks.push(Block::Para(text));
+                sources.push(src);
             }
             Pre::Block(Block::Para(text), src) => {
                 finish_list(&mut list, &mut blocks, &mut sources);
@@ -1825,8 +1837,34 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     Ok(Built { blocks, sources, heading_source: source, counts, left_out, scan_ops: scan_ops.get() })
 }
 
+/// A caption can share a block with the paragraph below it. Look for two lines of
+/// wider body text after a small inset caption or a single centred one.
+fn caption_len(ls: &[Line], body: f32) -> usize {
+    let prose = |l: &Line| {
+        let words = l.text.split_whitespace().filter(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 2);
+        (l.size - body).abs() < 0.05 * body && words.count() >= 3
+    };
+    for (i, [last, first, next]) in ls.array_windows().enumerate() {
+        if !last.text.ends_with(['.', '?', '!']) || next.bbox.x0 > ls[0].bbox.x0 - 0.3 * body {
+            continue;
+        }
+        let small = last.size <= 0.92 * body && first.bbox.y0 - last.bbox.y1 >= 0.4 * body && !terminated(&first.text) && starts_lower(&next.text);
+        let centred = i == 0
+            && last.bbox.x0 > first.bbox.x0 + 2.0 * body
+            && (last.bbox.center().x - next.bbox.center().x).abs() < 0.5 * body
+            && first.bbox.x0 > next.bbox.x0 + 0.8 * body
+            && (first.bbox.x1 - next.bbox.x1).abs() < 0.5 * body;
+        // Keep a label with its title and panel keys like "(a)", "B." and "Panel A" with the caption.
+        let word = |w: &str| w.chars().take(2).all(char::is_alphabetic) && (w.chars().nth(1).is_some() || w.starts_with(char::is_lowercase));
+        if (small || centred) && (i > 0 || last.text.split_whitespace().count() > 2) && first.text.split_whitespace().take(2).all(word) && prose(first) && prose(next) {
+            return i + 1;
+        }
+    }
+    ls.len()
+}
+
 /// A run of lines (no headings in it) on page `page` as code, a caption, lists and paragraphs.
-fn classify(ls: Vec<Line>, page: usize, body: f32, vocab: &HashSet<String>, labels: &HashSet<String>, out: &mut Vec<Pre>) {
+fn classify(mut ls: Vec<Line>, page: usize, body: f32, vocab: &HashSet<String>, labels: &HashSet<String>, out: &mut Vec<Pre>) {
     let chars: usize = ls.iter().map(|l| l.text.chars().count()).sum();
     let mono: usize = ls.iter().filter(|l| l.mono).map(|l| l.text.chars().count()).sum();
     if chars > 0 && mono * 5 >= chars * 4 && ls.len() == 1 && !ls[0].text.trim().contains(' ') && chars <= 80 {
@@ -1875,14 +1913,18 @@ fn classify(ls: Vec<Line>, page: usize, body: f32, vocab: &HashSet<String>, labe
         out.push(Pre::List(items));
         return;
     }
-    if caption(&ls[0].text) {
-        let src = Src::of(page, &ls);
+    let after_caption = caption(&ls[0].text);
+    if after_caption {
+        let n = caption_len(&ls, body);
+        let src = Src::of(page, &ls[..n]);
         let mut t: Inline = Vec::new();
-        for l in ls {
+        for l in ls.drain(..n) {
             join(&mut t, l.spans, vocab);
         }
         out.push(Pre::Block(Block::Caption(tidy(t)), src));
-        return;
+        if ls.is_empty() {
+            return;
+        }
     }
     // Each line's start and end along it: right to left (mirrored) where most lines read so, a
     // line's start its right edge, a short last line ending at the left.
@@ -1900,7 +1942,7 @@ fn classify(ls: Vec<Line>, page: usize, body: f32, vocab: &HashSet<String>, labe
         if let Some((p, src)) = para.take()
             && !p.is_empty()
         {
-            out.push(Pre::Block(Block::Para(p), src));
+            out.push(if after_caption { Pre::AfterCaption(p, src) } else { Pre::Block(Block::Para(p), src) });
         }
     };
     let flush_list = |items: &mut Vec<ListItem>, out: &mut Vec<Pre>| {
