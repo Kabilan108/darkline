@@ -651,6 +651,36 @@ fn note_mark(line: &Line) -> Option<(String, usize)> {
     None
 }
 
+/// Small numbered entries at the foot of a column can be the start of a bibliography.
+/// Count the lines that finish the last entry before the next number at the top
+/// of the other column. Sending the entries to the page's end would split it.
+fn column_continuation(lines: &[Line], starts: &[&Line], next: &[Line], h: f32) -> Option<usize> {
+    if starts.len() < 2 || terminated(&lines.last()?.text) {
+        return None;
+    }
+    let number = |l: &Line| -> Option<u32> {
+        if l.spans.first()?.sup {
+            return None;
+        }
+        note_mark(l)?.0.parse().ok()
+    };
+    let mut expected = number(starts[0])? + 1;
+    for l in &starts[1..] {
+        if number(l)? != expected {
+            return None;
+        }
+        expected += 1;
+    }
+    let k = next.iter().position(|l| note_mark(l).is_some())?;
+    if k == 0 || number(&next[k])? != expected {
+        return None;
+    }
+    let edge = lines.iter().map(|l| l.bbox.x1).fold(f32::MIN, f32::max);
+    // The opposite of the footnote band: two sets of notes near the bottom can
+    // also have consecutive numbers, with a heading over the second set.
+    next[..=k].iter().all(|l| !l.mono && l.bbox.x0 > edge && l.bbox.y1 < 0.4 * h && (l.size - lines[0].size).abs() < 0.5).then_some(k)
+}
+
 /// A caption's start: "Figure 2: …", "Table 1 – …", "Figure 1. Local …", "TABLE 3.1 White-space …" (a
 /// capitalised word after the number), or the label alone; not a sentence ("Figure 3 shows …").
 pub(crate) fn caption(text: &str) -> bool {
@@ -1278,6 +1308,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         // Runs of lines between headings, each item's lines in order.
         enum Run {
             Lines(Vec<Line>),
+            Entries(Vec<Line>),
             Heading(usize, Src),
             Float(Block, Src),
         }
@@ -1497,7 +1528,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             .filter(|m| !m.is_empty())
             .collect();
         let referred = |ls: &[Line]| note_mark(&ls[0]).is_some_and(|(m, _)| marked.contains(&m));
-        let runs: Vec<Run> = runs
+        let mut runs: Vec<Run> = runs
             .into_iter()
             .flat_map(|r| match r {
                 Run::Lines(mut ls) if !foot_lines(&ls) => match (1..ls.len()).find(|&k| ls[k - 1].size > body * 0.92 && foot_lines(&ls[k..]) && referred(&ls[k..]) && reads(&ls[k..])) {
@@ -1522,11 +1553,20 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             .collect();
         let mut marks: HashMap<String, u32> = HashMap::new();
         let mut is_note = vec![false; runs.len()];
-        for (ri, r) in runs.iter().enumerate() {
-            let Run::Lines(ls) = r else { continue };
+        for ri in 0..runs.len() {
+            let (before, after) = runs.split_at_mut(ri + 1);
+            let Run::Lines(ls) = &mut before[ri] else { continue };
             let starts: Vec<&Line> = ls.iter().filter(|l| (l.bbox.x0 - ls[0].bbox.x0).abs() < 2.0 * l.size && note_mark(l).is_some()).collect();
             let referred = starts.iter().any(|l| note_mark(l).is_some_and(|(m, _)| raised.contains(&m)));
-            if foot(r) && (referred || reads(ls)) {
+            if foot_lines(ls) && (referred || reads(ls)) {
+                if !referred
+                    && let Some(Run::Lines(next)) = after.first_mut()
+                    && let Some(k) = column_continuation(ls, &starts, next, h)
+                {
+                    ls.extend(next.drain(..k));
+                    before[ri] = Run::Entries(std::mem::take(ls));
+                    continue;
+                }
                 is_note[ri] = true;
                 let x0 = ls[0].bbox.x0;
                 for l in ls {
@@ -1552,6 +1592,18 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                     let hd = &hs[i];
                     let text = vec![Span::plain(hd.title.clone())];
                     out.push(Pre::Block(if hd.level == 0 { Block::Title(text) } else { Block::Heading { level: hd.level, text } }, src));
+                }
+                Run::Entries(mut ls) => {
+                    // Keep the same entry breaks as for notes, with each number in the text.
+                    let x0 = ls[0].bbox.x0;
+                    for entry in ls.chunk_by_mut(|_, l| (l.bbox.x0 - x0).abs() >= 2.0 * l.size || note_mark(l).is_none()) {
+                        let src = Src::of(page, entry);
+                        let mut text = Vec::new();
+                        for l in entry {
+                            join(&mut text, std::mem::take(&mut l.spans), &vocab);
+                        }
+                        out.push(Pre::Block(Block::Para(text), src));
+                    }
                 }
                 Run::Lines(mut ls) if is_note[ri] => {
                     let x0 = ls[0].bbox.x0;

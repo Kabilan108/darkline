@@ -244,6 +244,26 @@ fn first_columns_notes(d: &Path) {
 }
 
 #[test]
+fn references_crossing_columns_are_not_footnotes() {
+    let d = tmp("column-references");
+    let mut page = String::new();
+    for k in 0..12 {
+        page.push_str(&format!("BT /F1 10 Tf 72 {} Td (The article ends in the left column.) Tj ET\n", 700 - 12 * k));
+    }
+    page.push_str("BT /F2 10 Tf 72 170 Td (References) Tj ET\n");
+    page.push_str("BT /F1 8 Tf 72 155 Td 10 TL (1 Adams. First study.) Tj T* (2 Bell. Second study.) Tj T* (3 Chen. Rates of) Tj ET\n");
+    page.push_str("BT /F1 8 Tf 340 700 Td 10 TL (Recovery after surgery.) Tj T* (4 Diaz. Fourth study.) Tj T* (5 Evans. Effects of) Tj ET\n");
+    let next = "BT /F1 8 Tf 72 700 Td (treatment in adults.) Tj 0 -25 Td (6 Fox. Last study.) Tj ET\n";
+    let md = ok(&["export", "--to", "md", "--page-markers", s(&pages_pdf(&d, &[page, next.into()]))]);
+    let (first, second) = md.split_once("<!-- page 2 -->").unwrap();
+    assert!(first.contains("5 Evans") && second.contains("6 Fox"), "{md}");
+    let mut rest = md.as_str();
+    for part in ["<!-- page 1 -->", "References", "\n\n1 Adams", "\n\n2 Bell", "\n\n3 Chen. Rates of Recovery", "4 Diaz", "5 Evans", "treatment", "6 Fox"] {
+        rest = rest.split_once(part).unwrap_or_else(|| panic!("expected {part} in order: {md}")).1;
+    }
+}
+
+#[test]
 fn each_line_is_read_once_and_the_same_each_run() {
     run("lines", &[
         ("88b4018c", "a drop-capped heading isn't doubled", drop_capped_heading),
