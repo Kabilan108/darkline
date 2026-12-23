@@ -46,31 +46,62 @@ pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collect
         let Some(layout) = layouts.get(&page) else { continue };
         let range = start + 1..pages.peek().map_or(blocks.len(), |&(i, _)| i);
         // A list of figures or index can have dozens of references on a page.
-        let (captions, at): (Vec<_>, Vec<_>) = range.clone().filter_map(|i| {
+        let (mut captions, at): (Vec<_>, Vec<_>) = range.clone().filter_map(|i| {
             let (Block::Caption(t) | Block::Para(t)) = &blocks[i] else { return None };
             let line = sources[i].lines.first().filter(|l| l.page == page)?;
             Some((line.rect, (i, figure_caption(t)?)))
         }).take(MAX_CAPTIONS + 1).unzip();
         // A linked raster directly above each caption already accounts for the page.
-        if captions.is_empty() || captions.len() > MAX_CAPTIONS || captions.iter().zip(&at).all(|(&cap, &(i, _))| {
+        if captions.len() > MAX_CAPTIONS || captions.iter().zip(&at).all(|(&cap, &(i, _))| {
             matches!(blocks[i - 1], Block::Figure { path: Some(_), .. })
                 && sources[i - 1].region.is_some_and(|(p, r)| p == page && layout.above(r, cap))
         }) {
-            continue;
+            captions.clear();
         }
-        jobs.push((range, layout, captions, at));
+        // Put the preview beside the formula, before any explanation that
+        // shares a paragraph with its number. If that paragraph includes
+        // both the lead-in and the explanation, neither edge is safe.
+        let equations: Vec<_> = layout.equations.iter().filter_map(|&rect| {
+            let i = range.clone().rfind(|&i| sources[i].lines.iter().any(|l| l.page == page && rect.contains(l.rect.center())))?;
+            let lines = &sources[i].lines;
+            if lines.last().is_some_and(|l| l.page == page && rect.contains(l.rect.center())) {
+                Some((i, rect))
+            } else if lines.first().is_some_and(|l| l.page == page && rect.contains(l.rect.center())) {
+                Some((i - 1, rect))
+            } else {
+                None
+            }
+        }).collect();
+        if !captions.is_empty() || !equations.is_empty() {
+            jobs.push((range, layout, captions, at, equations));
+        }
     }
     // A 2048-square crop alone can need 16 MiB before encoding. Bound concurrent
     // renderers independently of the number of cores used to read the text.
     let results = crate::on_pages(jobs.len(), crate::page_threads(threads).min(3), cancel, |i| {
-        let (_, layout, captions, _) = &jobs[i];
-        writer.page_drawings(doc, layout, captions, cancel)
+        let (_, layout, captions, _, equations) = &jobs[i];
+        let drawings = if captions.is_empty() { Vec::new() } else { writer.page_drawings(doc, layout, captions, cancel)? };
+        let mut saved = Vec::new();
+        for (index, &(block, rect)) in equations.iter().enumerate() {
+            if !drawings.iter().any(|(_, r, _)| r.intersects(&rect))
+                && let Some(path) = writer.equation_image(doc, layout.page, index, rect, cancel)?
+            {
+                saved.push((block, path));
+            }
+        }
+        Ok::<_, Error>((drawings, saved))
     })?;
     let mut insert = std::collections::HashMap::new();
     let mut covered = std::collections::HashSet::new();
+    let mut after = std::collections::HashMap::<_, Vec<_>>::new();
     for (n, result) in results {
-        let (range, layout, _, at) = &jobs[n];
-        for (k, rect, path) in result? {
+        let (range, layout, _, at, _) = &jobs[n];
+        let (drawings, equations) = result?;
+        for (i, path) in equations {
+            images.push(path.clone());
+            after.entry(i).or_default().push(Block::Figure { path: Some(path), alt: "Displayed equation".into() });
+        }
+        for (k, rect, path) in drawings {
             let Some((i, alt)) = at.get(k) else { continue };
             let std::collections::hash_map::Entry::Vacant(slot) = insert.entry(*i) else { continue };
             images.push(path.clone());
@@ -87,7 +118,7 @@ pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collect
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
-    if insert.is_empty() {
+    if insert.is_empty() && after.is_empty() {
         return Ok(blocks);
     }
     let mut out = Vec::with_capacity(blocks.len() + insert.len());
@@ -95,6 +126,9 @@ pub(crate) fn drawings(doc: &Document, built: doc::Built, layouts: &std::collect
         out.extend(insert.remove(&i));
         if !covered.contains(&i) {
             out.push(b);
+        }
+        if let Some(equations) = after.remove(&i) {
+            out.extend(equations);
         }
     }
     Ok(out)

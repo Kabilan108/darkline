@@ -136,6 +136,13 @@ pub trait ImageWriter: Sync {
     fn page_drawings(&self, _doc: &Document, _page: &files::DrawingPage, _captions: &[Rect], _cancel: &CancelToken) -> Result<Vec<(usize, Rect, String)>> {
         Ok(Vec::new())
     }
+
+    /// An image of a numbered equation in page space. File exports can keep its
+    /// two-dimensional layout alongside the text. Other writers keep just the text.
+    #[cfg(feature = "files")]
+    fn equation_image(&self, _doc: &Document, _page: usize, _index: usize, _rect: Rect, _cancel: &CancelToken) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// One table found.
