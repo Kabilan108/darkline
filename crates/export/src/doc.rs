@@ -1747,7 +1747,11 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                     continue;
                 }
                 let t = crate::model::plain(&text);
-                if let Some(i) = open
+                // A raised table-note letter starts its own paragraph below the
+                // table, even though the letter is lower case.
+                let note = matches!(blocks.last(), Some(Block::Table { .. }))
+                    && matches!(&text[..], [mark, space, ..] if mark.text.len() == 1 && mark.text.as_bytes()[0].is_ascii_lowercase() && space.text == " ");
+                if !note && let Some(i) = open
                     && let Block::Para(prev) = &mut blocks[i]
                 {
                     let pt = tail(prev, 80);
