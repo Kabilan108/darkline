@@ -7,10 +7,10 @@ use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_syntax::object::{Dict, Object, Stream};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps, InterpreterCache, InterpreterSettings, LumaData,
-    SoftMask, interpret_page,
+    Paint, SoftMask, interpret_page,
 };
-use kurbo::{Affine, BezPath, Rect as KRect};
-use reader_core::{Error, ErrorKind, Point, Result};
+use kurbo::{Affine, BezPath, PathSeg, Rect as KRect, Shape};
+use reader_core::{CancelToken, Error, ErrorKind, Point, Rect, Result};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -154,6 +154,28 @@ struct Stop;
 
 const MAX_CALLS: u64 = 2_000_000;
 
+enum Observe<'s> {
+    Images,
+    Hits,
+    Bounds(&'s CancelToken, &'s mut DrawingBounds),
+}
+
+/// Painted geometry in displayed page points, limited to the active clips' boxes.
+/// A stroke's box is its centreline. No glyph outlines or image decoding.
+#[derive(Default)]
+pub struct DrawingBounds {
+    pub paths: Vec<DrawingPath>,
+    pub images: Vec<Rect>,
+}
+
+#[derive(PartialEq)]
+pub struct DrawingPath {
+    pub rect: Rect,
+    pub white: bool,
+    /// Non-white ink with a curve or diagonal, unlike a rectangular frame.
+    pub curve_or_diagonal: bool,
+}
+
 struct Collect<'s> {
     page: usize,
     page_rect: KRect,
@@ -162,7 +184,9 @@ struct Collect<'s> {
     inline: usize,
     seen: HashSet<String>,
     out: PageImages,
-    collect_hits: bool,
+    observe: Observe<'s>,
+    elements: usize,
+    hidden_groups: usize,
     hits: Vec<PageImageHit>,
     extract: Option<ExtractMode>,
     already: &'s Mutex<HashSet<String>>,
@@ -185,11 +209,40 @@ fn stored_file(filters: &[String]) -> Option<&'static str> {
 }
 
 impl Collect<'_> {
-    fn charge(&mut self) {
+    // The interpreter has no stop callback. On builds without unwinding, stop recording
+    // instead, then discard the incomplete geometry when the interpreter returns.
+    fn charge(&mut self, elements: usize) -> bool {
         self.calls += 1;
+        if let Observe::Bounds(cancel, out) = &self.observe {
+            self.elements = self.elements.saturating_add(elements);
+            if cancel.is_cancelled() || self.elements > 500_000 || self.clips.len() >= 1024 || out.paths.len() + out.images.len() >= 32_768 {
+                self.calls = MAX_CALLS + 1;
+            }
+            if self.calls > MAX_CALLS && !cfg!(panic = "unwind") {
+                return false;
+            }
+        }
         if self.calls > MAX_CALLS {
             std::panic::resume_unwind(Box::new(Stop));
         }
+        true
+    }
+
+    fn track_clip(&mut self, elements: usize) -> bool {
+        match self.observe {
+            Observe::Images => false,
+            Observe::Hits => true,
+            Observe::Bounds(..) => self.charge(elements),
+        }
+    }
+
+    fn clipped(&self, b: KRect) -> Option<Rect> {
+        let clip = self.clips.last().copied().unwrap_or(self.page_rect).intersect(self.page_rect);
+        if !b.is_finite() || b.x1 < clip.x0 || b.y1 < clip.y0 || b.x0 > clip.x1 || b.y0 > clip.y1 || clip.width() <= 0.0 || clip.height() <= 0.0 {
+            return None;
+        }
+        let r = b.intersect(clip);
+        Some(Rect::new(r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32))
     }
 }
 
@@ -284,29 +337,67 @@ fn raw_pixels(img: ImageData, alpha: Option<LumaData>) -> PixelData {
 }
 
 impl<'a> Device<'a> for Collect<'_> {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {
-        self.charge();
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
+        if !self.charge(path.elements().len()) || !matches!(self.observe, Observe::Bounds(..)) || path.is_empty() {
+            return;
+        }
+        if self.hidden_groups > 0 {
+            return;
+        }
+        let white = match &props.paint {
+            Paint::Color(c) => match c.to_rgba().to_rgba8() {
+                [_, _, _, 0] => return,
+                [255, 255, 255, _] => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        let shape = props.transform * path;
+        if let Some(r) = self.clipped(shape.bounding_box()) && let Observe::Bounds(_, out) = &mut self.observe {
+            let curve_or_diagonal = !white && shape.segments().any(|s| match s {
+                PathSeg::Line(l) => (l.p0.x - l.p1.x).abs() > 0.1 && (l.p0.y - l.p1.y).abs() > 0.1,
+                _ => true,
+            });
+            // A fill followed by a stroke on the same path has one extent.
+            let path = DrawingPath { rect: r, white, curve_or_diagonal };
+            if out.paths.last() != Some(&path) {
+                out.paths.push(path);
+            }
+        }
     }
     fn push_clip_path(&mut self, clip: &ClipPath) {
-        if self.collect_hits {
-            let b = kurbo::Shape::bounding_box(&clip.path);
+        if self.track_clip(clip.path.elements().len()) {
+            let b = clip.path.bounding_box();
             let inside = self.clips.last().map_or(b, |c| c.intersect(b));
             self.clips.push(inside);
         }
     }
     fn push_clip_rect(&mut self, rect: &KRect) {
-        if self.collect_hits {
+        if self.track_clip(1) {
             let inside = self.clips.last().map_or(*rect, |c| c.intersect(*rect));
             self.clips.push(inside);
         }
     }
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(&mut self, opacity: f32, _: Option<SoftMask<'a>>, _: BlendMode) {
+        if matches!(self.observe, Observe::Bounds(..)) && self.charge(0) && (opacity == 0.0 || self.hidden_groups > 0) {
+            self.hidden_groups += 1;
+        }
+    }
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
-        self.charge();
+        self.charge(0);
     }
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
-        self.charge();
+        if !self.charge(1) {
+            return;
+        }
         let (w, h) = (image.width(), image.height());
+        if matches!(self.observe, Observe::Bounds(..)) {
+            if let Some(r) = self.clipped(props.transform.transform_rect_bbox(KRect::new(0.0, 0.0, w as f64, h as f64)))
+                && let Observe::Bounds(_, out) = &mut self.observe {
+                out.images.push(r);
+            }
+            return;
+        }
         let (stream, stencil) = match &image {
             Image::Raster(r) => (r.stream().clone(), false),
             Image::Stencil(s) => (s.stream().clone(), true),
@@ -341,7 +432,7 @@ impl<'a> Device<'a> for Collect<'_> {
         } else {
             None
         };
-        if self.collect_hits && quad_area(&corners) > 1e-4 {
+        if matches!(self.observe, Observe::Hits) && quad_area(&corners) > 1e-4 {
             let unclipped = KRect::new(bbox.x0 as f64, bbox.y0 as f64, bbox.x1 as f64, bbox.y1 as f64);
             let visible = self.clips.last().map_or(unclipped, |c| unclipped.intersect(*c)).intersect(self.page_rect);
             let vw = visible.width().max(0.0);
@@ -403,11 +494,13 @@ impl<'a> Device<'a> for Collect<'_> {
         }
     }
     fn pop_clip(&mut self) {
-        if self.collect_hits {
+        if !matches!(self.observe, Observe::Images) {
             self.clips.pop();
         }
     }
-    fn pop_transparency_group(&mut self) {}
+    fn pop_transparency_group(&mut self) {
+        self.hidden_groups = self.hidden_groups.saturating_sub(1);
+    }
 }
 
 impl Inspector {
@@ -450,7 +543,17 @@ impl Inspector {
     /// for hit-testing pointer coordinates against page images.
     pub fn page_image_hits(&self, page: usize) -> Result<Vec<PageImageHit>> {
         let none = Mutex::new(HashSet::new());
-        Ok(self.collect_page(page, None, &none, None, None, true)?.1)
+        Ok(self.collect_page(page, None, &none, None, None, Observe::Hits)?.1)
+    }
+
+    /// Painted paths and placed images on `page`. No partial results at the work limit.
+    pub fn drawing_bounds(&self, page: usize, cancel: &CancelToken) -> Result<DrawingBounds> {
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        let mut out = DrawingBounds::default();
+        self.collect_page(page, None, &Mutex::new(HashSet::new()), None, None, Observe::Bounds(cancel, &mut out))?;
+        Ok(out)
     }
 
     /// The topmost visible image drawn at page-space `point` on `page` (0-based), without
@@ -479,7 +582,7 @@ impl Inspector {
 
     /// [`Self::page_images`], extracting only image `only`'s pixels when it's given.
     fn images_of(&self, page: usize, extract: Option<ExtractMode>, already: &Mutex<HashSet<String>>, only: Option<String>, max_pixels: Option<u64>) -> Result<PageImages> {
-        Ok(self.collect_page(page, extract, already, only, max_pixels, false)?.0)
+        Ok(self.collect_page(page, extract, already, only, max_pixels, Observe::Images)?.0)
     }
 
     fn collect_page(
@@ -489,7 +592,7 @@ impl Inspector {
         already: &Mutex<HashSet<String>>,
         only: Option<String>,
         max_pixels: Option<u64>,
-        collect_hits: bool,
+        observe: Observe<'_>,
     ) -> Result<(PageImages, Vec<PageImageHit>)> {
         let p = self.page(page)?;
         let (w, h) = p.render_dimensions();
@@ -508,7 +611,9 @@ impl Inspector {
             inline: 0,
             seen: HashSet::new(),
             out: PageImages { placements: vec![], images: vec![], pixels: vec![] },
-            collect_hits,
+            observe,
+            elements: 0,
+            hidden_groups: 0,
             hits: Vec::new(),
             extract,
             already,
@@ -519,6 +624,14 @@ impl Inspector {
             Ok(()) => {}
             Err(e) if e.is::<Stop>() => {}
             Err(_) => return Err(Error::new(ErrorKind::Render, format!("interpreting page {} failed", page + 1))),
+        }
+        if let Observe::Bounds(cancel, _) = dev.observe {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            if dev.calls > MAX_CALLS {
+                return Err(Error::new(ErrorKind::Limit, format!("too many paths on page {}", page + 1)));
+            }
         }
         Ok((dev.out, dev.hits))
     }

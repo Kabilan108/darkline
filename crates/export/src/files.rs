@@ -4,11 +4,15 @@
 //! which page got to them first (pages are read in parallel): the same each run.
 
 use crate::ImageWriter;
-use reader_core::Rect;
+use reader_core::{CancelToken, Document, Error, ErrorKind, PixelRect, Rect, RenderRequest};
 use reader_ops::inspect::{ExtractMode, Inspector, PixelData};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+mod drawings;
+pub use drawings::DrawingPage;
 
 /// Images smaller than this on their longer side are icons and rules, not figures.
 const MIN_PIXELS: u32 = 32;
@@ -27,7 +31,10 @@ pub struct ImageFiles<'a> {
 impl<'a> ImageFiles<'a> {
     /// Save into `dir` (made when the first image is saved); the output refers to it as `href`.
     pub fn new(insp: &'a Inspector, dir: impl Into<PathBuf>, href: impl Into<String>) -> Self {
-        Self { insp, dir: dir.into(), href: href.into(), saved: Mutex::new(HashSet::new()), errors: Mutex::new(Vec::new()) }
+        let href = href.into();
+        // Stripping the output folder from itself leaves an empty relative path.
+        let href = if href.is_empty() { ".".to_string() } else { href };
+        Self { insp, dir: dir.into(), href, saved: Mutex::new(HashSet::new()), errors: Mutex::new(Vec::new()) }
     }
 
     /// Files that couldn't be written.
@@ -53,7 +60,68 @@ fn png(w: u32, h: u32, channels: u8, data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+// Use the same umask as the other images. Replacing the directory entry keeps an
+// old link from redirecting the write. Generated images don't need a disk sync.
+fn save_drawing(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = reader_ops::pdf::durable::temp_beside(dest, "drawing");
+    let mut file = std::fs::File::create_new(&tmp)?;
+    let result = file.write_all(bytes);
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&tmp, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
 impl ImageWriter for ImageFiles<'_> {
+    fn page_drawings(&self, doc: &Document, layout: &DrawingPage, captions: &[Rect], cancel: &CancelToken) -> reader_core::Result<Vec<(usize, Rect, String)>> {
+        let page = layout.page;
+        let bounds = match self.insp.drawing_bounds(page, cancel) {
+            Ok(bounds) if bounds.paths.iter().any(|p| p.curve_or_diagonal) => bounds,
+            Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+            _ => return Ok(Vec::new()),
+        };
+        let mut saved = Vec::new();
+        for (k, rect) in drawings::find(layout, bounds, captions) {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            // Draw only this region, at 180 dpi for small plot labels. Don't cache a whole
+            // page's display list for a single use.
+            let scale = 2.5_f32.min(2048.0 / rect.width().max(rect.height()));
+            let (x, y) = (rect.x0 * scale, rect.y0 * scale);
+            let w = (rect.width() * scale + x.fract()).ceil() as u32;
+            let h = (rect.height() * scale + y.fract()).ceil() as u32;
+            let region = PixelRect::new(x as u32, y as u32, w, h);
+            let req = RenderRequest { region: Some(region), display_list: false, annotations: false, ..RenderRequest::page(page, scale) };
+            let bmp = match doc.render_complete(&req, cancel) {
+                Ok(b) => b,
+                Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+                // A crop is optional. Never publish a partial one or turn a renderer
+                // limit into a file error that prevents saving the Markdown.
+                Err(_) => continue,
+            };
+            if bmp.data.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| r.min(g).min(b) >= 250) {
+                continue;
+            }
+            let name = format!("drawing-p{}-{}.png", page + 1, k + 1);
+            let dest = self.dir.join(&name);
+            let bytes = png(bmp.width, bmp.height, 4, &bmp.data);
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            let written = bytes.and_then(|b| {
+                std::fs::create_dir_all(&self.dir).and_then(|_| save_drawing(&dest, &b)).map_err(|e| e.to_string())
+            });
+            match written {
+                Ok(()) => saved.push((k, rect, format!("{}/{name}", self.href.trim_end_matches('/')))),
+                Err(e) => self.errors.lock().unwrap().push(format!("{}: {e}", dest.display())),
+            }
+        }
+        Ok(saved)
+    }
+
     fn page_images(&self, page: usize) -> Vec<(Rect, String)> {
         // The page's own images, each read here: whether one is linked mustn't depend on another
         // page having saved it yet. The first page to an image writes its file.
