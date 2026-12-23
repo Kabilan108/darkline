@@ -622,6 +622,34 @@ fn repeated_columns_keep_a_single_item_section() {
 }
 
 #[test]
+fn horizontal_rules_keep_wrapped_cells_with_their_values() {
+    let mut c = String::new();
+    for y in [760, 720, 660, 600, 540, 400] {
+        c += &format!("30 {y} m 570 {y} l S\n");
+    }
+    text_at(&mut c, 240.0, 745.0, "Sample");
+    row3(&mut c, 730.0, "Study", "size", "Adjustments");
+    for (y, study, n) in [(686.0, "North", "187"), (626.0, "East", ""), (566.0, "West", "231")] {
+        text_at(&mut c, 430.0, y + 15.0, "Age, sex,");
+        row3(&mut c, y, study, n, "smoking and");
+        text_at(&mut c, 430.0, y - 15.0, "exercise");
+    }
+    text_at(&mut c, 40.0, 518.0, "The eastern study did not report the number of participants.");
+
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 1, "{md}");
+    assert_eq!(report.tables[0].rows, 4, "{md}");
+    assert!(md.contains("| Study | Sample size | Adjustments |"), "{md}");
+    for cells in ["North | 187", "East | ", "West | 231"] {
+        assert!(md.contains(&format!("| {cells} | Age, sex, smoking and exercise |")), "{md}");
+    }
+    assert!(md.contains("\nThe eastern study did not report"), "{md}");
+}
+
+#[test]
 fn wrapped_label_stays_with_its_value_before_a_row_or_gap() {
     for next in [600.0, 564.0] {
         let mut c = String::new();
